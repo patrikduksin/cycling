@@ -24,13 +24,11 @@ priv struct Elevation {
     priv metrics: vana.climb.Metrics = vana.climb.Metrics.new(),
 }
 
-@derive(Copy)
-priv struct ClimbStep {
+priv struct OdometerStep {
     priv ms: u64,
-    priv elapsed: u64,
-    priv distance: u64,
+    priv mm: u64,
     priv altitude_dm: Option<i32>,
-    priv cut_short: bool,
+    priv settled: Settled,
 }
 
 pub fn App.metrics(app: App) -> vana.climb.Metrics { app.elevation.metrics }
@@ -40,7 +38,7 @@ pub fn App.vam_m_h(app: App) -> Option<u32> { app.climbs.vam_m_h() }
 
 @budget(max_heap_allocs: 0)
 priv fn step_elevation(mut e: Elevation, app: App, next: vana.ride.Summary,
-                       motion: vana.ride.Motion, mark: Option<vana.ride.Mark>) -> Option<ClimbStep> {
+                       motion: vana.ride.Motion, mark: Option<vana.ride.Mark>) -> Option<OdometerStep> {
     if mark == .Some(.Start) {
         e.counted_ms = 0
         e.metrics.reset()
@@ -69,5 +67,10 @@ priv fn step_elevation(mut e: Elevation, app: App, next: vana.ride.Summary,
     if ms == 0 { return .None }
     let cut_short = ms < elapsed && (draining || next.phase == .Paused)
     let saved = if cut_short { app.stats.view().settled.pressure } else { pressure }
-    .Some(.{ ms, elapsed, distance, cut_short, altitude_dm: e.metrics.record(saved) })
+    let altitude_dm = e.metrics.record(saved)
+    let settled = if cut_short { app.stats.view().settled.clone() } else {
+        Settled { elapsed, distance, sample: sample_now(app, e), pressure }
+    }
+    let mm = settled.distance * ms / settled.elapsed
+    .Some(.{ ms, mm, altitude_dm, settled })
 }

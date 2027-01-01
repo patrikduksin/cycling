@@ -154,10 +154,11 @@ priv fn cadence_tenths(app: App) -> Option<u16> {
     .Some(rpm.saturating_mul(10))
 }
 
-pub fn App.cadence(app: App) -> Option<u16> {
-    let rate = cadence_tenths(app)?
-    .Some(((rate.to_u32() + 5) / 10).to_u16())
+priv fn cadence_rpm(tenths: Option<u16>) -> Option<u16> {
+    tenths.map { move rate => ((rate.to_u32() + 5) / 10).to_u16() }
 }
+
+pub fn App.cadence(app: App) -> Option<u16> { cadence_rpm(cadence_tenths(app)) }
 
 pub fn App.power(app: App) -> Option<u16> {
     if recent(app.ant.power, app.last_ms) is .Some(watts) { return .Some(watts) }
@@ -286,8 +287,6 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
             app.choice = .None
             if preset is .Some(p) {
                 app.training.select(p)
-                let state = app.summary()
-                app.training.sync(state)
                 app.page = .Workout
             } else {
                 app.training.clear()
@@ -380,8 +379,8 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     let motion = app.motion()
     let mark = next.step(app.last_ms, action, motion, app.automatic, app.journal.writer.stop_sample())
     let elevation = app.elevation.clone()
-    let climb = step_elevation(mut elevation, app, next.summary(), motion, mark)
-    let result = record(mut app, mut next, mark, elevation) catch {
+    let interval = step_elevation(mut elevation, app, next.summary(), motion, mark)
+    let result = record(mut app, mut next, mark, elevation, interval) catch {
         error => {
             app.fault = .Some(error)
             fail error
@@ -389,13 +388,13 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     }
     if mark.is_some() { app.fault = if app.journal.truncated { .Some(.Full) } else { .None } }
     if mark == .Some(.Start) { reset_metrics(mut app) }
-    if climb is .Some(step) { count_step(mut app, step, elevation) }
+    if interval is .Some(step) { count_step(mut app, step) }
     if mark == .Some(.Start) || mark == .Some(.Resume) { begin_interval(mut app, elevation) }
     app.elevation = elevation
     app.ride = next
     observe_track(mut app, motion, mark)
     settle_choice(mut app, phase, mark, gesture)
-    follow(mut app, phase, mark, gesture)
+    follow(mut app, mark, gesture)
     if mark == .Some(.Start) { app.history = .None }
     if mark == .Some(.Finish) {
         app.history = keep_workout(app)

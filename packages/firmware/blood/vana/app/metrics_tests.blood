@@ -25,3 +25,129 @@ test "a pause draining a sample batch credits the final fraction using the last 
         assert app.ride_metrics().power_ms == 2250
     }
 }
+
+test "a workout uses only credited odometer readings including the fraction drained after pause" {
+    provide { Ram(16), Storage.Ram } {
+        let app = App.empty()
+        let _ = app.pass(0, .Workout(.Some(.FtpRamp)))?
+        let _ = app.pass(0, .Profile(.{ ftp_watts: 200, lthr_bpm: 164 }))?
+        let _ = app.pass(490, .Power(200))?
+        let _ = app.pass(500, .Button(.Act))?
+        let _ = app.pass(510, .Tick)?
+        assert app.training().reading.is_none()
+        let _ = app.pass(990, .Power(100))?
+        let _ = app.pass(1000, .Tick)?
+        assert app.training().reading == .Some(100) && app.training.stats().in_ms == 500
+        let _ = app.pass(1490, .Power(0))?
+        let _ = app.pass(1500, .Tick)?
+        let _ = app.pass(1950, .Button(.Act))?
+        let _ = app.pass(2000, .Power(600))?
+        assert app.training().status == .Paused && app.training().reading == .Some(100)
+        assert app.training.stats().in_ms == 1450 && app.ride_metrics().power_ms == 1450
+        let _ = app.pass(3000, .Tick)?
+        let _ = app.pass(3900, .Button(.Act))?
+        let _ = app.pass(3990, .Power(0))?
+        let _ = app.pass(4000, .Tick)?
+        assert app.training().reading == .Some(67) && app.training.stats().under_ms == 100
+        assert app.training.stats().targeted_ms == 1550 && app.ride_metrics().power_ms == 1550
+    }
+}
+
+test "a rejected batch cannot publish workout readings, progress, laps or ride totals" {
+    provide { Limited(1, 16) } {
+        let app = App.empty()
+        let assert .Ok(plan) = try vana.workout.Plan.build("TEST", [
+            .{ intensity: .Test, length: .Time(3) },
+        ], [], .Some(.Twenty))
+        let assert .Ok(_) = try app.training.load(plan)
+        let _ = app.pass(0, .Button(.Act))?
+        let _ = app.pass(10, .Tick)?
+        let _ = app.pass(1000, .Power(100))?
+        let _ = app.pass(2000, .Power(200))?
+        let before = app.training.clone()
+        let assert .Err(.Write) = try app.pass(3000, .Power(600))
+        assert app.training == before && app.ride_metrics().power_ms == 2000
+        assert app.summary().active_ms == 2000 && app.summary().laps == 0
+    }
+}
+
+test "a lap press skips before the same odometer tick and keeps every timed and distance split" {
+    provide { Ram(16), Storage.Ram } {
+        let app = App.empty()
+        let assert .Ok(plan) = try vana.workout.Plan.build("SPLITS", [
+            .{ length: .Open }, .{ length: .Time(1) }, .{ length: .Distance(100) },
+            .{ length: .Time(1), target: .Watts { low: 190, high: 210 } },
+        ], [], .None)
+        let assert .Ok(_) = try app.training.load(plan)
+        let _ = app.pass(0, .Button(.Act))?
+        let _ = app.pass(10, .Tick)?
+        let _ = app.pass(100, .Speed(.Measured(.Wheel, 100000)))?
+        let _ = app.pass(200, .Power(200))?
+        assert app.pass(3000, .Button(.Back))? == .Some(.Lap)
+        assert app.training().status == .Done && app.training().skipped == 1
+        assert app.training.stats().in_ms == 1000 && app.summary().laps == 4
+        let _ = app.pass(3010, .Button(.Act))?
+        let slot: [u8; 256] = [0; 256]
+        Slots.read(1, mut slot)?
+        let assert .Some(first) = vana.record.decode(slot)
+        assert first.samples[1].lap == .Some(.Manual) && first.samples[2].lap == .Some(.Step)
+        assert first.samples[3].lap == .Some(.DistanceStep)
+        Slots.read(2, mut slot)?
+        let assert .Some(last) = vana.record.decode(slot)
+        assert last.samples[0].lap == .Some(.Step)
+    }
+}
+
+test "one clipped odometer interval splits heart and cadence targets and leaves stale readings out" {
+    provide { Ram(16), Storage.Ram } {
+        let app = App.empty()
+        let assert .Ok(plan) = try vana.workout.Plan.build("TARGETS", [
+            .{ length: .Distance(100), target: .HeartZone(3) },
+            .{ length: .Open, target: .Cadence { low: 85, high: 95 } },
+        ], [], .None)
+        let assert .Ok(_) = try app.training.load(plan)
+        let _ = app.pass(0, .Profile(.{ ftp_watts: 200, lthr_bpm: 164 }))?
+        let _ = app.pass(500, .Button(.Act))?
+        let _ = app.pass(510, .Tick)?
+        let _ = app.pass(600, .Heart(150))?
+        let _ = app.pass(700, .Cadence(80))?
+        let _ = app.pass(2000, .Speed(.Measured(.Wheel, 80000)))?
+        assert app.odometer_mm() == 120000 && app.ride_metrics().moving_ms == 1500
+        assert app.ride_metrics().zones.heart_ms[2] == 1500
+        assert app.training.stats().in_ms == 1250 && app.training.stats().under_ms == 250
+        assert app.training().reading == .Some(80) && app.summary().laps == 1
+        let _ = app.pass(3000, .Cadence(90))?
+        assert app.training.stats().in_ms == 2250
+        let _ = app.pass(7000, .Tick)?
+        assert app.training().reading.is_none() && app.training.stats().targeted_ms == 2500
+        assert app.training().left == .Open(4)
+    }
+}
+
+test "the drained part of a moving step can finish a test and queue its lap for resume" {
+    provide { Ram(16), Storage.Ram } {
+        let app = App.empty()
+        let assert .Ok(plan) = try vana.workout.Plan.build("FINISH", [
+            .{ intensity: .Test, length: .Time(1), target: .Watts { low: 190, high: 210 } },
+            .{ length: .Distance(100) },
+        ], [], .Some(.Twenty))
+        let assert .Ok(_) = try app.training.load(plan)
+        let _ = app.pass(500, .Button(.Act))?
+        let _ = app.pass(510, .Tick)?
+        let _ = app.pass(990, .Speed(.Measured(.Wheel, 8000)))?
+        let _ = app.pass(1000, .Power(200))?
+        let _ = app.pass(1850, .Power(0))?
+        let _ = app.pass(1900, .Speed(.Measured(.Wheel, 0)))?
+        let _ = app.pass(1950, .Button(.Act))?
+        assert app.estimated_ftp().is_none() && app.summary().laps == 0
+        let _ = app.pass(2000, .Tick)?
+        assert app.estimated_ftp() == .Some(190) && app.training.stats().in_ms == 1000
+        assert app.training().status == .Paused && app.training().left == .Metres(97)
+        assert app.summary().laps == 1 && app.odometer_mm() == 11600
+        let _ = app.pass(3000, .Button(.Act))?
+        let _ = app.pass(3010, .Tick)?
+        let _ = app.pass(3020, .Button(.Act))?
+        let restored = App.mount(4000)?
+        assert restored.summary().laps == 1
+    }
+}

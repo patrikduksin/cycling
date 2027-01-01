@@ -17,16 +17,22 @@ priv fn service(mut j: Journal, mark: Option<vana.ride.Mark>, next: vana.ride.Ri
 }
 
 @inline(never)
-priv fn train(mut app: App, mut next: vana.ride.Ride, mark: Option<vana.ride.Mark>, sample: vana.record.Sample) -> Append
+priv fn train(mut app: App, mut next: vana.ride.Ride, mark: Option<vana.ride.Mark>,
+              sample: vana.record.Sample, interval: Option<OdometerStep>) -> Append
     needs { Storage } fails { MediaError } {
     let candidate = app.training.clone()
+    // Input precedes the odometer tick. The manual lap already closed the
+    // skipped step, but the same tick can still end several more steps.
+    if mark == .Some(.Lap) { let _ = candidate.skip() }
     let before = candidate.stats().steps_done
-    if mark == .Some(.Sample) {
-        candidate.sample(.{ power_w: app.power(), heart_bpm: app.heart(), cadence_rpm: app.cadence() })
+    if interval is .Some(step) {
+        let point = step.settled.sample
+        let _ = candidate.add(step.ms, step.mm, .{
+            power_w: point.power_watts, heart_bpm: point.heart_bpm, cadence_rpm: cadence_rpm(point.cadence_tenths),
+        })
     }
-    let _ = candidate.step(next.summary(), mark)
     let after = candidate.stats().steps_done
-    let count = if mark == .Some(.Lap) { 0u64 } else { after.to_u64().saturating_sub(before.to_u64()) }
+    let count = (after - before).to_u64()
     let splits: [vana.record.Lap; 4] = [.Step; 4]
     let saved = std.num.min(count, splits.len())
     for i in 0..saved {
@@ -41,7 +47,8 @@ priv fn train(mut app: App, mut next: vana.ride.Ride, mark: Option<vana.ride.Mar
     result
 }
 
-priv fn record(mut app: App, mut next: vana.ride.Ride, mark: Option<vana.ride.Mark>, elevation: Elevation) -> Append
+priv fn record(mut app: App, mut next: vana.ride.Ride, mark: Option<vana.ride.Mark>,
+               elevation: Elevation, interval: Option<OdometerStep>) -> Append
     needs { Storage } fails { MediaError } {
     let sample = match mark {
         .Some(.Sample) | .Some(.Pause) | .Some(.Finish) => sample_now(app, elevation),
@@ -63,10 +70,10 @@ priv fn record(mut app: App, mut next: vana.ride.Ride, mark: Option<vana.ride.Ma
             next = candidate
         } else { let _ = next.position_lap(pos, false, at) }
     }
-    if app.summary().phase == .Recording && workout {
-        return train(mut app, mut next, mark, sample)?
+    if workout && (interval.is_some() || mark == .Some(.Lap)) {
+        return train(mut app, mut next, mark, sample, interval)?
     }
-    if (mark == .Some(.Sample) || mark == .Some(.Pause)) && app.auto_lap is .Every(km) {
+    if !workout && (mark == .Some(.Sample) || mark == .Some(.Pause)) && app.auto_lap is .Every(km) {
         let candidate = next.clone()
         if candidate.distance_lap(km) {
             let result = service(mut app.journal, mark, candidate, sample, [.Distance])?

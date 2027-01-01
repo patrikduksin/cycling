@@ -3,11 +3,19 @@ use firmware_services::testing::Media;
 use serde_json::{Value, json};
 use std::fmt::Write as _;
 use std::{env, fs, process::Command};
-use vana_domain::ride::{log::Sample, zones::TrainingProfile};
+use vana_domain::ride::{
+    log::Sample,
+    metrics::Odometer,
+    zones::{TrainingProfile, ZoneTime},
+};
 use vana_domain::workout::{codec, fixtures::FTP_RAMP, history, player::Player, today};
 
 fn ride(card: Option<&Media>, script: &str) -> (Media, Value) {
-    let dir = env::temp_dir().join(format!("blood-workouts-{}", std::process::id()));
+    let dir = env::temp_dir().join(format!(
+        "blood-workouts-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
     fs::create_dir(&dir).unwrap();
     let mut command = Command::new(blood_sim());
     fs::write(dir.join("workout.trace"), script).unwrap();
@@ -69,7 +77,11 @@ fn saved_workouts_survive_a_return_to_rust() {
         "0 MOVE\n20 ACT\n100 ACT\n110 MOVE\n120 ACT\n130 SHOW\n",
     );
     assert_eq!(plain["workout_save"], Value::Null);
+}
 
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
+fn a_ramp_saved_to_internal_flash_keeps_its_own_workout_key() {
     // A card with FILES but no RIDES records to NOR. Its workout key must
     // use that journal, even though the summary itself lives on the card.
     let mut files = files_card();
@@ -77,9 +89,12 @@ fn saved_workouts_survive_a_return_to_rust() {
     let mut script =
         String::from("0 OPTION AUTO_PAUSE OFF\n0 UTC 1700000000000\n0 ACT\n3000 BACK\n");
     let mut player = Player::new(FTP_RAMP);
-    player.add(3000, 0, &Sample::new(), &TrainingProfile::default());
+    // BACK precedes the odometer update at each boundary. The first
+    // power reading arrives just after the tick at 3000.
+    player.add(2000, 0, &Sample::new(), &TrainingProfile::default());
     player.skip();
-    for second in 0..61 {
+    player.add(1000, 0, &Sample::new(), &TrainingProfile::default());
+    for second in 0..60 {
         writeln!(script, "{} POWER 300", 3000 + second * 1000).unwrap();
         player.add(
             1000,
@@ -109,4 +124,46 @@ fn saved_workouts_survive_a_return_to_rust() {
             .values()
             .any(|sector| sector.starts_with(&history::encode(&kept)))
     );
+}
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
+fn ramp_uses_the_odometer_reading_even_when_journal_samples_are_half_a_second_later() {
+    let mut files = files_card();
+    today::store(&mut files, &codec::encode(&FTP_RAMP)).unwrap();
+    let mut script = String::from("0 OPTION AUTO_PAUSE OFF\n0 UTC 1700000000000\n");
+    let mut odo = Odometer::new();
+    let mut player = Player::new(FTP_RAMP);
+    let mut zones = ZoneTime::default();
+    let profile = TrainingProfile::default();
+    let mut sample = Sample::new();
+    for now in (0..=64010).step_by(10) {
+        if matches!(now % 1000, 490 | 990) {
+            let watts = if now % 1000 == 490 { 200 } else { 300 };
+            writeln!(script, "{now} POWER {watts}").unwrap();
+            sample.power_watts = Some(watts);
+        }
+        match now {
+            500 => script.push_str("500 ACT\n"),
+            3500 | 64010 => {
+                writeln!(script, "{now} BACK").unwrap();
+                player.skip();
+            }
+            _ => {}
+        }
+        if let Some(step) = odo.step(now, None) {
+            let ms = step.elapsed_ms.min(now - 500);
+            player.add(ms, step.distance_mm, &sample, &profile);
+            zones.add(ms, &sample, &profile);
+        }
+    }
+    script.push_str("64100 ACT\n64200 MOVE\n64300 ACT\n64400 SHOW\n");
+    let (mut media, done) = ride(Some(&files), &script);
+    let kept = history::load(&mut media, b'i', 1).unwrap().unwrap();
+    assert_eq!(player.summary().ftp, Some(225));
+    assert_eq!(done["metrics"]["avg_power"], 300);
+    assert_eq!(done["metrics"]["zones"]["power_ms"], json!(zones.power_ms));
+    assert_eq!(kept.summary, player.summary());
+    assert_eq!(done["estimated_ftp"], 225);
+    assert_eq!(done["laps"], 2);
 }

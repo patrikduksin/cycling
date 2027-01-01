@@ -38,8 +38,6 @@ pub fn App.load_course(mut app: App, bytes: [u8]) -> bool {
 pub fn App.load_workout(mut app: App, bytes: [u8]) fails { vana.workout.DecodeError } {
     app.training.load_bytes(bytes)?
     app.choice = .None
-    let state = app.summary()
-    app.training.sync(state)
     app.page = .Workout
 }
 
@@ -73,14 +71,14 @@ priv fn settle_choice(mut app: App, before: vana.ride.Phase, mark: Option<vana.r
     }
 }
 
-priv fn follow(mut app: App, before: vana.ride.Phase, mark: Option<vana.ride.Mark>, gesture: Gesture) {
+priv fn follow(mut app: App, mark: Option<vana.ride.Mark>, gesture: Gesture) {
     if app.course.loaded() {
         if mark == .Some(.Start) { app.course.restart() }
         app.course.step(app.last_ms, app.sensors.position(app.last_ms))
     }
     if !app.training.loaded() || skips_today(app) { return }
     let summary = app.summary()
-    if before != .Recording { let _ = app.training.step(summary, mark) }
+    app.training.control(summary.phase, mark)
     if gesture is .Extend(step) && summary.phase == .Recording && app.training.stats().steps_done == step {
         let _ = app.training.extend()
     }

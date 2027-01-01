@@ -70,11 +70,12 @@ test "a muted start and a failed pause stay silent, muting cancels only remainin
 }
 
 test "workout countdown sounds once per second and step and finish replace their laps" {
-    provide { vana.app.Ram(32), vana.app.Storage.Ram } {
+    provide { vana.app.Ram(160), vana.app.Storage.Ram } {
         let r = Rider {}
         assert r.pass(0, .Workout(.Some(.Endurance)))?.is_none()
         assert r.pass(0, .Button(.Act))? == .Some(0)
         assert r.pass(500)? == .Some(10)
+        for t in 1u64..597 { let _ = r.pass(t * 1000)? }
         for t in 597..600 {
             assert r.pass(t * 1000)? == .Some(21)
             assert r.pass(t * 1000 + 500)?.is_none()

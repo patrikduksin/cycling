@@ -30,7 +30,7 @@ test "a saved plan counts down on ride time and a tap can only extend the same r
         let app = today_app()
         assert app.pass(0, .Button(.Act))? == .Some(.Start)
         let down = Event.Contact(.Down { x: 65, y: 170 })
-        let _ = app.pass(7000, .Tick)?
+        for t in 1u64..=7 { let _ = app.pass(t * 1000, .Tick)? }
         assert app.screen(.Ready).countdown == .Some(3)
         let _ = app.pass(7100, down)?
         let _ = app.pass(7170, .Contact(.Up))?
@@ -41,6 +41,7 @@ test "a saved plan counts down on ride time and a tap can only extend the same r
         let _ = app.pass(9070, .Contact(.Up))?
         assert app.training().left == .Secs(62)
         let _ = app.pass(10000, .Button(.Act))?
+        for t in 11u64..71 { let _ = app.pass(t * 1000, .Tick)? }
         let _ = app.pass(71000, .Wake)?
         assert app.training().left == .Secs(1)
         let _ = app.pass(71990, down)?
@@ -51,6 +52,7 @@ test "a saved plan counts down on ride time and a tap can only extend the same r
         assert app.training().left == .Metres(1500)
         let _ = app.pass(73000, .Button(.Back))?
         assert app.training().left == .Metres(1500) && app.summary().laps == 1
+        let _ = app.pass(74990, .Tick)?
         let _ = app.pass(75000, .Button(.Back))?
         let _ = app.pass(75100, down)?
         let _ = app.pass(75170, .Contact(.Up))?

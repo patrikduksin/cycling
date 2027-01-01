@@ -120,7 +120,7 @@ pub fn Workout.sample(mut w: Workout, r: Reading) {
     w.power.add(r.power_w)
     w.last_reading = r
 }
-pub fn Workout.sync(mut w: Workout, s: vana.ride.Summary) {
+priv fn Workout.sync(mut w: Workout, s: vana.ride.Summary) {
     w.last_active_ms = s.active_ms
     w.last_distance_mm = s.distance_mm
 }
@@ -219,70 +219,83 @@ priv fn Workout.account_part(mut w: Workout, elapsed_ms: u64, dist_mm: u64) -> O
     ev
 }
 
-/// Advance workout progression from ride summary and optional mark (Lap skips; pauses freeze).
-pub fn Workout.step(mut w: Workout, summary: vana.ride.Summary, mark: Option<vana.ride.Mark>) -> Option<Event> {
-    if !w.loaded { return .None }
-    if summary.phase == .Home {
-        if w.status != .Ready || w.position > 0 || w.step_ms > 0 || w.step_mm > 0
-            || w.last_active_ms > 0 || w.last_distance_mm > 0 || effort_active(w.effort) {
-            w.reset_playback()
-        }
-        return .None
-    }
-    if mark is .Some(.Start) {
-        w.reset_playback()
-        w.status = .Running
-        w.last_active_ms = summary.active_ms
-        w.last_distance_mm = summary.distance_mm
-        return .None
-    }
-    if summary.active_ms < w.last_active_ms || summary.distance_mm < w.last_distance_mm {
-        w.last_active_ms = summary.active_ms
-        w.last_distance_mm = summary.distance_mm
-    }
-    let (d_ms, d_mm) = (summary.active_ms - w.last_active_ms, summary.distance_mm - w.last_distance_mm)
-    w.last_active_ms = summary.active_ms
-    w.last_distance_mm = summary.distance_mm
+/// One credited odometer interval. Read once even when several steps end,
+/// and keep readings fresh after the final step without changing the result.
+pub fn Workout.add(mut w: Workout, ms: u64, mm: u64, reading: Reading) -> Option<Event> {
+    if !w.loaded || ms == 0 { return .None }
+    w.sample(reading)
+    w.advance(ms, mm)
+}
+
+priv fn Workout.advance(mut w: Workout, ms: u64, mm: u64) -> Option<Event> {
     let ev: Option<Event> = .None
-    let paused_stay = w.status == .Paused && summary.phase != .Recording
-    if w.status != .Done && !paused_stay && (d_ms > 0 || d_mm > 0) {
-        w.status = .Running
-        let (rem_ms, rem_mm) = (d_ms, d_mm)
-        for _ in 0u64..(MAX_PLAYED + 1) {
-            if w.status == .Done || (rem_ms == 0 && rem_mm == 0) { break }
-            let (p_ms, p_mm): (u64, u64) = if w.duration_s() is .Some(dur) {
-                let left = (dur.to_u64() * 1000).saturating_sub(w.step_ms)
-                if rem_ms > left { (left, if rem_ms > 0 { rem_mm * left / rem_ms } else { 0 }) } else { (rem_ms, rem_mm) }
-            } else if w.distance_m() is .Some(m) {
-                let left = (m.to_u64() * 1000).saturating_sub(w.step_mm)
-                if rem_mm > left {
-                    let part_ms = if rem_ms <= 1_000_000_000 { (rem_ms * left + rem_mm - 1) / rem_mm } else { rem_ms / std.num.max(rem_mm / std.num.max(left, 1u64), 1u64) }
-                    (part_ms, left)
-                } else { (rem_ms, rem_mm) }
+    let (rem_ms, rem_mm) = (ms, mm)
+    for _ in 0u64..(MAX_PLAYED + 1) {
+        if w.status == .Done || rem_ms == 0 { break }
+        let (p_ms, p_mm): (u64, u64) = if w.duration_s() is .Some(dur) {
+            let left = (dur.to_u64() * 1000).saturating_sub(w.step_ms)
+            if rem_ms > left { (left, rem_mm * left / rem_ms) } else { (rem_ms, rem_mm) }
+        } else if w.distance_m() is .Some(m) {
+            let left = (m.to_u64() * 1000).saturating_sub(w.step_mm)
+            if rem_mm > left {
+                let part_ms = if rem_ms <= 1_000_000_000 { (rem_ms * left + rem_mm - 1) / rem_mm } else { rem_ms / std.num.max(rem_mm / std.num.max(left, 1u64), 1u64) }
+                (part_ms, left)
             } else { (rem_ms, rem_mm) }
-            rem_ms -= p_ms
-            rem_mm -= p_mm
-            if p_ms > 0 || p_mm > 0 { ev = merge_event(ev, w.account_part(p_ms, p_mm)) } else { break }
-        }
-    }
-    let auto_advanced = ev is .Some(.Started(_)) || ev is .Some(.Finished)
-    if mark is .Some(.Lap) && summary.phase == .Recording && w.status != .Done && !auto_advanced {
-        w.status = .Running
-        ev = merge_event(ev, .Some(w.advance_step(true)))
-    }
-    if w.status != .Done {
-        match summary.phase {
-            .Recording => w.status = .Running,
-            .Paused | .AutoPaused | .Confirm => if w.status == .Running || summary.active_ms > 0 { w.status = .Paused },
-            .Done | .Home => {},
-        }
+        } else { (rem_ms, rem_mm) }
+        rem_ms -= p_ms
+        rem_mm -= p_mm
+        if p_ms > 0 { ev = merge_event(ev, w.account_part(p_ms, p_mm)) } else { break }
     }
     ev
 }
 
+/// Apply the committed recorder phase independently of the odometer clock.
+pub fn Workout.control(mut w: Workout, phase: vana.ride.Phase, mark: Option<vana.ride.Mark>) {
+    if !w.loaded { return }
+    if phase == .Home {
+        if w.status != .Ready || w.position > 0 || w.step_ms > 0 || w.step_mm > 0
+            || w.last_active_ms > 0 || w.last_distance_mm > 0 || effort_active(w.effort) {
+            w.reset_playback()
+        }
+        return
+    }
+    if mark == .Some(.Start) { w.reset_playback() }
+    if w.status == .Done { return }
+    match phase {
+        .Recording => w.status = .Running,
+        .Paused | .AutoPaused | .Confirm => w.status = .Paused,
+        .Done | .Home => {},
+    }
+}
+
+/// For callers supplying cumulative odometer totals, a lap at the end of
+/// an interval skips only if that interval did not already finish the step.
+pub fn Workout.step(mut w: Workout, summary: vana.ride.Summary, mark: Option<vana.ride.Mark>,
+                    reading: Option<Reading> = .None) -> Option<Event> {
+    if !w.loaded { return .None }
+    if summary.phase == .Home || mark == .Some(.Start) {
+        w.control(summary.phase, mark)
+        if mark == .Some(.Start) { w.sync(summary) }
+        return .None
+    }
+    let ms = summary.active_ms.saturating_sub(w.last_active_ms)
+    let mm = summary.distance_mm.saturating_sub(w.last_distance_mm)
+    let reset = summary.distance_mm < w.last_distance_mm
+    w.sync(summary)
+    let before = w.stats.steps_done
+    let ev: Option<Event> = .None
+    if !reset && ms > 0 && (w.status != .Paused || summary.phase == .Recording) {
+        ev = if reading is .Some(r) { w.add(ms, mm, r) } else { w.advance(ms, mm) }
+    }
+    if mark == .Some(.Lap) && summary.phase == .Recording && before == w.stats.steps_done {
+        ev = merge_event(ev, w.skip())
+    }
+    w.control(summary.phase, mark)
+    ev
+}
+
 pub fn Workout.step_with(mut w: Workout, s: vana.ride.Summary, m: Option<vana.ride.Mark>, r: Reading) -> Option<Event> {
-    w.sample(r)
-    w.step(s, m)
+    w.step(s, m, .Some(r))
 }
 
 pub fn Workout.skip(mut w: Workout) -> Option<Event> {

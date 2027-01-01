@@ -34,6 +34,26 @@ pub struct Course {
 pub fn Course.new() -> Course { Course {} }
 pub fn Course.loaded(course: Course) -> bool { course.line.len() > 1 }
 
+@derive(Copy, Eq)
+pub enum Tracking { Waiting, Following(u64), OffCourse, Arrived(u64) }
+
+/// Matched distance in millimetres, or the time of arrival in milliseconds.
+pub fn Course.tracking(course: Course) -> Tracking {
+    if course.here.is_none() { return .Waiting }
+    match course.place {
+        .Arrived(at) => .Arrived(at),
+        .Off => .OffCourse,
+        .On | .Leaving(_) => .Following((course.matched.along * 1000.0).to_u64()),
+    }
+}
+
+/// Stable distance along the route identifies even consecutive turns of the same kind.
+pub fn Course.next_turn_mm(course: Course) -> Option<u64> {
+    if !course.loaded() { return .None }
+    let (cue, next) = target(course)
+    if cue == .Finish { .None } else { .Some((next.along * 1000.0).to_u64()) }
+}
+
 pub fn Course.restart(mut course: Course) {
     course.place = .On
     course.last_ms = 0

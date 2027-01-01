@@ -105,6 +105,14 @@ pub fn Workout.loaded(w: Workout) -> bool { w.loaded }
 pub fn Workout.planned_secs(w: Workout) -> u32 { w.plan.planned_secs() }
 pub fn Workout.done(w: Workout) -> bool { w.status == .Done }
 pub fn Workout.stats(w: Workout) -> Stats { w.stats }
+
+pub fn Workout.countdown(w: Workout) -> Option<u8> {
+    if w.status != .Running && w.status != .Paused { return .None }
+    let seconds = w.duration_s()?
+    let left = seconds.saturating_sub((w.step_ms / 1000).to_u32())
+    if left > 0 && left <= COUNTDOWN_S && left < seconds { .Some(left.to_u8()) } else { .None }
+}
+
 pub fn Workout.sample(mut w: Workout, r: Reading) {
     w.power.add(r.power_w)
     w.last_reading = r

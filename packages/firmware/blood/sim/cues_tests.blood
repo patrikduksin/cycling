@@ -1,0 +1,255 @@
+namespace sim
+
+priv struct Rider {
+    app: vana.app.App = vana.app.App.empty(vana.companion.C606_SWITCHES),
+    cues: vana.app.Cues = vana.app.Cues.new(true),
+    sound: vana.sound.Player = vana.sound.Player.new(),
+}
+
+@budget(max_heap_allocs: 0)
+priv fn Rider.hear(mut r: Rider, now: u64) -> Option<u8> {
+    r.cues.observe(r.app, mut r.sound, now)
+    let command = r.sound.poll(now)?
+    let assert .Play(note) = command
+    r.sound.submitted(command, now, true)
+    .Some(note.id)
+}
+
+priv fn Rider.pass(mut r: Rider, now: u64, event: vana.app.Event = .Tick) -> Option<u8>
+    needs { vana.app.Storage } fails { vana.app.MediaError } {
+    let _ = r.app.pass(now, event)?
+    r.hear(now)
+}
+
+test "ride cues follow committed transitions, not buttons, confirmation screens or repeated polls" {
+    provide { vana.app.Ram(32), Interruptions, vana.app.Storage.Ram } {
+        let r = Rider {}
+        assert r.pass(0, .Button(.Act))? == .Some(0)
+        assert r.pass(499)?.is_none()
+        assert r.pass(500)? == .Some(10)
+        assert r.pass(1000, .Button(.Back))? == .Some(0)
+        assert r.pass(1500, .Button(.Back))?.is_none()
+        assert r.pass(2000, .Button(.Act))? == .Some(10)
+        assert r.pass(2500)? == .Some(0)
+        assert r.pass(3000, .Button(.Back))?.is_none()
+        assert r.pass(3500, .Button(.Back))?.is_none()
+        assert r.pass(4000, .Button(.Act))? == .Some(10)
+        assert r.pass(4500)?.is_none()
+        assert r.pass(5000, .Button(.Act))? == .Some(10)
+        assert r.pass(5500, .Button(.Back))? == .Some(0)
+        assert r.pass(6000, .Button(.Act))? == .Some(21)
+        assert r.pass(6500)? == .Some(0)
+        assert r.pass(7000)? == .Some(10)
+        assert r.pass(7500)?.is_none()
+        let boot = Rider { app: vana.app.App.mount(8000)? }
+        assert boot.hear(8000).is_none()
+    }
+}
+
+test "a muted start and a failed pause stay silent, muting cancels only remaining notes" {
+    provide { vana.app.Ram(32), Interruptions, vana.app.Storage.Ram } {
+        let r = Rider { cues: vana.app.Cues.new(false) }
+        assert r.pass(0, .Button(.Act))?.is_none()
+        r.cues.set_enabled(true)
+        assert r.pass(500)?.is_none()
+        Media.fault(.Body)
+        assert (try r.pass(1000, .Button(.Act))).is_err()
+        assert r.hear(1000).is_none()
+    }
+    provide { vana.app.Ram(32), vana.app.Storage.Ram } {
+        let r = Rider {}
+        assert r.pass(0, .Button(.Act))? == .Some(0)
+        r.cues.set_enabled(false)
+        assert r.pass(500)?.is_none()
+        assert r.sound.play(22, 501)
+        assert r.hear(501) == .Some(22)
+        r.cues.set_enabled(true)
+        assert r.pass(1201)?.is_none()
+    }
+}
+
+test "workout countdown sounds once per second and step and finish replace their laps" {
+    provide { vana.app.Ram(32), vana.app.Storage.Ram } {
+        let r = Rider {}
+        assert r.pass(0, .Workout(.Some(.Endurance)))?.is_none()
+        assert r.pass(0, .Button(.Act))? == .Some(0)
+        assert r.pass(500)? == .Some(10)
+        for t in 597..600 {
+            assert r.pass(t * 1000)? == .Some(21)
+            assert r.pass(t * 1000 + 500)?.is_none()
+        }
+        assert r.pass(600000)? == .Some(10)
+        assert r.pass(600500)? == .Some(10)
+        for t in [601000u64, 604000] {
+            assert r.pass(t, .Button(.Back))? == .Some(10)
+            assert r.pass(t + 500)? == .Some(10)
+            assert r.pass(t + 1000)?.is_none()
+        }
+        assert r.app.training().status == .Done
+    }
+}
+
+priv fn level(percent: u8) -> vana.app.Event {
+    .Battery(.Level { percent, millivolts: .None })
+}
+
+test "battery warnings replace a run once per threshold and reset on charge" {
+    provide { vana.app.Ram(32), vana.app.Storage.Ram } {
+        let r = Rider {}
+        assert r.pass(0, level(21))?.is_none()
+        assert r.pass(0, .Battery(.Power(1)))?.is_none()
+        assert r.pass(0, .Button(.Act))? == .Some(0)
+        assert r.pass(1, level(20))?.is_none()
+        assert r.pass(500, level(19))? == .Some(21)
+        assert r.pass(1000)? == .Some(21)
+        assert r.pass(1500, level(20))?.is_none()
+        assert r.pass(2000, level(10))? == .Some(21)
+        assert r.pass(2500)? == .Some(21)
+        assert r.pass(3000, level(5))? == .Some(21)
+        assert r.pass(3500)? == .Some(21)
+        assert r.pass(4000, .Battery(.Power(0)))?.is_none()
+        assert r.pass(4500, .Battery(.Power(1)))? == .Some(21)
+    }
+}
+
+priv fn Rider.fix(mut r: Rider, now: u64, point: str) {
+    let body = "GNRMC,1234${10 + now / 1000},A,$point,1,,230394"
+    let sum: u8 = 0
+    for i in 0..body.len() { sum ^= body.byte(i) }
+    r.app.nmea(now, "$$$body*")
+    r.app.nmea(now, [std.enc.hex_digit_lower((sum >> 4).to_u64()), std.enc.hex_digit_lower((sum & 15).to_u64()), '\r'])
+}
+
+priv const DOGLEG: str = "0000.054,N,00000.000,E"
+priv const CORNER: str = "0000.100,N,00000.000,E"
+priv const PAST: str = "0000.108,N,00000.020,E"
+priv const FINISH: str = "0000.216,N,00000.162,E"
+priv const OFF_ROUTE: str = "0000.054,N,00000.036,W"
+
+test "start wins over joining, a lap interrupts the join and the approaching turn still sounds" {
+    provide { vana.app.Ram(32), vana.app.Storage.Ram } {
+        let r = Rider {}
+        assert r.pass(0, .Course(true))?.is_none()
+        r.fix(0, DOGLEG)
+        assert r.pass(0, .Button(.Act))? == .Some(0)
+        assert r.pass(500)? == .Some(10)
+        assert r.pass(1000)? == .Some(21)
+        assert r.pass(1500, .Button(.Back))? == .Some(0)
+        r.fix(2000, DOGLEG)
+        assert r.pass(2000)? == .Some(21)
+        assert r.pass(2500)? == .Some(10)
+        assert r.pass(3000)? == .Some(21)
+        assert r.pass(3500)? == .Some(0)
+        r.fix(4000, CORNER)
+        assert r.pass(4000)? == .Some(10)
+        assert r.pass(4500)?.is_none()
+        r.fix(5000, FINISH)
+        assert r.pass(5000, .Button(.Back))? == .Some(0)
+        assert r.pass(5500)? == .Some(0)
+        assert r.pass(6000)? == .Some(10)
+        assert r.pass(6500)?.is_none()
+    }
+}
+
+test "a turn passed before its first note clears even if the player guard still holds" {
+    provide { vana.app.Ram(32), vana.app.Storage.Ram } {
+        let r = Rider {}
+        let _ = r.pass(0, .Course(true))?
+        r.fix(0, DOGLEG)
+        let _ = r.pass(0, .Button(.Act))?
+        assert r.pass(500)? == .Some(10)
+        assert r.pass(1000)? == .Some(21)
+        assert r.pass(1500)? == .Some(10)
+        r.fix(1600, CORNER)
+        assert r.pass(1600)?.is_none()
+        r.fix(1700, PAST)
+        assert r.pass(1700)?.is_none()
+        assert r.pass(2000)?.is_none()
+        assert r.pass(2500)?.is_none()
+    }
+}
+
+test "off course sounds once, reminds once after 15 seconds and chimes on rejoin" {
+    provide { vana.app.Ram(64), vana.app.Storage.Ram } {
+        let r = Rider { cues: vana.app.Cues.new(false) }
+        let _ = r.pass(0, .Course(true))?
+        r.fix(0, DOGLEG)
+        assert r.pass(0, .Button(.Act))?.is_none()
+        r.cues.set_enabled(true)
+        for t in 1..=37 {
+            let at = t * 1000
+            r.fix(at, OFF_ROUTE)
+            let warn = t == 6 || t == 21
+            assert r.pass(at)? == (if warn { .Some(10) } else { .None })
+            assert r.pass(at + 500)? == (if warn { .Some(21) } else { .None })
+        }
+        r.fix(38000, DOGLEG)
+        assert r.pass(38000)? == .Some(21)
+        assert r.pass(38500)? == .Some(10)
+        assert r.pass(39000)?.is_none()
+    }
+}
+
+test "automatic pause and resume sound once each after sustained wheel readings" {
+    provide { vana.app.Ram(32), vana.app.Storage.Ram } {
+        let r = Rider {}
+        let _ = r.pass(0, .Automatic(true))?
+        assert r.pass(0, .Button(.Act))? == .Some(0)
+        assert r.pass(500)? == .Some(10)
+        assert r.pass(1000, .Speed(.Measured(.Wheel, 0)))?.is_none()
+        assert r.pass(2000)? == .Some(10)
+        assert r.pass(2500)? == .Some(0)
+        assert r.pass(3000, .Speed(.Measured(.Wheel, 2000)))?.is_none()
+        assert r.pass(4000)? == .Some(10)
+        assert r.pass(4500)?.is_none()
+    }
+}
+
+test "the ride time-left alert sounds once even when the percentage stays above critical" {
+    provide { vana.app.Ram(32), vana.app.Storage.Ram } {
+        let r = Rider {}
+        let _ = r.pass(0, .Battery(.Power(7)))?
+        for i in 0..=6 { assert r.pass(i * 480000, level(18 - i.to_u8()))?.is_none() }
+        assert r.pass(48 * 60000, .Button(.Act))? == .Some(0)
+        assert r.pass(48 * 60000 + 500)? == .Some(10)
+        for i in 49..53 { assert r.pass(i * 60000, level(12))?.is_none() }
+        assert r.pass(53 * 60000, level(12))? == .Some(21)
+        assert r.pass(53 * 60000 + 500)? == .Some(21)
+        assert r.pass(53 * 60000 + 1000)?.is_none()
+    }
+}
+
+test "directions expire while the companion is busy and do not replay after unmuting" {
+    provide { vana.app.Ram(32), vana.app.Storage.Ram } {
+        let r = Rider { cues: vana.app.Cues.new(false) }
+        let _ = r.pass(0, .Course(true))?
+        r.fix(0, DOGLEG)
+        let _ = r.pass(0, .Button(.Act))?
+        r.cues.set_enabled(true)
+        assert r.pass(500)?.is_none()
+        r.fix(1000, CORNER)
+        let _ = r.app.pass(1000, .Tick)?
+        r.cues.observe(r.app, mut r.sound, 1000)
+        r.fix(1100, PAST)
+        assert r.pass(1100)?.is_none()
+        r.fix(2000, FINISH)
+        assert r.pass(2000, .Button(.Back))? == .Some(0)
+        assert r.pass(12000)?.is_none()
+    }
+}
+
+test "pausing at the finish plays the pause then the complete arrival chime" {
+    provide { vana.app.Ram(32), vana.app.Storage.Ram } {
+        let r = Rider { cues: vana.app.Cues.new(false) }
+        let _ = r.pass(0, .Course(true))?
+        r.fix(0, DOGLEG)
+        let _ = r.pass(0, .Button(.Act))?
+        r.cues.set_enabled(true)
+        r.fix(1000, FINISH)
+        assert r.pass(1000, .Button(.Act))? == .Some(10)
+        assert r.pass(1500)? == .Some(0)
+        assert r.pass(2000)? == .Some(0)
+        assert r.pass(2500)? == .Some(10)
+        assert r.pass(3000)?.is_none()
+    }
+}

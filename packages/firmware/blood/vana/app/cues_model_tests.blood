@@ -1,0 +1,97 @@
+namespace vana.app
+
+@derive(Copy, Eq, Hash)
+priv enum CueInput { Act, Back, Tick, Toggle }
+
+@derive(Copy, Eq, Hash)
+priv struct CueHistory {
+    steps: [CueInput; 5] = [.Tick; 5],
+    count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct CueModel { skip_muted: bool = false }
+
+impl verify.Model<CueHistory, CueInput> for CueModel {
+    fn init(_m: Self, mut out: Vec<CueHistory>) { out.push(.{}) }
+
+    fn actions(_m: Self, h: CueHistory, mut out: Vec<CueInput>) {
+        if h.count == h.steps.len() { return }
+        out.push(.Act)
+        out.push(.Back)
+        out.push(.Tick)
+        out.push(.Toggle)
+    }
+
+    fn step(_m: Self, h: CueHistory, input: CueInput) -> Option<CueHistory> {
+        let next = h
+        next.steps[h.count] = input
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: CueHistory, mut broken: Vec<verify.FailureId>) {
+        provide { Ram(16), Storage.Ram } {
+            if !(plays_marks(h, m.skip_muted) ?? false) {
+                broken.push(verify.FailureId.invariant("cues", .Custom("unexpected ride note")))
+            }
+        }
+    }
+}
+
+// Use the recorder's accepted marks as an independent account of what the rider should hear.
+priv fn plays_marks(h: CueHistory, skip_muted: bool) -> bool needs { Storage } fails { MediaError } {
+    let app = App.empty()
+    let cues = Cues.new()
+    let player = vana.sound.Player.new()
+    let enabled = true
+    let notes: Vec<u8> = []
+    let free_at: u64 = 0
+    for i in 0..h.count {
+        let now = i * 250
+        let event: Event = match h.steps[i] {
+            .Act => .Button(.Act),
+            .Back => .Button(.Back),
+            .Tick => .Tick,
+            .Toggle => {
+                enabled = !enabled
+                cues.set_enabled(enabled)
+                .Tick
+            },
+        }
+        let mark = app.pass(now, event)?
+        if !enabled {
+            notes.clear()
+        } else if mark is .Some(change) {
+            match change {
+                .Start => notes = [0, 10],
+                .Pause => notes = [10, 0],
+                .Resume => notes = [10],
+                .Lap => notes = [0],
+                .Finish => notes = [21, 0, 10],
+                .Sample => {},
+            }
+        }
+        if enabled || !skip_muted { cues.observe(app, mut player, now) }
+        let command = player.poll(now)
+        if notes.is_empty() || now < free_at {
+            if command.is_some() { return false }
+        } else {
+            let .Some(.Play(note)) = command else { return false }
+            if note.id != notes[0] { return false }
+            notes = notes.slice(1, notes.len())
+            free_at = now + 500
+            player.submitted(.Play(note), now, true)
+        }
+    }
+    true
+}
+
+test "ride cues replace remaining notes under the guard and consume muted transitions" {
+    let graph = verify.spec<CueModel, CueHistory, CueInput>(CueModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 1365
+    let broken = verify.spec<CueModel, CueHistory, CueInput>(CueModel { skip_muted: true }).try_explore(.{})
+    verify.breaks("skipped observation while muted", broken.verdict,
+        op: .Some("cues"), kind: .Some(.Custom("unexpected ride note"))).assert_caught()
+}

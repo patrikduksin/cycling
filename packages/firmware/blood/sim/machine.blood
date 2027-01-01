@@ -18,7 +18,7 @@ priv fn occupied(m: Machine) -> bool {
 }
 
 priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
-    needs { vana.trace.Sink, vana.preferences.Reader, AccessPoint, Peer, PhonePeer } {
+    needs { vana.trace.Sink, vana.preferences.Reader, vana.wifi.Radio, vana.wifi.Access, AccessPoint, Peer, PhonePeer } {
     AccessPoint.reset()
     Peer.reset()
     PhonePeer.reset()
@@ -42,7 +42,7 @@ priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
         phone: vana.app.PhoneSync.new(std.mem.replace(mut settings.bond, .None), settings.bond_present),
     }
     if ride {
-        if app.intent() == .Clear && !app.format_locked() { let _ = m.ble.connect(now) }
+        app.connect_saved(now, mut m.wifi, mut m.ble, true)
         app.enable_phone()
         m.link.enable_ride_sensors()
     }

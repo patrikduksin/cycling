@@ -1,5 +1,12 @@
 namespace vana.app
 
+pub fn App.connect_saved(app: App, now: u64, mut wifi: vana.wifi.Client, mut ble: vana.ble.Client, central: bool)
+    needs { vana.wifi.Radio, vana.wifi.Access } {
+    if app.startup().is_none() || app.intent() != .Clear || app.format_locked() { return }
+    let _ = wifi.connect_saved(now)
+    if central { let _ = ble.connect(now) }
+}
+
 /// A connected strap may share the radio with a station. Keep discovery,
 /// phone pairing and first association from starting over one another.
 pub fn App.radio_ready(app: App, command: str, phone: bool, wifi: vana.wifi.Client, ble: vana.ble.Client) -> bool {

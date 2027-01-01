@@ -137,9 +137,6 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
         let ready = provide { Data(writable) } { prepare(mut device[0], settings, can_pair, writable) }
         if !ready { return 1 }
         if verified { device[0].app.check_storage(move wipe, vana.card.Access.writable(), settings.status) }
-        if Board.ride() && Board.sensors() && intent == .Clear && !device[0].app.format_locked() {
-            let _ = device[0].ble.connect(uptime_us() / 1000)
-        }
         // Once mounted, the journal never falls back to RAM during this boot.
         let ram: u32 = if device[0].app.on_card() || device[0].app.on_internal() { 0 }
             else if Board.largest() >= (slots + 16) * 256 { slots }
@@ -168,6 +165,7 @@ priv fn run_passes(mut device: Device, writable: bool) -> u32
             vana.card.Blocks, vana.card.Write, vana.card.Access, vana.preferences.Reader, vana.preferences.Writer,
             vana.ble.Radio, vana.ble.Central, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
             vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp } {
+    device.app.connect_saved(uptime_us() / 1000, mut device.wifi, mut device.ble, Board.sensors())
     while true {
         let now = uptime_us() / 1000
         pump_sensors(mut device, now)

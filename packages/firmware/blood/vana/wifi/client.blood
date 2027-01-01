@@ -242,6 +242,9 @@ pub fn Client.command(mut c: Client, text: str, now: u64) -> vana.console.Reply 
         _ => {
             let join: Option<str> = try std.text.strip_prefix(text, "WIFI JOIN ")
             if text != "WIFI CONNECT" && join.is_none() { return vana.console.unsupported() }
+            if text == "WIFI CONNECT" && c.automatic && c.state.link == .Address && c.temporary.is_none() {
+                return c.reply("OK")
+            }
             if c.active() { return c.reply("BUSY") }
             if join is .Some(fields) {
                 c.temporary = credentials(fields)

@@ -280,7 +280,7 @@ takes priority over ordinary chimes.
 | Commands | What to check |
 | --- | --- |
 | `WIFI SCAN`, `WIFI STATUS`, `WIFI CANCEL` | Anonymous scan counts and station state. |
-| `WIFI CONNECT`, `WIFI DISCONNECT` | Connect with saved settings. Wait for an address before time sync or BLE sensor discovery. |
+| `WIFI CONNECT`, `WIFI DISCONNECT` | Ride builds connect to the saved network at boot. Disconnect keeps those settings. Wait for an address before time sync or BLE sensor discovery. |
 | `WIFI JOIN WPA2 <ssid_hex> <password_hex>` | Use temporary UTF-8 credentials with `WPA2` or `WPA3`. Keep even hex values out of shell history and shared logs. |
 | `TIME SYNC`, `TIME STATUS`, `TIME CANCEL` | SNTP uses `time.cloudflare.com` on UDP 123. Check `result=synced`, source, stratum and round trip. Link loss cancels the request. |
 | `TIME`, `TIME SET <unix_seconds>` | Read UTC or set a date in 2026 through 2099. GNSS defers to a successful SNTP sample for six hours. |

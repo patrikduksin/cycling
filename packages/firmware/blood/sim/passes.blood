@@ -16,7 +16,7 @@ priv fn reading(app: vana.app.App, now: u64) -> Reading {
 
 priv fn run_passes(text: str)
     needs { vana.trace.Sink, std.sys.Stdio, vana.app.Storage, vana.app.Internal, vana.card.Blocks, vana.card.Write,
-            vana.preferences.Reader, AccessPoint, Peer, PhonePeer }
+            vana.preferences.Reader, vana.wifi.Radio, vana.wifi.Access, AccessPoint, Peer, PhonePeer }
     fails { Bad, vana.app.MediaError, std.sys.IoError } {
     let app = vana.app.App.empty(vana.companion.C606_SWITCHES, .Clear)
     ride_boot(mut app)?

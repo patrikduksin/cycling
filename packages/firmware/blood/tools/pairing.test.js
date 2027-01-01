@@ -232,7 +232,7 @@ test('network setup keeps the phone connected and credentials out of simulator o
   expect(JSON.stringify(rows)).not.toMatch(/Workshop|correct horse/)
 })
 
-test('interrupted network edits preserve the durable bond and leave the radio alone', () => {
+test('only a durable network edit starts a connection after an interrupted save and reboot', () => {
   for (const cut of ['ERASE', 'BODY', 'COMMIT', 'ACK']) {
     const [before, after] = snapshots(serving + `1370 FAIL SETTINGS ${cut}
 1400 AIR PHONE RX ${joinRequest}
@@ -242,7 +242,7 @@ test('interrupted network edits preserve the durable bond and leave the radio al
 2100 SHOW
 `, ...training)
     expect(before).toMatchObject({ save: 'Uncertain', phone: 'Serving', wifi: { link: 'Idle' } })
-    expect(after).toMatchObject({ settings_source: 'Current', wifi: { link: 'Idle' } })
+    expect(after).toMatchObject({ settings_source: 'Current', wifi: { link: cut === 'ACK' ? 'Address' : 'Idle' } })
   }
 })
 

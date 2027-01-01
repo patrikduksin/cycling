@@ -80,6 +80,20 @@ test('a later partial request cannot roll back a network edit on a bike without 
     await withPhone([sim, '--settings', saved], async request => {
       expect(await (await request('/api/wifi')).json()).toMatchObject({ configured: 'Workshop' })
     })
+    const [joined, still, disconnected, restarted] = snapshots(`100 SHOW
+110 WIFI CONNECT
+150 SHOW
+200 WIFI DISCONNECT
+300 TICK
+300 SHOW
+350 BOOT
+500 SHOW
+`, '--ride', '--settings', saved)
+    for (const row of [joined, still, restarted]) {
+      expect(row.wifi).toMatchObject({ requested: true, link: 'Address', attempts: 1 })
+      expect(JSON.stringify(row)).not.toMatch(/Workshop|correct horse/)
+    }
+    expect(disconnected.wifi).toMatchObject({ requested: false, link: 'Idle' })
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

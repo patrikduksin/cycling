@@ -68,6 +68,7 @@ cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 blood pkg fetch
+tools/web-client --check
 blood check --frozen
 blood lint
 blood test
@@ -79,6 +80,7 @@ if $stress; then
     blood test --asan
     blood test --ubsan
     tools/phone-test/run
+    tools/tcp-test/run
     tools/sensor-test/run
     tools/flash-test/run
 fi

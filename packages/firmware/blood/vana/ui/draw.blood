@@ -257,15 +257,6 @@ priv fn draw_play_icon(band: Band, mut pixels: [u16], cx: u32, cy: u32, w: u32, 
     }
 }
 
-priv fn draw_pause_icon(band: Band, mut pixels: [u16], cx: u32, cy: u32, color: u16) {
-    fill_rounded(band, mut pixels, cx - 7, cy - 8, cx - 2, cy + 8, 2, color)
-    fill_rounded(band, mut pixels, cx + 2, cy - 8, cx + 7, cy + 8, 2, color)
-}
-
-priv fn draw_stop_icon(band: Band, mut pixels: [u16], cx: u32, cy: u32, half: u32, color: u16) {
-    fill_rounded(band, mut pixels, cx - half, cy - half, cx + half, cy + half, 2, color)
-}
-
 priv fn draw_check_icon(band: Band, mut pixels: [u16], cx: u32, cy: u32, color: u16) {
     let top = if cy >= 8 { cy - 8 } else { 0 }
     let bot = cy + 8

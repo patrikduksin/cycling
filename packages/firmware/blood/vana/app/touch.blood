@@ -188,7 +188,6 @@ priv fn push_contact(mut touch: Touch, now: u64, point: Contact, phase: vana.rid
                 if vana.ui.ride_hit(x, y) && vana.ui.ride_hit(end_x, end_y) { return .Some(.Button(.Act)) }
                 return .None
             }
-            if (x < 10 || x >= 230) && phase != .Recording { return .None }
             match surface {
                 .Step(step, radar) if vana.ui.on_remaining(x, y, radar) => {
                     if !vana.ui.on_remaining(end_x, end_y, radar) { return .None }
@@ -199,11 +198,8 @@ priv fn push_contact(mut touch: Touch, now: u64, point: Contact, phase: vana.rid
             }
             match phase {
                 .Paused | .AutoPaused | .Confirm => {
-                    if y >= 250 && y < 300 {
-                        if end_y < 250 || end_y >= 300 || end_x < 10 || end_x >= 230 { return .None }
-                        if x < 114 && end_x < 114 { return .Some(.Button(.Move)) }
-                        if x >= 126 && end_x >= 126 { return .Some(.Button(.Act)) }
-                    }
+                    let action = vana.ui.pause_at(x, y)?
+                    if vana.ui.pause_at(end_x, end_y) == .Some(action) { return .Some(.Button(action)) }
                 },
                 _ => {},
             }

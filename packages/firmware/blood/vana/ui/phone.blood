@@ -42,10 +42,6 @@ priv fn effective_phone_view(view: PhoneView) -> PhoneView {
     }
 }
 
-// Paired and Forget reserve the bottom seven rows for the C606 key cues.
-priv const FORGET_TOP: u32 = 262
-priv const FORGET_BOTTOM: u32 = 307
-
 /// True opens or confirms Forget, or accepts the displayed comparison.
 /// False backs out or dismisses the pairing tick.
 pub fn phone_at(view: PhoneView, x: u16, y: u16) -> Option<bool> {
@@ -56,16 +52,7 @@ pub fn phone_at(view: PhoneView, x: u16, y: u16) -> Option<bool> {
     if shown is .Waiting | .Foreign { return .None }
     if shown is .Paired { return .Some(false) }
     if shown is .Known | .Connected | .Forget {
-        let confirm = shown == .Forget
-        if py >= FORGET_TOP && py < FORGET_BOTTOM && px >= 6 && px < 234 {
-            if !confirm || px >= 123 { return .Some(true) }
-            if px < 117 { return .Some(false) }
-        }
-        if py >= 280 {
-            if px >= 157 && px < 217 { return .Some(true) }
-            if confirm && px >= 22 && px < 82 { return .Some(false) }
-        }
-        return .None
+        return action_right(px, py, if shown == .Forget { .Forget } else { .Paired })
     }
     if py < PHONE_BTN_TOP || py >= PHONE_BTN_BOT { return .None }
     if shown is .Compare(_) | .Offline {
@@ -90,24 +77,6 @@ priv fn phone_mark(code: str, cy: u32, color: u16, band: Band, mut pixels: [u16]
     fill_disc(band, mut pixels, 480, 4 * cy.to_i32(), 92, color)
     let g = lookup_glyph(.Symbol, code.byte(0))
     paint_glyphs(band, mut pixels, .Symbol, (WIDTH - g.w) / 2, cy - g.h / 2, DARK.on_tone, code)
-}
-
-priv fn forget_buttons(confirm: bool, theme: Theme, light: bool, band: Band, mut pixels: [u16]) needs { Text } {
-    if band_end(band) <= FORGET_TOP { return }
-    if confirm {
-        fill_rounded(band, mut pixels, 6, FORGET_TOP, 117, FORGET_BOTTOM, 14, theme.raised)
-        symbol("B", 29, 284, theme.sub, band, mut pixels)
-        draw_text_raw(band, mut pixels, .Label, 42, 275, 70, .Left, theme.text, "BACK")
-        fill_rounded(band, mut pixels, 30, 313, 74, 327, 7, map_ink(DARK.sub, light))
-    }
-    let left = if confirm { 123u32 } else { 6u32 }
-    let fill = if confirm { theme.bad } else { theme.raised }
-    let ink = if confirm { theme.on_tone } else { theme.bad }
-    let x = if confirm { 131u32 } else { 73u32 }
-    fill_rounded(band, mut pixels, left, FORGET_TOP, 234, FORGET_BOTTOM, 14, fill)
-    symbol("X", x, 284, ink, band, mut pixels)
-    draw_text_raw(band, mut pixels, .Label, x + 22, 275, 72, .Left, ink, "FORGET")
-    fill_rounded(band, mut pixels, 165, 313, 209, 327, 7, map_ink(DARK.bad, light))
 }
 
 // Rust centres at (WIDTH - 2) / 2, then subtracts text_width / 2.
@@ -298,7 +267,7 @@ pub fn paint_phone(view: PhoneView, light: bool, y: u32, mut pixels: [u16]) need
             let status = if shown == .Connected { "Connected" } else { "Not connected" }
             draw_text_raw(band, mut pixels, .Note, 18, 124, 80, .Left, theme.sub, "Status")
             draw_text_raw(band, mut pixels, .Label, 98, 123, 124, .Right, theme.text, status)
-            forget_buttons(false, theme, light, band, mut pixels)
+            action_bar(.Paired, theme, light, band, mut pixels)
             return
         }
         .Forget => {
@@ -307,7 +276,7 @@ pub fn paint_phone(view: PhoneView, light: bool, y: u32, mut pixels: [u16]) need
             phone_line(.Note, 109, theme.sub, "It stops connecting", band, mut pixels)
             phone_line(.Note, 129, theme.sub, "Also forget VANA", band, mut pixels)
             phone_line(.Note, 143, theme.sub, "in iOS Settings", band, mut pixels)
-            forget_buttons(true, theme, light, band, mut pixels)
+            action_bar(.Forget, theme, light, band, mut pixels)
             return
         }
         .Temporary => "One-time pair"

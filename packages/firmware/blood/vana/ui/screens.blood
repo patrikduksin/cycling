@@ -41,105 +41,56 @@ priv fn draw_storage_chip(band: Band, mut pixels: [u16], storage: Storage, theme
     draw_text_raw(band, mut pixels, .Tag, 10, y + 3, w, .Center, ink, label)
 }
 
-priv fn draw_facts_card(
-    screen: Screen,
-    theme: Theme,
-    band: Band,
-    mut pixels: [u16],
-    top: u32,
-) needs { Text } {
-    let row_h: u32 = 28
-    let show_storage = screen.storage != .Ready
-    let rows: u32 = if show_storage { 4 } else { 3 }
-    let bottom = top + rows * row_h
-    fill_rounded(band, mut pixels, 10, top, 230, bottom, 12, theme.raised)
+priv fn ride_fact(label: str, value: FmtBuf, top: u32, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    if top > 137 { fill_rect(band, mut pixels, 18, top, 232, top + 1, theme.rule) }
+    draw_text_raw(band, mut pixels, .Note, 18, top + 7, 80, .Left, theme.sub, label)
+    draw_buf(band, mut pixels, .Label, 98, top + 6, 124, .Right, theme.text, value)
+}
 
-    draw_text_raw(band, mut pixels, .Label, 20, top + 6, 95, .Left, theme.sub, "Ride time")
-    draw_buf(band, mut pixels, .Label, 118, top + 6, 102, .Right, theme.text, fmt_elapsed(screen.ride.active_ms))
+priv fn ride_facts(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    if band_end(band) <= 137 || band.y >= 227 { return }
+    fill_rounded(band, mut pixels, 8, 137, 232, 227, 12, theme.raised)
+    let time = fmt_elapsed(std.num.min(screen.ride.active_ms, STATS_MAX_ACTIVE_MS))
+    let distance = fmt_distance_km(std.num.min(screen.ride.distance_mm, 9_999_900_000u64))
+    let power = fmt_opt_u16(clamp_opt_u16(screen.normalized_power, STATS_MAX_POWER_W))
+    push_literal(mut power, " W")
+    ride_fact("Ride time", time, 137, theme, band, mut pixels)
+    ride_fact("Distance", distance, 167, theme, band, mut pixels)
+    ride_fact("NP", power, 197, theme, band, mut pixels)
+}
 
-    let r1 = top + row_h
-    fill_rect(band, mut pixels, 20, r1, 220, r1 + 1, theme.rule)
-    draw_text_raw(band, mut pixels, .Label, 20, r1 + 6, 95, .Left, theme.sub, "Distance")
-    draw_buf(band, mut pixels, .Label, 118, r1 + 6, 102, .Right, theme.text, fmt_distance_km(screen.ride.distance_mm))
-
-    let r2 = top + 2 * row_h
-    fill_rect(band, mut pixels, 20, r2, 220, r2 + 1, theme.rule)
-    draw_text_raw(band, mut pixels, .Label, 20, r2 + 6, 95, .Left, theme.sub, "Laps")
-    draw_buf(band, mut pixels, .Label, 118, r2 + 6, 102, .Right, theme.text, fmt_u32(screen.ride.laps))
-
-    if show_storage {
-        let r3 = top + 3 * row_h
-        fill_rect(band, mut pixels, 20, r3, 220, r3 + 1, theme.rule)
-        draw_text_raw(band, mut pixels, .Label, 20, r3 + 6, 95, .Left, theme.sub, "Storage")
-        let (st_label, st_color) = match screen.storage {
-            .Internal => ("Internal", theme.good)
-            .Volatile => ("RAM only", theme.warn)
-            .Full => ("Full", theme.bad)
-            .Fault => ("Fault", theme.bad)
-            .Ready => ("Ready", theme.good)
-        }
-        draw_text_raw(band, mut pixels, .Label, 118, r3 + 6, 102, .Right, st_color, st_label)
-    }
+pub fn pause_at(x: u16, y: u16) -> Option<vana.ride.Action> {
+    let right = action_right(x.to_u32(), y.to_u32(), .Resume)?
+    if right { .Some(.Act) } else { .Some(.Move) }
 }
 
 priv fn paint_paused(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
-    draw_storage_chip(band, mut pixels, screen.storage, theme, screen.light, 8)
-    draw_battery(band, mut pixels, theme, 17, screen)
-
-
-    fill_disc(band, mut pixels, 480, 192, 92, theme.warn)
-    draw_pause_icon(band, mut pixels, 120, 48, theme.on_tone)
-
-    let auto = screen.ride.phase == .AutoPaused
-    let title = if auto { "Auto paused" } else if screen.alert == .Some(.Remind) { "Still paused" } else { "Paused" }
-    draw_text_raw(band, mut pixels, .Heading, 10, 77, 220, .Center, theme.text, title)
-    if auto {
-        draw_text_raw(band, mut pixels, .Label, 10, 102, 220, .Center, theme.sub, "Ride to resume")
-    } else {
-        draw_buf(band, mut pixels, .Label, 10, 102, 220, .Center, theme.sub, fmt_paused_for(screen.current_pause_ms))
+    let confirm = screen.ride.phase == .Confirm
+    if band.y < 137 {
+        draw_storage_chip(band, mut pixels, screen.storage, theme, screen.light, 8)
+        if confirm {
+            phone_mark("E", 54, theme.bad, band, mut pixels)
+            phone_line(.Heading, 84, theme.text, "End ride?", band, mut pixels)
+            let (sub, color) = match screen.storage {
+                .Ready => ("It will be saved", theme.sub),
+                .Internal => ("Save internally", theme.sub),
+                .Volatile => ("RAM only · unsaved", theme.warn),
+                .Full => ("Storage full", theme.bad),
+                .Fault => ("Storage fault · unsaved", theme.bad),
+            }
+            phone_line(.Note, 109, color, sub, band, mut pixels)
+        } else {
+            phone_mark("K", 54, theme.warn, band, mut pixels)
+            let auto = screen.ride.phase == .AutoPaused
+            let title = if auto { "Auto paused" } else if screen.alert == .Some(.Remind) { "Still paused" } else { "Paused" }
+            phone_line(.Heading, 84, theme.warn, title, band, mut pixels)
+            if auto {
+                phone_line(.Note, 109, theme.sub, "Ride on to resume", band, mut pixels)
+            } else {
+                phone_line(.Note, 109, theme.sub, buf_to_str(fmt_paused_for(screen.current_pause_ms)), band, mut pixels)
+            }
+        }
     }
-
-    draw_facts_card(screen, theme, band, mut pixels, 126)
-
-    fill_rounded(band, mut pixels, 10, 254, 114, 298, 14, theme.raised)
-    draw_stop_icon(band, mut pixels, 38, 276, 5, theme.bad)
-    draw_text_raw(band, mut pixels, .Label, 50, 267, 56, .Left, theme.bad, "END")
-
-    fill_focused_card(band, mut pixels, 126, 254, 230, 298, 14, theme.good, theme)
-    draw_play_icon(band, mut pixels, 138, 276, 9, 12, theme.on_tone)
-    draw_text_raw(band, mut pixels, .Label, 148, 267, 78, .Left, theme.on_tone, "RESUME")
-    if screen.sheet.is_none() {
-        draw_text_raw(band, mut pixels, .Tag, 10, 303, 104, .Center, theme.sub, "MOVE")
-        draw_text_raw(band, mut pixels, .Tag, 126, 303, 104, .Center, theme.sub, "ACT")
-    }
-}
-
-priv fn paint_confirm(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
-    draw_storage_chip(band, mut pixels, screen.storage, theme, screen.light, 8)
-    draw_battery(band, mut pixels, theme, 17, screen)
-
-    fill_disc(band, mut pixels, 480, 192, 92, theme.bad)
-    draw_stop_icon(band, mut pixels, 120, 48, 7, theme.on_tone)
-
-    draw_text_raw(band, mut pixels, .Heading, 10, 77, 220, .Center, theme.text, "End ride?")
-    let (sub, sub_col) = match screen.storage {
-        .Ready => ("Ride will be saved", theme.sub)
-        .Internal => ("Save internally", theme.sub)
-        .Volatile => ("RAM only · unsaved", theme.warn)
-        .Full => ("Storage full", theme.bad)
-        .Fault => ("Storage fault · unsaved", theme.bad)
-    }
-    draw_text_raw(band, mut pixels, .Label, 10, 102, 220, .Center, sub_col, sub)
-
-    draw_facts_card(screen, theme, band, mut pixels, 126)
-
-    fill_rounded(band, mut pixels, 10, 254, 114, 298, 14, theme.raised)
-    draw_chevron_left(band, mut pixels, 33, 276, theme.sub)
-    draw_text_raw(band, mut pixels, .Label, 44, 267, 62, .Left, theme.text, "BACK")
-    draw_text_raw(band, mut pixels, .Tag, 10, 303, 104, .Center, theme.sub, "MOVE")
-
-    fill_focused_card(band, mut pixels, 126, 254, 230, 298, 14, theme.bad, theme)
-    draw_check_icon(band, mut pixels, 152, 276, theme.on_tone)
-    draw_text_raw(band, mut pixels, .Label, 166, 267, 56, .Left, theme.on_tone, "END")
-    draw_text_raw(band, mut pixels, .Tag, 126, 303, 104, .Center, theme.sub, "ACT")
+    ride_facts(screen, theme, band, mut pixels)
+    action_bar(if confirm { .End } else { .Resume }, theme, screen.light, band, mut pixels)
 }

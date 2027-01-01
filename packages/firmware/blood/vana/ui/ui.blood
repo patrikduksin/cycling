@@ -101,8 +101,7 @@ pub fn paint(screen: Screen, y: u32, mut pixels: [u16]) needs { Text } {
 
     match screen.ride.phase {
         .Home => paint_home(screen, theme, band, mut pixels)
-        .Recording | .Paused | .AutoPaused => paint_paused(screen, theme, band, mut pixels),
-        .Confirm => paint_confirm(screen, theme, band, mut pixels)
+        .Recording | .Paused | .AutoPaused | .Confirm => paint_paused(screen, theme, band, mut pixels)
         .Done => paint_done(screen, Finish {}, theme, band, mut pixels)
     }
 }

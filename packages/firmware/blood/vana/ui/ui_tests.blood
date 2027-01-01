@@ -330,7 +330,7 @@ test "home, paused, auto-paused, confirm, and done screens emit expected semanti
     let (_, auto_hits) = capture_frame(auto_paused, 8)
     assert_no_duplicate_hits(auto_hits.view_of())
     assert has_text(auto_hits.view_of(), "Auto paused")
-    assert has_text(auto_hits.view_of(), "Ride to resume")
+    assert has_text(auto_hits.view_of(), "Ride on to resume")
     assert !has_text_containing(auto_hits.view_of(), "for ")
 
     let confirm = Screen {

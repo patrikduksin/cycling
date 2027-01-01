@@ -1,0 +1,61 @@
+namespace vana.ui
+
+@derive(Copy, Eq)
+priv enum ActionBar { Resume, End, Sensor, PowerMeter, Paired, Forget }
+
+priv const BUTTON_TOP: u32 = 262
+priv const BUTTON_BOTTOM: u32 = 307
+
+priv fn action_right(x: u32, y: u32, bar: ActionBar) -> Option<bool> {
+    let both = bar != .Paired && bar != .Sensor
+    if y >= HEIGHT { return .None }
+    if y >= BUTTON_TOP && y < BUTTON_BOTTOM && x >= 6 && x < 234 {
+        if !both || x >= 123 { return .Some(true) }
+        if x < 117 { return .Some(false) }
+    }
+    if y >= 280 {
+        if bar != .Sensor && x >= 157 && x < 217 { return .Some(true) }
+        if bar != .Paired && x >= 22 && x < 82 { return .Some(bar == .Sensor) }
+    }
+    .None
+}
+
+priv fn action_button(left: u32, right: u32, code: str, label: str, background: u16, ink: u16,
+                      theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    fill_rounded(band, mut pixels, left, BUTTON_TOP, right, BUTTON_BOTTOM, 14, background)
+    let mark = lookup_glyph(.Symbol, code.byte(0)).w + 4
+    let x = (left + right - mark - measure_str(.Label, label) - 2) / 2
+    symbol(code, x, 284, if code == "B" { theme.sub } else { ink }, band, mut pixels)
+    draw_text_raw(band, mut pixels, .Label, x + mark, 275, right - x - mark, .Left, ink, label)
+}
+
+priv fn action_bar(bar: ActionBar, theme: Theme, light: bool, band: Band, mut pixels: [u16]) needs { Text } {
+    if band_end(band) <= BUTTON_TOP { return }
+    let left: Option<u16> = match bar {
+        .Resume | .PowerMeter | .Sensor => .Some(DARK.bad),
+        .End | .Forget => .Some(DARK.sub),
+        .Paired => .None,
+    }
+    let right: Option<u16> = match bar {
+        .Resume | .PowerMeter => .Some(DARK.good),
+        .End | .Forget | .Paired => .Some(DARK.bad),
+        .Sensor => .None,
+    }
+    if left is .Some(color) { fill_rounded(band, mut pixels, 30, 313, 74, 327, 7, map_ink(color, light)) }
+    if right is .Some(color) { fill_rounded(band, mut pixels, 165, 313, 209, 327, 7, map_ink(color, light)) }
+    if bar == .Paired || bar == .Sensor {
+        action_button(6, 234, "X", "FORGET", theme.raised, theme.bad, theme, band, mut pixels)
+        return
+    }
+    match bar {
+        .Resume => action_button(6, 117, "E", "END", theme.raised, theme.bad, theme, band, mut pixels),
+        .PowerMeter => action_button(6, 117, "X", "FORGET", theme.raised, theme.bad, theme, band, mut pixels),
+        _ => action_button(6, 117, "B", "BACK", theme.raised, theme.text, theme, band, mut pixels),
+    }
+    match bar {
+        .Resume => action_button(123, 234, "I", "RESUME", theme.good, theme.on_tone, theme, band, mut pixels),
+        .PowerMeter => action_button(123, 234, "G", "ZERO", theme.good, theme.on_tone, theme, band, mut pixels),
+        .End => action_button(123, 234, "J", "END", theme.bad, theme.on_tone, theme, band, mut pixels),
+        _ => action_button(123, 234, "X", "FORGET", theme.bad, theme.on_tone, theme, band, mut pixels),
+    }
+}

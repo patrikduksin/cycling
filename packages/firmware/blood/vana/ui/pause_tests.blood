@@ -22,3 +22,31 @@ test "inspection shows reminders and leaves the footer to warnings and lap notic
     let (_, lap) = capture_frame(screen, 8)
     assert has_text(lap.view_of(), "LAP 2 00:20 --W") && !has_text(lap.view_of(), "CHARGE SOON 5%")
 }
+
+test "C606 Pause, Auto paused and End ride match the Rust gallery" {
+    let galleries: [(vana.ride.Phase, u64, u64); 3] = [
+        (.Paused, 0x1da5396436673ea0, 0x2a1ff4b9f128b966),
+        (.AutoPaused, 0x8f1bec98d9cebfd3, 0x5b86439c59e3d5cf),
+        (.Confirm, 0x15e619d28745618f, 0xe6d15fb33708e821),
+    ]
+    for (phase, dark, day) in galleries {
+        for light in [false, true] {
+            let screen = Screen {
+                ride: .{ phase, active_ms: 2_832_000 }, current_pause_ms: 95_000,
+                battery: .Some(64), light,
+            }
+            let (frame, _) = capture_frame(screen, 8)
+            assert gallery_hash(frame.view_of()) == if light { day } else { dark }
+        }
+    }
+}
+
+test "pause facts use the ride distance range, elapsed hours and normalized watts" {
+    let ride = vana.ride.Summary { phase: .Paused, active_ms: 360_000_000, distance_mm: 12_345_900_000 }
+    let paused = Screen { ride, current_pause_ms: 359_999_000, normalized_power: .Some(286) }
+    let (_, labels) = capture_frame(paused, 8)
+    for value in ["for 99:59:59", "99:59:59", "9999.9 km", "NP", "286 W"] {
+        assert has_text(labels.view_of(), value)
+    }
+    assert !has_text(labels.view_of(), "Laps")
+}

@@ -21,7 +21,7 @@ test('swipes inspect a paused ride and leave laps, resume and finish to ride con
     expect(labels(row)).not.toContain('END')
   }
   expect(riding).toMatchObject({ phase: 'recording', page: 'map' })
-  expect(labels(auto)).toContain('Ride to resume')
+  expect(labels(auto)).toContain('Ride on to resume')
   for (const [row, page] of [[trail, 'map'], [hill, 'climb']]) {
     expect(row).toMatchObject({ phase: 'auto_paused', page, active_ms: auto.active_ms, slots: auto.slots })
     expect(labels(row)).toContain('PAUSED 5M LEFT')
@@ -87,7 +87,7 @@ test('paused timer counts only the current pause across inspection, confirm, res
     expect(secondLight.rgb565_crc32).not.toBe(secondDark.rgb565_crc32)
 
     expect(autoPaused).toMatchObject({ phase: 'auto_paused', paused_ms: 15000 })
-    expect(labels(autoPaused)).toEqual(expect.arrayContaining(['Auto paused', 'Ride to resume']))
+    expect(labels(autoPaused)).toEqual(expect.arrayContaining(['Auto paused', 'Ride on to resume']))
     expect(labels(autoPaused).some(t => t.startsWith('for '))).toBe(false)
 
     expect(takenOver).toMatchObject({ phase: 'paused', paused_ms: 19000 })

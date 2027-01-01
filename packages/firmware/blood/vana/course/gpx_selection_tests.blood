@@ -1,0 +1,77 @@
+namespace vana.course
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Segment { RouteA, RouteB, TrackA, TrackB, Single, Empty }
+
+@derive(Copy, Eq, Hash)
+priv struct File {
+    priv parts: [Segment; 3] = [.Empty; 3],
+    priv len: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Priority { priv replace_early: bool = false }
+
+impl verify.Named<Segment> for Priority {
+    fn action_name(_m: Self, part: Segment) -> str { "$part" }
+}
+
+impl verify.Model<File, Segment> for Priority {
+    fn init(_m: Self, mut out: Vec<File>) { out.push(File {}) }
+
+    fn actions(_m: Self, s: File, mut out: Vec<Segment>) {
+        if s.len == s.parts.len() { return }
+        let choices: [Segment; 6] = [.RouteA, .RouteB, .TrackA, .TrackB, .Single, .Empty]
+        for part in choices { out.push(part) }
+    }
+
+    fn step(_m: Self, s: File, part: Segment) -> Option<File> {
+        let next = s
+        next.parts[s.len] = part
+        next.len += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: File, mut broken: Vec<verify.FailureId>) {
+        let g = Gpx.new()
+        let route = 0i32
+        let track = 0i32
+        for i in 0..s.len {
+            let part = s.parts[i]
+            let xml = match part {
+                .RouteA => "<rte><rtept lat='1' lon='0'/><rtept lat='1' lon='1'/></rte>",
+                .RouteB => "<rte><rtept lat='2' lon='0'/><rtept lat='2' lon='1'/></rte>",
+                .TrackA => "<trk><trkpt lat='3' lon='0'/><trkpt lat='3' lon='1'/></trk>",
+                .TrackB => "<trk><trkpt lat='4' lon='0'/><trkpt lat='4' lon='1'/></trk>",
+                .Single => "<trk><trkpt lat='5' lon='0'/></trk>",
+                .Empty => "<trk></trk>",
+            }
+            if route == 0 && part == .RouteA { route = 1 }
+            if route == 0 && part == .RouteB { route = 2 }
+            if track == 0 && part == .TrackA { track = 3 }
+            if track == 0 && part == .TrackB { track = 4 }
+            if m.replace_early && part == .Single && track == 0 && route > 0 { route = 0 }
+            assert (try g.feed(xml)).is_ok()
+        }
+        let want = if track > 0 { track } else { route }
+        let correct = match try Gpx.finish(move g) {
+            .Err(.Empty) => want == 0,
+            .Err(.Coordinates) => false,
+            .Ok(bytes) => bytes.len() == 54 && std.bytes.load_i32_le(bytes, 34) == want * 10_000_000,
+        }
+        if !correct { broken.push(verify.FailureId.invariant("GPX", .Custom("wrong path"))) }
+    }
+}
+
+test "all files of up to three segments choose the first complete track or route" {
+    let graph = verify.spec<Priority, File, Segment>(Priority {}).try_explore(.{ deadlock: false })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 259
+}
+
+test "a one-point track displacing a route has a two-segment counterexample" {
+    let model = Priority { replace_early: true }
+    let graph = verify.spec<Priority, File, Segment>(model).try_explore(.{ deadlock: false })
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert steps.len() == 2 && steps[1] == .Single
+}

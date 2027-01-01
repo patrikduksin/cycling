@@ -82,7 +82,7 @@ pub fn Course.load(mut course: Course, bytes: [u8]) -> bool {
     let end = 34 + count * 8
     if count < 2 || count > MAX_POINTS || end + 4 != bytes.len()
         || std.hash.crc32(bytes[..end]) != std.bytes.load_u32_le(bytes, end) { return false }
-    let allowed = std.bytes.ByteSet.of(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -._'")
+    let allowed = name_bytes()
     for c in bytes[10..10 + bytes[7].to_u64()] {
         if !allowed.contains(c) { return false }
     }
@@ -91,8 +91,7 @@ pub fn Course.load(mut course: Course, bytes: [u8]) -> bool {
     let prev = Vertex {}
     for i in 0..count {
         let p = position(bytes, i)
-        if p.lat_e7 < -900000000 || p.lat_e7 > 900000000
-            || p.lon_e7 < -1800000000 || p.lon_e7 > 1800000000 { return false }
+        if !valid_position(p) { return false }
         if extend(next, prev, p) is .Some(v) {
             prev = v
             kept += 1
@@ -105,6 +104,15 @@ pub fn Course.load(mut course: Course, bytes: [u8]) -> bool {
     true
 }
 
+priv fn name_bytes() -> std.bytes.ByteSet {
+    std.bytes.ByteSet.of(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -._'")
+}
+
+priv fn valid_position(p: vana.sensors.Position) -> bool {
+    p.lat_e7 >= -900000000 && p.lat_e7 <= 900000000
+        && p.lon_e7 >= -1800000000 && p.lon_e7 <= 1800000000
+}
+
 priv fn position(bytes: [u8], i: u64) -> vana.sensors.Position {
     let offset = 34 + i * 8
     vana.sensors.Position {
@@ -113,9 +121,13 @@ priv fn position(bytes: [u8], i: u64) -> vana.sensors.Position {
     }
 }
 
-priv fn start(origin: vana.sensors.Position) -> Course {
+priv fn east_scale(origin: vana.sensors.Position) -> f32 {
     let radians: f32 = origin.lat_e7.to_f32() * 0.0000001 * 3.14159265 / 180.0
-    Course { origin, east_per_e7: radians.cos() * M_PER_E7 }
+    radians.cos() * M_PER_E7
+}
+
+priv fn start(origin: vana.sensors.Position) -> Course {
+    Course { origin, east_per_e7: east_scale(origin) }
 }
 
 priv fn extend(course: Course, prev: Vertex, pos: vana.sensors.Position) -> Option<Vertex> {
@@ -132,11 +144,15 @@ priv fn append(mut course: Course, pos: vana.sensors.Position) {
 }
 
 priv fn project(course: Course, pos: vana.sensors.Position) -> Point {
-    let east = pos.lon_e7.to_i64() - course.origin.lon_e7.to_i64()
+    metres(course.origin, pos, course.east_per_e7)
+}
+
+priv fn metres(origin: vana.sensors.Position, pos: vana.sensors.Position, scale: f32) -> Point {
+    let east = pos.lon_e7.to_i64() - origin.lon_e7.to_i64()
     if east > 1800000000 { east -= 3600000000 }
     if east < -1800000000 { east += 3600000000 }
-    let north = pos.lat_e7.to_i64() - course.origin.lat_e7.to_i64()
-    Point { x: east.to_f32() * course.east_per_e7, y: north.to_f32() * M_PER_E7 }
+    let north = pos.lat_e7.to_i64() - origin.lat_e7.to_i64()
+    Point { x: east.to_f32() * scale, y: north.to_f32() * M_PER_E7 }
 }
 
 priv fn delta(a: Point, b: Point) -> Point { Point { x: b.x - a.x, y: b.y - a.y } }

@@ -127,7 +127,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
             ports, buttons, touch, panel,
         }
         device.app.configure(settings)
-        let autosave = Board.sensors() && intent == .Clear && Board.config_writable() == 1
+        let autosave = Board.sensors() && intent == .Clear && Board.flash_writable() == 1
         if Board.sensors() {
             device.link.enable_ride_sensors()
             if (try device.app.prepare_ride(vana.card.Access.writable(), Board.largest())).is_err() { return 1 }

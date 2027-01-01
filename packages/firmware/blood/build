@@ -54,10 +54,30 @@ def fitted(device):
     return " ".join(fields)
 
 
+def manifest_header(device):
+    panel = device["panel"]
+    header = f"""#define C606_WIDTH {panel['width']}
+#define C606_HEIGHT {panel['height']}
+#define C606_APP_STACK {device['build']['app_stack']}
+#define C606_PRODUCT {json.dumps(device['device']['product'])}
+#define C606_FIT_PRODUCT {device['device']['fit_product']}
+#define C606_INTENT_OFFSET {device['owned']['intent']['offset']:#x}
+#define C606_INTENT_SIZE {device['owned']['intent']['size']:#x}
+#define C606_DATA_OFFSET {device['owned']['data']['offset']:#x}
+#define C606_DATA_SIZE {device['owned']['data']['size']:#x}
+#define C606_CONFIG_OFFSET {device['owned']['configuration']['offset']:#x}
+#define C606_CONFIG_SIZE {device['owned']['configuration']['size']:#x}
+extern const char c606_revision[];
+extern const char c606_fitted[];
+"""
+    for button in device["controls"]["buttons"]:
+        header += f'#define C606_{button["role"].upper()} {button["id"]}\n'
+    return header.encode()
+
+
 def configure(out, device, csv, role):
     build = device["build"]
     flash = build["flash"]
-    panel = device["panel"]
     revision = subprocess.check_output(
         ["git", "describe", "--always", "--dirty", "--abbrev=12", "--match="], cwd=ROOT, text=True,
     ).strip()
@@ -66,21 +86,7 @@ def configure(out, device, csv, role):
     constants = f'const char c606_revision[] = "{revision}";\n'
     constants += f'const char c606_fitted[] = {json.dumps(fitted(device))};\n'
     update(out / "revision.c", constants.encode())
-    header = f"""#define C606_WIDTH {panel['width']}
-#define C606_HEIGHT {panel['height']}
-#define C606_APP_STACK {build['app_stack']}
-#define C606_PRODUCT {json.dumps(device['device']['product'])}
-#define C606_FIT_PRODUCT {device['device']['fit_product']}
-#define C606_INTENT_OFFSET {device['owned']['intent']['offset']:#x}
-#define C606_INTENT_SIZE {device['owned']['intent']['size']:#x}
-#define C606_CONFIG_OFFSET {device['owned']['configuration']['offset']:#x}
-#define C606_CONFIG_SIZE {device['owned']['configuration']['size']:#x}
-extern const char c606_revision[];
-extern const char c606_fitted[];
-"""
-    for button in device["controls"]["buttons"]:
-        header += f'#define C606_{button["role"].upper()} {button["id"]}\n'
-    update(out / "manifest.h", header.encode())
+    update(out / "manifest.h", manifest_header(device))
     update(out / "partitions.csv", csv.encode())
     defaults = (PROJECT / "sdkconfig.defaults").read_text() + (PROJECT / f"sdkconfig.{role}").read_text() + f"""
 CONFIG_ESPTOOLPY_FLASHSIZE_{flash['size']}=y

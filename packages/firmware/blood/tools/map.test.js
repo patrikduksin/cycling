@@ -5,6 +5,51 @@ import { test, replay, fromStdin } from './simulator.js'
 const flags = ['--ride', '--terrain', '../terrain/tests/data/farellones.terrain']
 const labels = row => row.labels.map(hit => hit.text)
 
+const noFix = 'NMEA $GNRMC,120000.00,V,,,,,,,010127,,,N*65'
+
+function mapRide(trace) {
+  const result = fromStdin(trace, ...flags)
+  expect(result.exitCode, result.stderr.toString()).toBe(0)
+  return result.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
+}
+
+test('a cold map finishes the committed view when NO FIX interrupts the first RMC', async () => {
+  const trace = await readFile('scenarios/map.trace', 'utf8')
+  const start = trace.slice(0, trace.indexOf('110 MOVE'))
+  const [reference] = mapRide(start + '110 MOVE\n900 SHOW\n')
+  for (const [events, generation] of [
+    ['101 NMEA $GNGGA,120000.00,,,,,0,00,99.99,,,,,,*7B\n110 MOVE', 0],
+    [`110 MOVE\n160 ${noFix}`, 1],
+  ]) {
+    const [first, lost] = mapRide(start + events + '\n900 SHOW\n9000 SHOW\n')
+    expect(first.terrain.generation).toBe(generation)
+    expect(first.map.streets).toBe(reference.map.streets)
+    expect(first.rgb565_crc32).toBe(reference.rgb565_crc32)
+    expect(lost.map).toMatchObject({ streets: first.map.streets, guide: null })
+  }
+})
+
+test('nearby streets stay visible while the forecast catches up after GPS loss', async () => {
+  const trace = await readFile('scenarios/map.trace', 'utf8')
+  const start = trace.slice(0, trace.indexOf('1100 NMEA'))
+  const [, next, last] = trace.match(/NMEA .+/g)
+  const [first, turning, moving, ready, lost] = mapRide(start + `15400 ${next}
+15410 SHOW
+15412 ${noFix}
+15490 ${last}
+15500 SHOW
+15502 ${noFix}
+16210 SHOW
+23000 SHOW
+`)
+  expect(turning.terrain.status).toBe('Working')
+  expect(turning.map.streets).toBe(first.map.streets)
+  expect(moving.map.trail_m).toBe(73)
+  expect(moving.map.streets).toBeGreaterThan(0)
+  expect(ready.map.streets).toBeGreaterThan(first.map.streets)
+  expect(lost.map).toMatchObject({ streets: ready.map.streets, guide: null })
+})
+
 test('the first view can straddle the pack edge, and the map survives loss of GPS', async () => {
   const [start, moving, dark, day, lost, main, saved] = await replay('map', ...flags)
   expect(start).toMatchObject({ page: 'map', map: { crumbs: 1, ahead_m: 306, direct_m: 0 } })

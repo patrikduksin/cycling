@@ -1,0 +1,37 @@
+namespace vana.app
+
+priv const BRAND_MS: u64 = 400
+priv const MOTION_FRAME_MS: u64 = 40
+
+@derive(Copy, Eq)
+priv enum Reveal { Waiting, Showing(u64, u64), Done }
+
+pub fn App.power_on(mut app: App) { app.reveal = .Waiting }
+
+pub fn App.prepare_reveal(mut app: App, now: u64, ready: bool) {
+    if app.reveal == .Done || app.standby() != .Awake { return }
+    match app.reveal {
+        .Waiting if ready => {
+            app.controls.activity(now)
+            app.reveal = .Showing(now, now)
+            app.request_redraw()
+        },
+        .Showing(first, _) if now.saturating_sub(first) >= BRAND_MS => {
+            app.reveal = .Done
+            app.request_redraw()
+        },
+        .Showing(first, _) => app.reveal = .Showing(first, now),
+        _ => {},
+    }
+}
+
+priv fn boot_content(app: App) -> Content {
+    match app.standby() {
+        .Black => .Black,
+        .Sheet => .Standby,
+        .Awake => {
+            let .Showing(first, at) = app.reveal else { return .Brand(0) }
+            .Brand((at.saturating_sub(first) * 1000 / BRAND_MS).to_u16())
+        },
+    }
+}

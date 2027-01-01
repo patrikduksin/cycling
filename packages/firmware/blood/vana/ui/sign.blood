@@ -1,0 +1,80 @@
+namespace vana.ui
+
+priv const SIGN_TOP: u32 = 22
+priv const SIGN_BOTTOM: u32 = 104
+priv const TURN_FILL: u16 = rgb565(0x0a, 0x6f, 0xe0)
+priv const OFF_FILL: u16 = rgb565(0xd6, 0x74, 0)
+priv const ARRIVED_FILL: u16 = rgb565(0x1b, 0x9a, 0x45)
+
+pub fn banner(sign: vana.course.NavSign) -> bool {
+    sign != .None && !(sign is .Chip(_, _))
+}
+
+pub fn on_sign(x: u16, y: u16, radar: bool) -> bool {
+    (!radar || x.to_u32() >= RADAR_WIDTH) && y.to_u32() >= SIGN_TOP && y.to_u32() < SIGN_BOTTOM
+}
+
+priv fn turn_icon(glyph: vana.course.Glyph) -> str {
+    match glyph {
+        .Right => "R", .Left => "L", .SharpRight => "r", .SharpLeft => "l",
+        .UTurn => "U", .Finish => "F",
+    }
+}
+
+priv fn sign_line(face: Face, text: str, x: u32, baseline: u32,
+                  band: Band, mut pixels: [u16]) needs { Text } {
+    let h = face_header(face)
+    draw_text_raw(band, mut pixels, face, x, baseline - h.top - h.cap, WIDTH - x, .Left, 0xffff, text)
+}
+
+// C606 banner and badge mockups from screens/sign.rs. Text and glyphs
+// use the same fixed white ink in both looks.
+priv fn ride_sign(screen: Screen, band: Band, mut pixels: [u16], map: bool) needs { Text } {
+    let top: u32 = if map { 30 } else { SIGN_TOP }
+    let bottom: u32 = if map { 90 } else { SIGN_BOTTOM }
+    if band_end(band) <= top || band.y >= bottom { return }
+    let (icon, fill, distance): (str, u16, Option<vana.course.Distance>) = match screen.sign {
+        .None => return,
+        .Chip(glyph, d) | .Turn(glyph, d) => (turn_icon(glyph), TURN_FILL, .Some(d)),
+        .OffCourse(d) => ("B", OFF_FILL, .Some(d)),
+        .Arrived => ("F", ARRIVED_FILL, .None),
+        .TurnAround => ("U", OFF_FILL, .None),
+    }
+    let left = radar_left(screen)
+    let origin = if map { left + 8 } else { left / 2 }
+    let x = origin + if map { 55 } else { 89 }
+    let words: Face = if map { .Sign20 } else { .Sign27 }
+    let small: Face = if map { .Sign14 } else { .Sign18 }
+    let digits: Face = if map { .Sign32 } else { .Sign50 }
+    let unit: Face = if map { .Sign14 } else { .Sign20 }
+    let off = screen.sign is .OffCourse(_)
+    let value = if distance is .Some(d) { d.text() } else { "" }
+    let suffix = if distance is .Some(d) && d.unit() == .Metres { "M" } else { "KM" }
+    if x + ink_width(digits, value) + 4 + ink_width(unit, suffix) > WIDTH { digits = .Sign32 }
+    let end = x + ink_width(digits, value) + 4
+    if map {
+        let right = match screen.sign {
+            .Arrived => x + ink_width(words, "ARRIVED"),
+            .TurnAround => x + ink_width(words, "AROUND"),
+            .OffCourse(_) => max_u32(end + ink_width(unit, suffix), x + ink_width(small, "TURN BACK")),
+            _ => end + ink_width(unit, suffix),
+        }
+        fill_rounded(band, mut pixels, origin, top, min_u32(right + 9, WIDTH), bottom, 12, fill)
+    } else {
+        fill_rect(band, mut pixels, left, top, WIDTH, bottom, fill)
+    }
+    paint_glyphs(band, mut pixels, if map { .Badge } else { .Banner }, origin, top, 0xffff, icon)
+    match screen.sign {
+        .Arrived => sign_line(words, "ARRIVED", x, if map { 67 } else { 73 }, band, mut pixels),
+        .TurnAround => {
+            sign_line(words, "TURN", x, if map { 57 } else { 59 }, band, mut pixels)
+            sign_line(words, "AROUND", x, if map { 79 } else { 87 }, band, mut pixels)
+        },
+        _ => {
+            let base: u32 = if map { if off { 61 } else { 72 } } else if off { 69 } else { 81 }
+            sign_line(digits, value, x, base, band, mut pixels)
+            sign_line(unit, suffix, end, base, band, mut pixels)
+            if off { sign_line(small, "TURN BACK", x, if map { 83 } else { 94 }, band, mut pixels) }
+        },
+    }
+}

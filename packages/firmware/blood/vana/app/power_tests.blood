@@ -1,0 +1,229 @@
+namespace vana.app
+
+test "confirming power off cannot briefly reopen automatic phone sync before settings settle" {
+    let app = App.empty()
+    app.enable_phone()
+    assert offerable(app, true)
+    let _ = app.input(500, .Button(.Back))
+    assert !offerable(app, true)
+    let _ = app.input(900, .Button(.Act))
+    assert app.rest.mode == .Requested && !offerable(app, true)
+}
+
+test "power commands are distinct from watts" {
+    assert event("POWER SLEEP").is_none() && event("POWER WAKE").is_none()
+    let app = App.empty()
+    let link = vana.companion.Link.new(0)
+    assert app.power_command(mut link, "POWER SHUTDOWN AFTER 30001", 0, false).status == "INVALID"
+    assert app.power_command(mut link, "POWER SHUTDOWN AFTER 30000", 0, false).status == "UNAVAILABLE"
+    assert event("POWER 250") == .Some(.Power(250))
+    assert event("POWER SLEEP NOW").is_none() && event("POWER OFF").is_none()
+}
+
+test "power control refuses held input, recording, pause and confirmation" {
+    provide { Ram(16), Storage.Ram } {
+        let app = App.mount(50)?
+        let _ = app.pass(1_000_000, .Tick)?
+        assert app.standby() == .Awake && app.dimmed()
+        let _ = app.pass(1_000_001, .Wake)?
+        let _ = app.pass(1_000_002, .Contact(.Down { x: 90, y: 250 }))?
+        assert !app.can_sleep()
+        assert app.standby() == .Awake
+        assert app.pass(1_000_004, .Contact(.Up))? == .Some(.Start)
+        for phase in [vana.ride.Phase.Recording, .Paused, .Confirm] {
+            assert !app.can_sleep()
+            assert app.summary().phase == phase && app.standby() == .Awake
+            let _ = app.pass(1_000_005, .Button(if phase == .Paused { .Back } else { .Act }))?
+        }
+    }
+}
+
+test "a rejected start keeps the storage fault visible and allows power off at Home" {
+    provide { Ram(1), Storage.Ram } {
+        let app = App.empty()
+        let _ = app.pass(0, .Button(.Act)) catch { MediaError.Full => .None, _ => ? }
+        assert app.error() == .Some(.Full) && app.summary().phase == .Home
+        assert app.can_sleep()
+        let _ = app.pass(300, .Button(.Back))?
+        assert app.power_prompt() == .Some(.Confirm)
+        assert app.error() == .Some(.Full)
+        assert app.standby() == .Awake
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum PowerStep { Sleep, Wake, Press, Tap, Wait, Edge, Noise }
+
+@derive(Copy, Eq, Hash)
+priv struct PowerHistory {
+    steps: [PowerStep; 4] = [.Wait; 4],
+    count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct PowerModel { leak_press: bool = false }
+
+impl verify.Model<PowerHistory, PowerStep> for PowerModel {
+    fn init(_m: Self, mut out: Vec<PowerHistory>) { out.push(PowerHistory {}) }
+
+    fn actions(_m: Self, h: PowerHistory, mut out: Vec<PowerStep>) {
+        if h.count == h.steps.len() { return }
+        for step in [PowerStep.Sleep, .Wake, .Press, .Tap, .Wait, .Edge, .Noise] { out.push(step) }
+    }
+
+    fn step(_m: Self, h: PowerHistory, step: PowerStep) -> Option<PowerHistory> {
+        let next = h
+        next.steps[h.count] = step
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: PowerHistory, mut broken: Vec<verify.FailureId>) {
+        let app = App.empty()
+        let until: Option<u64> = .None
+        for step in h.steps[..h.count] {
+            app.last_ms += match step { .Wait => 19_999, .Edge => 1, _ => 0 }
+            let now = app.last_ms
+            let asleep = until.is_some()
+            let action = match step {
+                .Sleep => {
+                    if !asleep {
+                        until = .Some(now + 20_000)
+                        app.rest.mode = .Charging(now, .Idle)
+                    }
+                    app.input(now, .Tick)
+                },
+                .Wake => {
+                    until = .None
+                    app.rest.mode = .Awake
+                    app.input(now, .Wake)
+                },
+                .Press => {
+                    until = .None
+                    if asleep && m.leak_press { app.rest.mode = .Awake }
+                    app.input(now, .Button(.Act))
+                },
+                .Tap => {
+                    until = .None
+                    let _ = app.input(now, .Contact(.Down { x: 90, y: 250 }))
+                    app.input(now, .Contact(.Up))
+                },
+                .Wait | .Edge => app.input(now, .Tick),
+                .Noise => app.input(now, .Contact(.Invalid)),
+            }
+            if asleep && step is .Press | .Tap && app.rest.mode is .Charging(_, .Requested) {
+                app.rest.mode = .Awake
+                app.controls.activity(now)
+            }
+            let expected: Standby = match until {
+                .None => .Awake,
+                .Some(end) if now < end => .Sheet,
+                .Some(_) => .Black,
+            }
+            if app.standby() != expected || (app.brightness() == 0) != (expected == .Black) {
+                broken.push(verify.FailureId.invariant("standby", .Custom("wrong display")))
+            }
+            if asleep && action != .Tick {
+                broken.push(verify.FailureId.invariant("standby", .Custom("wake started a ride")))
+            }
+        }
+    }
+}
+
+test "standby respects timer edges, ignores noise and consumes wake input" {
+    let graph = verify.spec<PowerModel, PowerHistory, PowerStep>(PowerModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 2801
+    let bad = verify.spec<PowerModel, PowerHistory, PowerStep>(PowerModel { leak_press: true }).try_explore(.{})
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = bad.verdict
+    assert id.kind == .Custom("wake started a ride")
+    assert steps.len() == 2 && steps[0] == .Sleep && steps[1] == .Press
+}
+
+test "automatic pause keeps standby inhibited" {
+    provide { Ram(16), Storage.Ram } {
+        let app = App.empty()
+        let _ = app.pass(0, .Automatic(true))?
+        let _ = app.pass(0, .Button(.Act))?
+        let _ = app.pass(1, .Speed(.Measured(.Wheel, 0)))?
+        assert app.pass(1001, .Tick)? == .Some(.Pause)
+        assert !app.can_sleep()
+        assert app.summary().phase == .AutoPaused && app.standby() == .Awake
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum IdleEvent { Quiet, Usb, Busy, Touch, Speed, Power, Heart, Cadence, Radar }
+
+@derive(Copy, Eq, Hash)
+priv struct IdleHistory {
+    events: [IdleEvent; 3] = [.Quiet; 3],
+    count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct IdleModel { ignore_busy: bool = false }
+
+impl verify.Model<IdleHistory, IdleEvent> for IdleModel {
+    fn init(_m: Self, mut out: Vec<IdleHistory>) { out.push(.{}) }
+
+    fn actions(_m: Self, h: IdleHistory, mut out: Vec<IdleEvent>) {
+        if h.count == h.events.len() { return }
+        for event in [IdleEvent.Quiet, .Usb, .Busy, .Touch, .Speed, .Power, .Heart, .Cadence, .Radar] {
+            out.push(event)
+        }
+    }
+
+    fn step(_m: Self, h: IdleHistory, event: IdleEvent) -> Option<IdleHistory> {
+        let next = h
+        next.events[h.count] = event
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(model: Self, h: IdleHistory, mut broken: Vec<verify.FailureId>) {
+        let app = App.empty()
+        app.journal.startup = .Some(.{})
+        let link = vana.companion.Link.new(0)
+        let _ = app.input(0, .Battery(.Power(1)))
+        app.rest.mode = next_rest(mut app, link, 0, false)
+        let quiet = true
+        let times: [u64; 3] = [870_000, 899_999, 900_000]
+        for i in 0..h.count {
+            let event = h.events[i]
+            quiet = quiet && event == .Quiet
+            let now = times[i]
+            app.last_ms = now
+            let input: Event = match event {
+                .Quiet | .Busy => .Tick,
+                .Touch => .Contact(.Down { x: 90, y: 250 }),
+                .Speed => .Speed(.Measured(.Wheel, 1)),
+                .Usb => .Battery(.Power(0)),
+                .Power => .Power(0),
+                .Heart => .Heart(110),
+                .Cadence => .Cadence(0),
+                .Radar => {
+                    let _ = app.companion(now, .Radar([0x30, 0, 0, 0, 0, 0, 0, 0]))
+                    .Tick
+                },
+            }
+            let _ = app.input(now, input)
+            app.rest.mode = next_rest(mut app, link, now, event == .Busy && !model.ignore_busy)
+            let expected: RestMode = if !quiet { .Awake } else if i == 0 { .Warning(30) }
+                else if i == 1 { .Warning(1) } else { .Requested }
+            if app.rest.mode != expected {
+                broken.push(verify.FailureId.invariant("idle", .Custom("unsafe countdown")))
+                return
+            }
+        }
+    }
+}
+
+test "only uninterrupted quiet reaches standby, including activity on the deadline" {
+    let graph = verify.spec<IdleModel, IdleHistory, IdleEvent>(IdleModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 820
+    let bad = verify.spec<IdleModel, IdleHistory, IdleEvent>(IdleModel { ignore_busy: true }).try_explore(.{})
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = bad.verdict
+    assert id.kind == .Custom("unsafe countdown") && steps.len() == 1 && steps[0] == .Busy
+}

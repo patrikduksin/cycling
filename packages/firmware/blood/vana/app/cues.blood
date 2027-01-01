@@ -1,0 +1,200 @@
+namespace vana.app
+
+priv const LOW: u8 = 21
+priv const MIDDLE: u8 = 0
+priv const HIGH: u8 = 10
+
+@derive(Copy, Eq)
+priv enum Cue {
+    Start, Lap, Mark, Pause, Resume, Saved, Countdown, Step, LowBattery,
+    Fuel, Band, StillPaused, Radar(vana.radar.Beep), RadarClear,
+    Nav(NavCue),
+}
+
+@derive(Copy, Eq, Hash)
+priv enum NavCue { OffCourse, OnCourse, TurnNow, TurnSoon, Arrived }
+
+priv const NAV_URGENCY: [NavCue; 5] = [.OffCourse, .OnCourse, .TurnNow, .TurnSoon, .Arrived]
+
+priv fn nav_slot(nav: NavCue) -> u64 {
+    match nav {
+        .OffCourse => 0, .OnCourse => 1, .TurnNow => 2, .TurnSoon => 3, .Arrived => 4,
+    }
+}
+
+priv fn nav_from_event(event: vana.course.NavEvent) -> NavCue {
+    match event {
+        .OffCourse | .StillOff => .OffCourse,
+        .Following | .OnCourse => .OnCourse,
+        .TurnNow => .TurnNow,
+        .TurnSoon => .TurnSoon,
+        .Arrived => .Arrived,
+    }
+}
+
+priv fn nav_to_event(nav: NavCue) -> vana.course.NavEvent {
+    match nav {
+        .OffCourse => .OffCourse,
+        .OnCourse => .OnCourse,
+        .TurnNow => .TurnNow,
+        .TurnSoon => .TurnSoon,
+        .Arrived => .Arrived,
+    }
+}
+
+priv fn Cue.play(cue: Cue, mut sound: vana.sound.Player, now: u64) {
+    let _ = match cue {
+        .Start | .Nav(.Arrived) => sound.start([MIDDLE, HIGH], now, true),
+        .Radar(.Appeared) => sound.start([22], now, true),
+        .Lap | .Radar(.Close) => sound.start([MIDDLE], now, true),
+        .Pause => sound.start([HIGH, MIDDLE], now, true),
+        .Resume | .Nav(.TurnNow) | .Radar(.Passing) => sound.start([HIGH], now, true),
+        .Saved => sound.start([LOW, MIDDLE, HIGH], now, true),
+        .Countdown | .Radar(.Near) => sound.start([LOW], now, true),
+        .Step | .Band => sound.start([HIGH, HIGH], now, true),
+        .Mark => sound.start([MIDDLE, MIDDLE, MIDDLE], now, true),
+        .Fuel => sound.start([MIDDLE, MIDDLE], now, true),
+        .StillPaused => sound.start([MIDDLE, MIDDLE, HIGH], now, true),
+        .LowBattery => sound.start([LOW, LOW], now, true),
+        .Nav(.OffCourse) => sound.start([HIGH, LOW], now, true),
+        .Nav(.OnCourse) | .RadarClear => sound.start([LOW, HIGH], now, true),
+        .Nav(.TurnSoon) => sound.start([LOW, MIDDLE], now, true),
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv struct NavQueue {
+    priv waiting: [bool; 5] = [false; 5],
+}
+
+priv fn NavQueue.add(mut q: NavQueue, nav: NavCue) {
+    q.waiting[nav_slot(nav)] = true
+}
+
+priv fn NavQueue.clear(mut q: NavQueue) {
+    q.waiting = [false; 5]
+}
+
+priv fn NavQueue.any(q: NavQueue) -> bool {
+    for w in q.waiting { if w { return true } }
+    false
+}
+
+priv fn NavQueue.take(mut q: NavQueue, still_due: (vana.course.NavEvent) -> bool) -> Option<NavCue> {
+    for nav in NAV_URGENCY {
+        let slot = nav_slot(nav)
+        if !q.waiting[slot] { continue }
+        q.waiting[slot] = false
+        if still_due(nav_to_event(nav)) { return .Some(nav) }
+    }
+    .None
+}
+
+@derive(Copy)
+priv struct Moment {
+    phase: vana.ride.Phase = .Home,
+    laps: u32 = 0,
+    marks: u16 = 0,
+    steps: u16 = 0,
+    countdown: Option<u8> = .None,
+    news: Option<vana.battery.News> = .None,
+    alert: Option<vana.alerts.Alert> = .None,
+}
+
+priv fn Moment.change(after: Moment, before: Moment) -> Option<Cue> {
+    let news = after.news != before.news
+    if news && after.news is .Some(.Left { .. }) { return .Some(.LowBattery) }
+    if after.alert != before.alert && after.alert is .Some(alert) {
+        return .Some(match alert {
+            .Fuel => Cue.Fuel, .Remind => Cue.StillPaused, .RadarClear => Cue.RadarClear, _ => Cue.Band,
+        })
+    }
+    if after.steps > before.steps { return .Some(.Step) }
+    if after.marks > before.marks { return .Some(.Mark) }
+    if after.countdown.is_some() && after.countdown != before.countdown { return .Some(.Countdown) }
+    if after.phase == .Recording {
+        if before.phase == .Home { return .Some(.Start) }
+        if before.phase != .Recording { return .Some(.Resume) }
+        if after.laps > before.laps { return .Some(.Lap) }
+    }
+    if before.phase == .Recording && (after.phase == .Paused || after.phase == .AutoPaused) {
+        return .Some(.Pause)
+    }
+    if after.phase == .Done && before.phase != .Done && before.phase != .Home { return .Some(.Saved) }
+    if news && (after.news is .Some(.Low { .. }) || after.news is .Some(.Critical { .. })) {
+        return .Some(.LowBattery)
+    }
+    .None
+}
+
+pub struct Cues {
+    priv before: Moment = Moment {},
+    priv nav: NavQueue = NavQueue {},
+    priv traffic: vana.radar.Warning = vana.radar.Warning.new(),
+    priv playing: Option<(Cue, u64)> = .None,
+}
+
+pub fn Cues.new() -> Cues { Cues {} }
+
+/// Observe committed changes before polling the link, even while muted.
+pub fn Cues.observe(mut cues: Cues, mut app: App, mut sound: vana.sound.Player, now_ms: u64) {
+    let ride = app.summary()
+    let after = Moment {
+        phase: ride.phase, laps: ride.laps, marks: app.controls.marks, steps: app.training.stats().steps_done,
+        countdown: app.training.countdown(), news: app.battery_status(now_ms).news,
+        alert: app.alert(),
+    }
+    let change = after.change(cues.before)
+    if !(ride.phase is .Recording | .Paused | .AutoPaused) {
+        cues.traffic = vana.radar.Warning.new()
+    } else if cues.traffic.update(app.radar(), now_ms) is .Some(beep) {
+        change = .Some(.Radar(beep))
+    }
+    cues.before = after
+    let riding = ride.phase != .Home && ride.phase != .Done && app.course.loaded()
+    if !riding { cues.nav.clear() }
+    let event = app.course.take_event()
+    schedule(mut cues, change, if riding { event } else { .None }, { e => riding && app.course.still_due(e, now_ms) },
+             mut sound, now_ms, app.standby() == .Awake, app.sounds())
+}
+
+priv fn schedule(mut cues: Cues, change: Option<Cue>, nav_event: Option<vana.course.NavEvent>,
+                 still_due: (vana.course.NavEvent) -> bool, mut sound: vana.sound.Player,
+                 now_ms: u64, awake: bool, sounds: bool) {
+    if !sound.playing() { cues.playing = .None }
+    if !awake || !sounds {
+        cues.nav.clear()
+    } else if nav_event is .Some(event) {
+        cues.nav.add(nav_from_event(event))
+    }
+    // Only a new proximity alarm can replace an alarm waiting for the UART.
+    let alarm = change is .Some(.Radar(_))
+    if awake && !alarm && cues.playing is .Some((.Radar(_), _)) { return }
+    if !awake || (!sounds && !alarm) {
+        if cues.playing.is_some() { sound.clear() }
+        cues.playing = .None
+        return
+    }
+    if change is .Some(cue) {
+        if sounds && cues.playing is .Some((.Nav(nav), _)) { cues.nav.add(nav) }
+        cue.play(mut sound, now_ms)
+        cues.playing = .Some((cue, now_ms))
+        return
+    }
+    if cues.playing is .Some((.Nav(nav), since)) && !still_due(nav_to_event(nav)) {
+        let status = sound.snapshot()
+        if status.pattern.is_none() || status.requested_ms < since {
+            sound.clear()
+            cues.playing = .None
+        }
+    }
+    if sound.playing() || !cues.nav.any() { return }
+    let status = sound.snapshot()
+    if now_ms < status.until_ms || status.state == .Queued || status.state == .StopQueued
+        || status.state == .Failed { return }
+    if cues.nav.take(still_due) is .Some(nav) {
+        let cue = Cue.Nav(nav)
+        cue.play(mut sound, now_ms)
+        cues.playing = .Some((cue, now_ms))
+    }
+}

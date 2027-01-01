@@ -1,0 +1,108 @@
+namespace vana.ui
+
+@derive(Copy, Eq)
+pub enum Storage { Ready, Internal, Volatile, Full, Fault }
+
+@derive(Copy, Eq)
+pub enum Start { Today, JustRide }
+
+@derive(Copy, Eq, Hash, Show)
+pub struct LapNotice {
+    pub number: u16,
+    pub time_secs: u32,
+    pub avg_power: Option<u16> = .None,
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct WorkoutStepNotice {
+    pub intensity: vana.workout.Intensity,
+    pub repetition: u8,
+    pub repeats: u8,
+    pub length: vana.workout.Length,
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Transition { Recording, Resumed, Recovered, StorageNotReady }
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Notice {
+    Transition(Transition), RecordingLeft(u8), NoSpeed,
+    StorageError, StorageFull, NotSaved, Internal,
+    Lap(LapNotice),
+    AutoResume, Mark(u16), FollowingCourse, CourseOff, WheelSet(u16),
+    ExtraMinute, ExtraDistance,
+    WorkoutStep(WorkoutStepNotice),
+    WorkoutDone,
+}
+
+@derive(Copy)
+pub struct PagePosition {
+    pub index: u8 = 0,
+    pub count: u8 = 0,
+}
+
+pub struct Screen {
+    pub sheet: Option<Sheet> = .None,
+    pub today: Option<Today> = .None,
+    pub countdown: Option<u8> = .None,
+    pub ride: vana.ride.Summary,
+    pub current_pause_ms: u64 = 0,
+    pub local: Option<vana.clock.Local> = .None,
+    pub ascent_dm: u32 = 0,
+    pub normalized_power: Option<u16> = .None,
+    pub power_zone: Option<u8> = .None,
+    pub heart_zone: Option<u8> = .None,
+    pub gps_off: bool = false,
+    pub gps_fix: bool = false,
+    pub motion: vana.ride.Motion = .Lost,
+    pub heart_bpm: Option<u16> = .None,
+    pub cadence_rpm: Option<u16> = .None,
+    pub power_w: Option<u16> = .None,
+    pub grade_tenths: Option<i16> = .None,
+    pub battery: Option<u8> = .None,
+    pub charge_step: Option<u8> = .None,
+    pub battery_news: Option<vana.battery.News> = .None,
+    pub alert: Option<vana.alerts.Alert> = .None,
+    pub notice: Option<Notice> = .None,
+    pub storage: Storage = .Ready,
+    pub sign: vana.course.NavSign = .None,
+    pub radar: Option<vana.radar.Snapshot> = .None,
+    pub radar_rows: [Option<u16>; 8] = [.None; 8],
+    pub home_sensors: SheetGlance = .{},
+    pub home_detail: bool = false,
+    pub inspecting: bool = false,
+    pub pages: PagePosition = .{},
+    pub light: bool = false,
+}
+
+pub const WIDTH: u32 = 240
+pub const HEIGHT: u32 = 320
+
+pub service Text {
+    fn run(x: u32, y: u32, value: str);
+}
+
+pub layer Text.Silent: Text {
+    @inline(always)
+    fn run(_x: u32, _y: u32, _value: str) {}
+}
+
+/// Fill complete, full-width RGB565 rows starting at y. Submit bands in display order.
+pub fn paint(screen: Screen, y: u32, mut pixels: [u16]) needs { Text } {
+    if screen.ride.phase == .Recording || screen.inspecting {
+        paint_stats(screen, Stats {
+            grade_tenths: screen.grade_tenths, ascent_dm: screen.ascent_dm,
+            normalized_power: screen.normalized_power, power_zone: screen.power_zone, heart_zone: screen.heart_zone,
+        }, y, mut pixels)
+        return
+    }
+    let theme = theme_for(screen.light)
+    let .Some(band) = content_band(theme, y, mut pixels) else { return }
+    defer overlay(screen, band, mut pixels)
+
+    match screen.ride.phase {
+        .Home => paint_home(screen, theme, band, mut pixels)
+        .Recording | .Paused | .AutoPaused | .Confirm => paint_paused(screen, theme, band, mut pixels)
+        .Done => paint_done(screen, Finish {}, theme, band, mut pixels)
+    }
+}

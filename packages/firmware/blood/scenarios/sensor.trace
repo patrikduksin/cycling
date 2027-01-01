@@ -1,0 +1,19 @@
+# Pulse advertises HR and replies with its name on active scan.
+0 BLE SENSOR CONNECT HR Pulse
+100 PEER NOTIFY 0089
+120 SHOW
+1000 PEER DROP
+1020 SHOW
+# The client retries after two seconds and subscribes again.
+3100 PEER NOTIFY 008d
+3120 SHOW
+# Reboot with a queued reading. No HR should leak into the CSC session.
+3200 PEER NOTIFY 0090
+3200 BOOT
+3210 SHOW
+3300 BLE SENSOR CONNECT CSC Spin
+3400 PEER NOTIFY 030a000000000405000004
+4400 PEER NOTIFY 030c000000000806000008
+4420 SHOW
+4500 PEER LOST
+4530 SHOW

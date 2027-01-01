@@ -1,0 +1,115 @@
+namespace vana.companion
+
+priv const ACK: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 2, 0, 0, 0, 1, 0, 0, 0xc8, 0x2d]
+priv const WAKE: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 2, 0, 0, 0, 7, 0, 0, 0x68, 0x9f]
+priv const PROBE_MS: [u64; 4] = [3000, 6000, 12000, 24000]
+
+priv struct Startup {
+    priv since: u64,
+    priv first: [u64; 3] = [0; 3],
+    priv latest: [u64; 3] = [0; 3],
+    priv activity: bool = false,
+    priv dirty: bool = false,
+    priv wake_authorized: bool = false,
+    priv battery_at: Option<u64> = .None,
+    priv power_at: Option<u64> = .None,
+    priv power_value: u8 = 0,
+}
+
+@derive(Copy, Eq, Show)
+pub enum WakeRequest { Accepted, Unavailable }
+
+/// Authorize one charging wake on rider input. Poll checks the bridge after RX drains.
+pub fn Link.request_wake(mut link: Link) -> WakeRequest {
+    if !(link.transition.status.state is .Idle | .Charging) { return .Unavailable }
+    if !(link.rx.status.power is .Charging) || link.rx.startup.wake_authorized { return .Unavailable }
+    link.rx.startup.wake_authorized = true
+    .Accepted
+}
+
+priv fn Link.waiting_for_frame(link: Link, now: u64, overdue_ms: u64) -> bool {
+    link.used != 0 && overdue_ms < 100 && now.saturating_sub(link.last_byte) < 100
+}
+
+priv fn poll_startup(mut link: Link, now: u64) -> Option<[u8; 16]> {
+    let elapsed = now.saturating_sub(link.rx.startup.since)
+    let overdue = match link.rx.status.power {
+        .Probing => {
+            let span = PROBE_MS[link.rx.status.retries.to_u64()]
+            if elapsed < span { return .None }
+            elapsed - span
+        },
+        .Charging if link.rx.startup.wake_authorized => 0,
+        _ => return .None,
+    }
+    if link.waiting_for_frame(now, overdue) { return .None }
+    if link.used != 0 {
+        link.used = 0
+        fault(mut link.rx, .Framing, now)
+    }
+    if link.rx.status.power is .Charging { return wake(mut link.rx, now) }
+    if link.rx.startup.dirty {
+        if link.rx.status.retries == 3 {
+            link.rx.status.power = .Unavailable
+        } else {
+            link.rx.status.retries += 1
+            link.rx.startup.since = now
+            link.rx.startup.first = [0; 3]
+            link.rx.startup.dirty = false
+        }
+        return .None
+    }
+    if link.rx.startup.activity {
+        link.rx.status.power = if advancing(mut link.rx.startup, now) { .AlreadyRunning } else { .RunningDegraded }
+        return .None
+    }
+    // A cold companion can withhold battery and power reports until this ACK.
+    link.rx.status.power = .Pending
+    .Some(ACK)
+}
+
+priv fn wake(mut rx: Receiver, now: u64) -> Option<[u8; 16]> {
+    if rx.startup.activity {
+        rx.status.power = .RunningDegraded
+        return .None
+    }
+    if rx.startup.dirty {
+        rx.startup.dirty = false
+        return .None
+    }
+    let battery = rx.startup.battery_at?
+    let power = rx.startup.power_at?
+    if now < battery || now < power || now - battery > 5000 || now - power > 5000 { return .None }
+    rx.status.power = .WakePending
+    .Some(WAKE)
+}
+
+priv fn reason(mut rx: Receiver, reason: u8, now: u64) {
+    if !(rx.status.power is .Waiting || rx.status.power is .Charging) { return }
+    // Keep reason 4 through wake submission. A repeated 4 cannot rearm wake.
+    if rx.status.reason is .Some(previous) {
+        if previous != 4 || reason == 4 { return }
+    }
+    rx.status.reason = .Some(reason)
+    rx.status.power = if reason == 4 { .Charging } else { .Waiting }
+    rx.startup.since = now
+    rx.startup.first = [0; 3]
+}
+
+priv fn advancing(mut s: Startup, now: u64) -> bool {
+    for i in 0..3 {
+        let last = s.latest[i]
+        if last <= s.since || last <= s.first[i] || last > now || now - last > 5000 { return false }
+    }
+    if s.first[0] != 0 { return true }
+    s.first = s.latest
+    false
+}
+
+priv fn sample(mut rx: Receiver, index: u64, now: u64) {
+    rx.startup.latest[index] = now
+    let acquiring = rx.status.power is .Waiting && rx.status.reason is .Some(r) && r != 4
+    if !(rx.status.power is .Probing || acquiring) { return }
+    // Finish the passive probe only after the rest of this tick's UART input.
+    if advancing(mut rx.startup, now) && acquiring { rx.status.power = .Ready }
+}

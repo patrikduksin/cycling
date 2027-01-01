@@ -1,0 +1,37 @@
+namespace vana.ui
+
+@derive(Copy, Eq)
+pub enum FormatView { Question(u8), Wait, Failed }
+
+priv fn goes(bits: u8) -> str {
+    let rides = bits & (vana.erase.TABLE | vana.erase.RIDES) != 0
+    let settings = bits & vana.erase.SETTINGS != 0
+    let files = vana.erase.FILES | vana.erase.RECORDS
+    if rides && settings { return "RIDES AND SETTINGS GO" }
+    if bits == vana.erase.TABLE { return "WHOLE CARD GOES" }
+    if bits == vana.erase.RIDES { return "CARD RIDES GO" }
+    if bits == vana.erase.SETTINGS { return "SETTINGS GO" }
+    if bits & files == bits { return "CARD FILES GO" }
+    if bits == vana.erase.INTERNAL { return "DEVICE RIDE LOG GOES" }
+    if bits == vana.erase.TRACES { return "TRACES GO" }
+    if rides { return "RIDES AND MORE GO" }
+    if settings { return "SETTINGS AND MORE GO" }
+    if bits & files != 0 { return "FILES AND MORE GO" }
+    "RIDE LOG AND MORE GO"
+}
+
+pub fn paint_format(prompt: FormatView, light: bool, y: u32, mut pixels: [u16]) needs { Text } {
+    let band = Band { y, rows: (pixels.len() / WIDTH.to_u64()).to_u32() }
+    let theme = map_theme(light)
+    fill_bg(band, mut pixels, theme.bg)
+    match prompt {
+        .Question(scope) => {
+            sheet_line(band, mut pixels, .Body, 103, theme.text, "FORMAT STORAGE?")
+            sheet_line(band, mut pixels, .BodyCaption, 153, theme.text, "MADE BY ANOTHER VERSION")
+            sheet_line(band, mut pixels, .BodyCaption, 196, theme.sub, goes(scope))
+            answer_cues(band, mut pixels, theme.sub, .Some(theme.bad))
+        },
+        .Wait => sheet_line(band, mut pixels, .Body, 152, theme.text, "CHECKING STORAGE"),
+        .Failed => draw_text_raw(band, mut pixels, .Label, 0, 148, WIDTH, .Center, theme.bad, "FORMAT FAILED"),
+    }
+}

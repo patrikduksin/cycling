@@ -1,0 +1,91 @@
+namespace vana.card
+
+@derive(Copy, Eq, Hash)
+priv enum BootEvent { Start, Restart, ReadOnly, Cancel, Torn, Lost, Checkpoint }
+
+@derive(Copy, Eq, Hash)
+priv struct Boots {
+    events: [BootEvent; 3] = [.Restart; 3],
+    count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Reboots { trust_lost_reply: bool = false }
+
+priv fn reboots(h: Boots, trust: bool) -> bool needs { Blocks, Write, Probe, vana.app.Storage } {
+    let app = vana.app.App.empty()
+    if (try app.prepare_ride(true)).is_err() || !app.on_card() { return false }
+    let rides: u32 = 2
+    let slots: u32 = 7
+    let open = false
+    let torn = false
+    for event in h.events[..h.count] {
+        let before = Probe.writes()
+        if event == .Start {
+            if !app.on_card() || app.summary().phase != .Home { continue }
+            if (try app.pass(0, .Button(.Act))) != .Ok(.Some(.Start)) { return false }
+            open = true
+            slots += 1
+        } else {
+            let can_write = event != .ReadOnly && !torn
+            let closing = can_write && open
+            let cut: Cut = match event {
+                .Cancel | .Checkpoint => Cut.Cancel,
+                .Torn => .Torn,
+                .Lost => .LostReply,
+                _ => .Clean,
+            }
+            if closing { Probe.interrupt(if event == .Checkpoint { 1 } else { 0 }, cut) }
+            app = vana.app.App.empty()
+            if (try app.prepare_ride(event != .ReadOnly)).is_err() { return false }
+            if trust && closing && event == .Lost {
+                app = vana.app.App.empty()
+                if (try app.prepare_ride(true)).is_err() { return false }
+            }
+            let .Some(info) = app.startup() else { return false }
+            if !closing && Probe.writes() != before { return false }
+            let failed = closing && cut != .Clean
+            if app.on_card() != (can_write && !failed) || app.on_card() == info.fallback.is_some() { return false }
+            if closing && event == .Torn { torn = true }
+            if closing && event != .Cancel && event != .Torn {
+                rides += 1
+                slots += 1
+                open = false
+            }
+            if info.recovered != (if closing && !failed { .Some(rides) } else { .None }) { return false }
+            let count = Probe.writes()
+            if (try app.prepare_ride(true)).is_ok() || (try app.attach_card()).is_ok()
+                || (try app.recover_card()).is_ok() || Probe.writes() != count { return false }
+        }
+        let .Ok(catalog) = try inspect() else { return false }
+        if catalog.rides != rides || catalog.slots != slots || catalog.open.is_some() != open { return false }
+    }
+    true
+}
+
+impl verify.Model<Boots, BootEvent> for Reboots {
+    fn init(_m: Self, mut out: Vec<Boots>) { out.push(.{}) }
+    fn actions(_m: Self, h: Boots, mut out: Vec<BootEvent>) {
+        if h.count == h.events.len() { return }
+        for event in [BootEvent.Start, .Restart, .ReadOnly, .Cancel, .Torn, .Lost, .Checkpoint] { out.push(event) }
+    }
+    fn step(_m: Self, h: Boots, event: BootEvent) -> Option<Boots> {
+        let next = h
+        next.events[h.count] = event
+        next.count += 1
+        .Some(next)
+    }
+    fn check(m: Self, h: Boots, mut broken: Vec<verify.FailureId>) {
+        let sound = provide { Memory, vana.app.Ram(8), vana.app.Drives } { reboots(h, m.trust_lost_reply) }
+        if !sound { broken.push(verify.FailureId.invariant("boot", .Custom("unsafe card selection"))) }
+    }
+}
+
+test "ride startup recovers once and refuses ambiguous writes until a fresh mount" {
+    let graph = verify.spec<Reboots, Boots, BootEvent>(Reboots {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 400
+    let bad = verify.spec<Reboots, Boots, BootEvent>(Reboots { trust_lost_reply: true }).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = bad.verdict
+    assert steps.len() == 2 && steps[0] == .Start && steps[1] == .Lost
+}

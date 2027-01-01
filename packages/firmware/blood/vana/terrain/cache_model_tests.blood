@@ -1,0 +1,76 @@
+namespace vana.terrain
+
+@derive(Copy, Eq, Hash)
+priv enum CacheRequest { First, Second, Reset }
+
+@derive(Copy, Eq, Hash)
+priv struct CacheTrace {
+    priv steps: [CacheRequest; 5] = [.Reset; 5],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct CacheModel { priv skip_reset: bool = false }
+
+impl verify.Model<CacheTrace, CacheRequest> for CacheModel {
+    fn init(_m: Self, mut out: Vec<CacheTrace>) { out.push(.{}) }
+
+    fn actions(_m: Self, s: CacheTrace, mut out: Vec<CacheRequest>) {
+        if s.count == s.steps.len() { return }
+        out.push(.First)
+        out.push(.Second)
+        out.push(.Reset)
+    }
+
+    fn step(_m: Self, s: CacheTrace, event: CacheRequest) -> Option<CacheTrace> {
+        let next = s
+        next.steps[s.count] = event
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: CacheTrace, mut broken: Vec<verify.FailureId>) {
+        let cache = Cache.new(8192)
+        provide { CacheImage(cache_image([2056, 2056])) } {
+            if !cache_agrees(mut cache, s, m.skip_reset) {
+                broken.push(verify.FailureId.invariant("cache", .Custom("wrong tile published")))
+            }
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cache_agrees(mut cache: Cache, s: CacheTrace, skip_reset: bool) -> bool needs { Source, CacheReads } {
+    let last: CacheRequest = .Reset
+    let run: u64 = 0
+    for event in s.steps[..s.count] {
+        run = if event == last { run + 1 } else { 1 }
+        last = event
+        if event == .Reset {
+            if !skip_reset { cache.clear() }
+        } else {
+            let col: u16 = if event == .First { 0 } else { 1 }
+            if load_step(mut cache, col) != (run >= 3) { return false }
+        }
+        for col in [0u16, 1] {
+            let ready = run >= 3 && event == (if col == 0 { .First } else { .Second })
+            match cache.get(column(col)) {
+                .Ready(tile, pos) => {
+                    if !ready || tile.id.key != column(col) || cache.bytes(pos, 2056).len() != 2056 { return false }
+                },
+                .Absent => if ready { return false },
+                .Missing => return false,
+            }
+        }
+    }
+    true
+}
+
+test "cache publishes only complete tiles across requests and pack changes" {
+    let graph = verify.spec<CacheModel, CacheTrace, CacheRequest>(CacheModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 364
+    let broken = verify.spec<CacheModel, CacheTrace, CacheRequest>(CacheModel { skip_reset: true }).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = broken.verdict
+    assert steps.len() == 4
+}

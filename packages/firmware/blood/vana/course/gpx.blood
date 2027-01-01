@@ -1,0 +1,162 @@
+namespace vana.course
+
+@derive(Copy, Eq, Show)
+pub enum Refusal { Coordinates, Empty }
+
+@derive(Copy)
+priv enum Scan {
+    Text, Open, TagName, Tag, Attribute, Equals, Quote, Value(u8), Slash,
+    Comment(u8), Cdata(u8), Declaration, Refused,
+}
+
+@derive(Copy, Eq)
+priv enum Path { Track, Route }
+
+@derive(Copy)
+priv enum Selection {
+    Looking,
+    Candidate(Path, Option<vana.sensors.Position>),
+    Reading(Path),
+    Kept(Path),
+}
+
+@derive(Copy, Eq)
+priv enum Naming { Looking, Reading, Named }
+
+/// One GPX body. The caller limits its length. Allocate the VCRS buffer
+/// and optional turn finder before the first fragment.
+pub struct Gpx {
+    priv scan: Scan = .Text,
+    priv tag: Word = .{},
+    priv closing: bool = false,
+    priv attribute: Word = .{},
+    priv value: Decimal = .{},
+    priv lat: Option<i32> = .None,
+    priv lon: Option<i32> = .None,
+    priv selection: Selection = .Looking,
+    priv in_point: bool = false,
+    priv naming: Naming = .Looking,
+    priv entity: Option<u8> = .None,
+    priv name: [u8; 24] = [0; 24],
+    priv len: u64 = 0,
+    priv builder: Builder,
+}
+
+@budget(max_heap_allocs: 1)
+pub fn Gpx.new() -> Gpx {
+    Gpx { builder: .{ bytes: Vec.filled(ENCODED_MAX.to_u64(), 0) } }
+}
+
+/// Also follow the unthinned track for a VTRN sidecar.
+@budget(max_heap_allocs: 8)
+pub fn Gpx.with_turns() -> Gpx {
+    let g = Gpx.new()
+    g.builder.finder = .Some(new_finder())
+    move g
+}
+
+/// A damaged point refuses the whole upload, including any earlier route.
+@budget(max_heap_allocs: 0)
+pub fn Gpx.feed(mut g: Gpx, bytes: [u8]) fails { Refusal } {
+    if g.scan is .Refused { fail .Coordinates }
+    for c in bytes {
+        g.scan = scan(mut g, c)
+        if g.scan is .Refused { fail .Coordinates }
+    }
+}
+
+/// Return the complete VCRS v2 file, or Empty when no sampled path has length.
+@budget(max_heap_allocs: 0)
+pub fn Gpx.finish(move g: Gpx) -> Vec<u8> fails { Refusal } {
+    let (bytes, _) = Gpx.finish_with_turns(move g)?
+    move bytes
+}
+
+/// None requests a placed scan when the finder was disabled or exceeded
+/// its buffer, distance or work limits.
+/// Some with an empty list means the full track had no turns.
+@budget(max_heap_allocs: 0)
+pub fn Gpx.finish_with_turns(move g: Gpx) -> (Vec<u8>, Option<Turns>) fails { Refusal } {
+    if g.scan is .Refused { fail .Coordinates }
+    encode(move g.builder, g.name[..g.len])?
+}
+
+priv fn Gpx.path(mut g: Gpx, kind: Path) {
+    if g.closing {
+        match g.selection {
+            .Candidate(k, _) if k == kind => {
+                g.selection = if g.builder.count > 0 { .Kept(.Route) } else { .Looking }
+            },
+            .Reading(k) if k == kind => { g.selection = .Kept(kind) },
+            _ => {}
+        }
+    } else if g.selection is .Looking || (kind == .Track && g.selection is .Kept(.Route)) {
+        g.selection = .Candidate(kind, .None)
+    }
+}
+
+priv fn Gpx.point(mut g: Gpx, kind: Path) -> Scan {
+    let .Some(lat) = g.lat else { return .Refused }
+    let .Some(lon) = g.lon else { return .Refused }
+    let p = vana.sensors.Position { lat_e7: lat, lon_e7: lon }
+    if !valid_position(p) { return .Refused }
+    if g.selection is .Candidate(_, first) {
+        let .Some(start) = first else {
+            g.selection = .Candidate(kind, .Some(p))
+            return .Text
+        }
+        start_path(mut g.builder, start)
+        g.selection = .Reading(kind)
+    }
+    push_point(mut g.builder, p)
+    .Text
+}
+
+priv fn end_tag(mut g: Gpx, empty: bool) -> Scan {
+    let tag = local(g.tag)
+    if std.bytes.eq(tag, b"trk") { g.path(.Track) }
+    else if std.bytes.eq(tag, b"rte") { g.path(.Route) }
+    else if std.bytes.eq(tag, b"name") {
+        if g.closing && g.naming == .Reading {
+            g.naming = if g.len == 0 { .Looking } else { .Named }
+        } else if !g.closing && !empty && !g.in_point && g.naming != .Named {
+            g.naming = .Reading
+            g.len = 0
+        }
+    } else if std.bytes.eq(tag, b"wpt") {
+        g.in_point = !g.closing && !empty
+    } else if std.bytes.eq(tag, b"trkpt") || std.bytes.eq(tag, b"rtept") {
+        g.in_point = !g.closing && !empty
+        let kind: Path = if std.bytes.eq(tag, b"trkpt") { .Track } else { .Route }
+        if !g.closing {
+            match g.selection {
+                .Candidate(k, _) if k == kind => { return g.point(kind) },
+                .Reading(k) if k == kind => { return g.point(kind) },
+                _ => {}
+            }
+        }
+    }
+    .Text
+}
+
+priv fn name_byte(mut g: Gpx, c: u8) {
+    if g.naming != .Reading { return }
+    if c == '&' {
+        g.entity = .Some(0)
+        return
+    }
+    if g.entity is .Some(n) {
+        g.entity = .None
+        if c == ';' { return }
+        if n < 8 && !std.text.is_ascii_space(c) {
+            g.entity = .Some(n + 1)
+            return
+        }
+    }
+    let byte = if blank(c) { ' ' } else { std.text.ascii_upper(c) }
+    if byte == ' ' && g.len == 0 { return }
+    if g.len < g.name.len() && name_bytes().contains(byte) {
+        g.name[g.len] = byte
+        g.len += 1
+    }
+}

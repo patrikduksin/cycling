@@ -19,6 +19,9 @@ use sha2::{Digest, Sha256};
 use crate::Result;
 use crate::transfer::{Link, MAX_PAYLOAD, Op, Session, Status, u32_at, u64_at};
 
+#[cfg(test)]
+mod blood;
+
 const SECTOR: usize = 512;
 const VERIFY_SECTORS: usize = 256;
 const NAME: usize = 40;

@@ -1,0 +1,40 @@
+namespace vana.app
+
+priv fn erased_slots(count: u32) -> Vec<std.cell.Cell<[u8; 256]>> {
+    let slots = Vec.with_capacity<std.cell.Cell<[u8; 256]>>(count.to_u64())
+    for _ in 0..count.to_u64() { slots.push(std.cell.Cell.new([255u8; 256])) }
+    slots
+}
+
+/// Simulate loss of volatile storage, without giving the recorder an erase operation.
+pub service RamPower { fn reset() }
+pub service RamErase { fn erase_sector(sector: u32) -> bool }
+
+/// A single owner programs bits from one to zero, including the commit word.
+pub layer Ram(limit: u32): Slots, RamPower, RamErase {
+    let slots: Vec<std.cell.Cell<[u8; 256]>> = erased_slots(limit)
+    fn reset() {
+        for i in 0..limit.to_u64() { slots[i].set([255; 256]) }
+    }
+    fn capacity() -> u32 { limit }
+    fn erase_sector(sector: u32) -> bool {
+        if sector >= limit / 16 { return false }
+        for i in 0..16 { slots[sector.to_u64() * 16 + i].set([255; 256]) }
+        true
+    }
+    fn read(index: u32, mut slot: [u8]) fails { MediaError } {
+        if index >= limit || slot.len() != 256 { fail .Read }
+        let bytes = slots[index.to_u64()].get()
+        for i in 0..256 { slot[i] = bytes[i] }
+    }
+    fn program(index: u32, offset: u32, bytes: [u8]) fails { MediaError } {
+        let start = offset.to_u64()
+        if index >= limit || start >= 256 || bytes.len() > 256 - start { fail .Write }
+        let slot = slots[index.to_u64()].get()
+        for i in 0..bytes.len() {
+            if slot[start + i] & bytes[i] != bytes[i] { fail .Write }
+            slot[start + i] = bytes[i]
+        }
+        slots[index.to_u64()].set(slot)
+    }
+}

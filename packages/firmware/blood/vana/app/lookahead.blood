@@ -1,0 +1,149 @@
+namespace vana.app
+
+priv const MAP_ARENA: u32 = 512 * 1024
+priv const COURSE_AND_PROFILE_HEADROOM: u32 = 128 * 1024
+priv const MAP_RESERVE: u32 = MAP_ARENA + COURSE_AND_PROFILE_HEADROOM
+
+priv layer PackSource(pack: vana.card.TerrainPack): vana.terrain.Source needs { vana.card.Blocks } {
+    fn read(offset: u64, mut out: [u8]) fails { vana.terrain.CacheError } {
+        pack.read_exact(offset, mut out) catch { _ => fail .Read }
+    }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum MapError {
+    Memory(u32), Card(vana.card.Error), Header(vana.terrain.CodecError), Length, Tile(vana.terrain.CacheError),
+}
+
+priv struct Terrain {
+    priv changes: u64 = 0,
+    priv issue: Option<MapError> = .None,
+    priv recheck: Option<u64> = .None,
+    priv road: Option<std.Box<Lookahead>> = .None,
+}
+
+priv struct Lookahead {
+    priv pack: vana.card.TerrainPack,
+    priv engine: vana.terrain.Engine,
+    priv streets: vana.terrain.Roads,
+    priv requested: Option<ViewKey> = .None,
+    priv forecast: vana.climb.Forecast = vana.climb.Forecast.new(),
+    priv pin: vana.climb.Pinned = vana.climb.Pinned.new(),
+    priv status: vana.terrain.Status = .Working,
+    priv last_fix: Option<u64> = .None,
+}
+
+@inline(never)
+priv fn open_road(move pack: vana.card.TerrainPack) -> std.Box<Lookahead> needs { vana.card.Blocks } fails { MapError } {
+    let sector: [u8; 512] = [0; 512]
+    pack.read_exact(0, mut sector) catch { err => fail .Card(err) }
+    let h = vana.terrain.Header.parse(sector) catch { err => fail .Header(err) }
+    if h.total.to_u64() != pack.len() { fail .Length }
+    std.Box.new(Lookahead {
+        pack: move pack, engine: vana.terrain.Engine.new(h, MAP_ARENA), streets: vana.terrain.Roads.new(),
+    })
+}
+
+priv fn check_pack(mut t: Terrain, now: u64) needs { vana.card.Blocks } {
+    t.recheck = .Some(now + 10000)
+    t.issue = .None
+    let found = vana.card.TerrainPack.open() catch { err => { t.road = .None; t.issue = .Some(.Card(err)); return } }
+    let .Some(pack) = found else {
+        t.recheck = .None
+        t.road = .None
+        return
+    }
+    if t.road is .Some(boxed) && boxed.view().status != .NoPack && boxed.view().pack == pack { return }
+    t.road = .None
+    let opened = open_road(move pack) catch { err => { t.issue = .Some(err); return } }
+    t.road = .Some(move opened)
+}
+
+priv fn Lookahead.step(mut map: Lookahead, fix: Option<(u64, vana.sensors.Position)>, now: u64,
+                       ride: vana.ride.Summary) -> bool needs { vana.card.Blocks } {
+    if fix is .Some((at, here)) {
+        map.last_fix = .Some(now)
+        map.engine.fix(.{ lat: here.lat_e7 / 10, lon: here.lon_e7 / 10 }, at)
+    } else if map.last_fix is .Some(at) && now.saturating_sub(at) > 5000 {
+        map.last_fix = .None
+        map.engine.lost()
+    }
+    let changed = provide { PackSource(map.pack) } {
+        map.status = map.engine.step()
+        if map.requested is .Some(key) && !key.live && map.status != .NoPack && map.status != .OffMap {
+            false
+        } else { map.streets.refresh(mut map.engine, map.requested.is_some()) }
+    }
+    if map.status == .NoPack {
+        map.forecast.forget()
+        map.pin.reset()
+        return changed
+    }
+    let (behind_m, confidence): (f32, u8) = if map.engine.published() is .Some((_, p)) {
+        (p.behind_m, p.confidence)
+    } else { (0.0, 0) }
+    let fresh = map.forecast.update(map.engine.generation(), map.engine.heights(), map.engine.behind(),
+                                    behind_m, confidence)
+    if ride.phase == .Home || ride.phase == .Done { map.pin.reset() }
+    else { map.pin.follow(map.forecast, fresh, ride.distance_mm) }
+    changed
+}
+
+/// Drop all readers before the host may overwrite pack sectors. The next
+/// lookahead poll reopens the committed generation, even after a timeout.
+pub fn App.release_terrain(mut app: App) {
+    let .Some(boot) = app.startup() else { return }
+    if boot.files.is_none() || app.terrain.issue is .Some(.Memory(_)) { return }
+    app.terrain = Terrain { changes: app.terrain.changes + 1, recheck: .Some(0) }
+}
+
+/// The recorder and USB transfers take priority. The outer loop calls this
+/// at most once between input polls and never from the display renderer.
+pub fn App.look_ahead(mut app: App, now: u64) needs { vana.card.Blocks } {
+    if retry_plan(mut app, now) { return }
+    if app.terrain.recheck is .Some(at) && now >= at {
+        check_pack(mut app.terrain, now)
+        app.terrain.changes += 1
+        return
+    }
+    let .Some(boxed) = app.terrain.road.take() else { return }
+    let maps = boxed.view_of_mut()
+    request_streets(mut maps[0], app)
+    if maps[0].step(app.sensors.timed_position(now), now, app.summary()) { app.terrain.changes += 1 }
+    app.terrain.road = .Some(move boxed)
+}
+
+@derive(std.Json)
+pub struct TerrainReport {
+    pub status: vana.terrain.Status,
+    pub issue: Option<MapError> = .None,
+    pub loads: u32 = 0,
+    pub generation: u32 = 0,
+    pub samples: u64 = 0,
+    pub confidence: u8 = 0,
+    pub end: Option<vana.terrain.End> = .None,
+    pub altitude_dm: Option<i32> = .None,
+    pub current: Option<vana.climb.ClimbAhead> = .None,
+    pub upcoming: Option<vana.climb.ClimbAhead> = .None,
+    pub pinned: Option<vana.climb.Span> = .None,
+    pub progress: Option<u32> = .None,
+}
+
+pub fn App.terrain_report(app: App) -> Option<TerrainReport> {
+    let .Some(boxed) = app.terrain.road else {
+        return app.terrain.issue.map { move error => TerrainReport { status: .NoPack, issue: .Some(error) } }
+    }
+    let map = boxed.view()
+    let (confidence, end, altitude_dm): (u8, Option<vana.terrain.End>, Option<i32>) =
+        if map.engine.published() is .Some((road, prediction)) {
+            (prediction.confidence, .Some(prediction.end), .Some(road.z_dm))
+        } else { (0, .None, .None) }
+    let pinned = map.pin.span()
+    .Some(.{
+        status: map.status, issue: map.engine.error().map { move err => MapError.Tile(err) },
+        loads: map.engine.loads(), generation: map.engine.generation(),
+        samples: map.engine.heights().len(), confidence, end, altitude_dm,
+        current: map.forecast.current(), upcoming: map.forecast.upcoming(), pinned,
+        progress: if pinned.is_some() { .Some(map.pin.done_permille(app.summary().distance_mm)) } else { .None },
+    })
+}

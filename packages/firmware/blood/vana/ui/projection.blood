@@ -1,0 +1,129 @@
+namespace vana.ui
+
+@derive(Copy)
+pub struct Zoom {
+    priv ahead: f32,
+    priv town: bool,
+}
+
+pub fn Zoom.new() -> Zoom { Zoom { ahead: 300.0, town: false } }
+
+/// Once per accepted fix. Below 5 km/h hold the last riding scale.
+pub fn Zoom.observe(mut zoom: Zoom, speed_mm_s: u32) {
+    if speed_mm_s < 1388 { return }
+    let goal = (speed_mm_s.to_f32() * 0.04).clamp(150.0, 1000.0)
+    zoom.ahead += (goal - zoom.ahead) * 0.2
+    if zoom.ahead > 560.0 { zoom.town = true }
+    else if zoom.ahead < 500.0 { zoom.town = false }
+}
+
+@derive(Copy, Eq)
+pub struct Segment {
+    pub a: (i16, i16),
+    pub b: (i16, i16),
+}
+
+@derive(Copy)
+pub struct Projection {
+    priv pose: vana.ride.Pose,
+    priv left: i32,
+    priv sin: f32,
+    priv cos: f32,
+    priv scale: f32,
+    priv metres: u16,
+    priv town_detail: bool,
+}
+
+priv const AHEAD_PX: i32 = (MAP_BOTTOM.to_i32() - MAP_TOP.to_i32()) * 3 / 4
+
+pub fn Projection.new(zoom: Zoom, pose: vana.ride.Pose, left: u32) -> Projection {
+    let heading = match pose.heading { .Some(h) => h, .None => 0u16 }
+    let (sin, cos) = (heading.to_f32() * std.f32.TAU / 4096.0).sin_cos()
+    let metres = zoom.ahead.round().to_u16()
+    Projection {
+        pose, left: left.to_i32(), sin, cos, metres, town_detail: zoom.town,
+        scale: AHEAD_PX.to_f32() / metres.to_f32(),
+    }
+}
+
+pub fn Projection.town(c: Projection) -> bool { c.town_detail }
+pub fn Projection.ahead_m(c: Projection) -> u16 { c.metres }
+pub fn Projection.rider(c: Projection) -> (i32, i32) { ((c.left + 240) / 2, MAP_TOP.to_i32() + AHEAD_PX) }
+
+pub fn Projection.mark_pitch_m(c: Projection) -> f32 {
+    let pitch = 25.0f32
+    while pitch * c.scale < 40.0 { pitch *= 2.0 }
+    pitch
+}
+
+pub fn Projection.scale_bar(c: Projection) -> (u32, u32) {
+    for m in [250u32, 100] {
+        let px = (m.to_f32() * c.scale).round().to_u32()
+        if px <= 90 { return (px, m) }
+    }
+    ((50.0 * c.scale).round().to_u32(), 50)
+}
+
+priv fn projected(c: Projection, p: (f32, f32)) -> (f32, f32) {
+    let east = p.0 - c.pose.east
+    let north = p.1 - c.pose.north
+    let (x, y) = c.rider()
+    (x.to_f32() + (east * c.cos - north * c.sin) * c.scale,
+      y.to_f32() - (east * c.sin + north * c.cos) * c.scale)
+}
+
+pub fn Projection.point(c: Projection, p: (f32, f32)) -> Option<(i32, i32)> {
+    let at = projected(c, p)
+    let (x, y) = (at.0.round(), at.1.round())
+    if x >= c.left.to_f32() && x < 240.0 && y >= MAP_TOP.to_f32() && y < MAP_BOTTOM.to_f32() {
+        return .Some((x.to_i32(), y.to_i32()))
+    }
+    .None
+}
+
+priv fn Projection.corner(c: Projection, centre_lon: i64, x: i32, y: i32) -> (i32, i32) {
+    let (rx, ry) = c.rider()
+    let right = (x - rx).to_f32() / c.scale
+    let ahead = (ry - y).to_f32() / c.scale
+    let east = right * c.cos + ahead * c.sin
+    let north = c.pose.north - right * c.sin + ahead * c.cos
+    let lat = c.pose.origin.0.to_i64() + (north / 0.011119508).round().to_i64()
+    let unit = c.pose.east_per_e7.max(0.000000001)
+    let delta = (east / unit).clamp(-3600000000.0, 3600000000.0).round().to_i64()
+    let lon = centre_lon + delta
+    (std.num.clamp(lat, -900_000_000, 900_000_000).to_i32(),
+     std.num.clamp(lon, -1_800_000_000, 1_800_000_000).to_i32())
+}
+
+/// Clockwise (latitude, longitude) E7 from top left, with 32 pixels of overscan.
+pub fn Projection.corners(c: Projection) -> [(i32, i32); 4] {
+    let unit = c.pose.east_per_e7.max(0.000000001)
+    let lon = c.pose.origin.1.to_i64() + (c.pose.east / unit).round().to_i64()
+    if lon > 1_800_000_000 { lon -= 3_600_000_000 }
+    else if lon < -1_800_000_000 { lon += 3_600_000_000 }
+    [c.corner(lon, c.left - 32, -10), c.corner(lon, 272, -10),
+     c.corner(lon, 272, 322), c.corner(lon, c.left - 32, 322)]
+}
+
+priv fn across(a: (f32, f32), b: (f32, f32), lo: f32, hi: f32) -> (f32, f32) {
+    let edge = a.0.clamp(lo, hi)
+    if edge == a.0 { return (a.1, a.0) }
+    let t = (edge - a.0) / (b.0 - a.0)
+    (a.1 + t * (b.1 - a.1), edge)
+}
+
+pub fn Projection.clip(c: Projection, a: (f32, f32), b: (f32, f32)) -> Option<Segment> {
+    let p = projected(c, a)
+    let q = projected(c, b)
+    let left = c.left.to_f32()
+    if (p.0 < left && q.0 < left) || (p.0 > 239.0 && q.0 > 239.0) { return .None }
+    let u = across(p, q, left, 239.0)
+    let v = across(q, p, left, 239.0)
+    if (u.0 < MAP_TOP.to_f32() && v.0 < MAP_TOP.to_f32()) || (u.0 > (MAP_BOTTOM - 1).to_f32() && v.0 > (MAP_BOTTOM - 1).to_f32()) { return .None }
+    let start = across(u, v, MAP_TOP.to_f32(), (MAP_BOTTOM - 1).to_f32())
+    let end = across(v, u, MAP_TOP.to_f32(), (MAP_BOTTOM - 1).to_f32())
+    .Some(Segment {
+        a: (start.0.round().to_i16(), start.1.round().to_i16()),
+        b: (end.0.round().to_i16(), end.1.round().to_i16()),
+    })
+}

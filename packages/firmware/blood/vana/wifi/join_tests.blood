@@ -1,0 +1,161 @@
+namespace vana.wifi
+
+priv fn padded_body(body: [u8], target_len: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(target_len)
+    for b in body { out.push(b) }
+    while out.len() < target_len { out.push(' ') }
+    out
+}
+
+priv fn join_bytes(ssid: [u8], password: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"ssid\":\"")
+    out.push_bytes(ssid)
+    out.push_str("\",\"password\":\"")
+    out.push_bytes(password)
+    out.push_str("\"}")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn parse_str(text: str) -> Result<Network, JoinError> {
+    let raw = std.bytes.of_str(text)
+    try parse_join(raw.view_of())
+}
+
+test "parse_join matches Rust escape decoding, surrogate pairs and SSID access" {
+    let body = b" {\"ssid\":\"caf\\u00e9 \\\"5\\\"\",\"password\":\"p\\\\ss\\/word\\ud83d\\ude00\"} "
+    let network = parse_join(body)?
+    let assert .Some(expected) = Network.new(b"caf\xc3\xa9 \"5\"", b"p\\ss/word\xf0\x9f\x98\x80", false)
+    assert network == expected
+    assert network.ssid() == "café \"5\""
+
+    let controls = parse_join(b"{\"ssid\":\"a\\b\\f\\n\\r\\t\",\"password\":\"1234567\\t\"}")?
+    let assert .Some(expected_controls) = Network.new([97u8, 8, 12, 10, 13, 9], b"1234567\t", false)
+    assert controls == expected_controls
+
+    let escaped_keys = parse_join(b"{\"\\u0073sid\":\"home\",\"passwor\\u0064\":\"password\",\"extra\":\"a\\u0000b\"}")?
+    let assert .Some(expected_home) = Network.new(b"home", b"password", false)
+    assert escaped_keys == expected_home && escaped_keys.ssid() == "home"
+}
+
+test "parse_join enforces body length up to 768 bytes and exact UTF-8 byte limits" {
+    let max_body = padded_body(b"{\"ssid\":\"home\",\"password\":\"password\"}", 768)
+    let ok = parse_join(max_body.view_of())?
+    assert ok.ssid() == "home"
+
+    let too_large = padded_body(b"{\"ssid\":\"home\",\"password\":\"password\"}", 769)
+    assert (try parse_join(too_large.view_of())) == .Err(.TooLarge)
+
+    let bad_too_large = Vec.filled(769, 'x')
+    assert (try parse_join(bad_too_large.view_of())) == .Err(.TooLarge)
+
+    let bad_at_768 = Vec.filled(768, 'x')
+    assert (try parse_join(bad_at_768.view_of())) == .Err(.Json)
+
+    let one_ssid = parse_join(b"{\"ssid\":\"a\",\"password\":\"12345678\"}")?
+    assert one_ssid.ssid() == "a"
+
+    let ssid32 = Vec.filled(32, 'a')
+    let pass63 = Vec.filled(63, 'b')
+    let max_ascii = join_bytes(ssid32.view_of(), pass63.view_of())
+    let parsed_max = parse_join(max_ascii.view_of())?
+    assert parsed_max == (Network.new(ssid32.view_of(), pass63.view_of(), false) ?? one_ssid)
+
+    let ssid33 = Vec.filled(33, 'a')
+    let over_ssid = join_bytes(ssid33.view_of(), pass63.view_of())
+    assert (try parse_join(over_ssid.view_of())) == .Err(.Ssid)
+
+    let pass64 = Vec.filled(64, 'b')
+    let over_pass = join_bytes(ssid32.view_of(), pass64.view_of())
+    assert (try parse_join(over_pass.view_of())) == .Err(.Password)
+
+    let utf8_ok = parse_join(b"{\"ssid\":\"\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\",\"password\":\"\xf0\x9f\x98\x80\xf0\x9f\x98\x80\"}")?
+    assert utf8_ok.ssid() == "😀😀😀😀😀😀😀😀"
+
+    assert (try parse_join(b"{\"ssid\":\"\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80x\",\"password\":\"12345678\"}")) == .Err(.Ssid)
+}
+
+test "parse_join rejects malformed JSON, non-string fields, surrogates, bad UTF-8 and NUL" {
+    for bad_json in [
+        "",
+        "   \t\r\n ",
+        "not json",
+        "{",
+        "[]",
+        "null",
+        "\"ssid\"",
+        "{\"ssid\":\"home\",\"password\":\"password\"} x",
+        "{\"ssid\":\"home\",\"password\":\"password\"}{}",
+        "{\"ssid\":\"home\",\"password\":\"password\",}",
+        "{\"ssid\":\"home\" \"password\":\"password\"}",
+        "{\"ssid\":\"home\",\"password\":8}",
+        "{\"ssid\":null,\"password\":\"password\"}",
+        "{\"ssid\":\"home\",\"password\":\"password\",\"extra\":1}",
+        "{\"ssid\":\"home\",\"password\":\"password\",\"extra\":true}",
+        "{\"ssid\":\"home\",\"password\":\"password\",\"extra\":null}",
+        "{\"ssid\":\"home\",\"password\":\"password\",\"extra\":{}}",
+        "{\"ssid\":\"home\",\"password\":\"password\",\"extra\":[]}",
+        "{\"ssid\":\"\\ud800\",\"password\":\"password\"}",
+        "{\"ssid\":\"\\ud800\\u0041\",\"password\":\"password\"}",
+        "{\"ssid\":\"\\udc00\",\"password\":\"password\"}",
+        "{\"ssid\":\"\\udc00\\ud800\",\"password\":\"password\"}",
+        "{\"\\ud800\":\"x\",\"ssid\":\"home\",\"password\":\"password\"}",
+        "{\"ssid\":\"a\\xb\",\"password\":\"password\"}",
+        "{\"ssid\":\"a\nb\",\"password\":\"password\"}",
+        "{\"ssid\":\"a\\u0000b\",\"password\":8}",
+    ] {
+        assert parse_str(bad_json) == .Err(.Json)
+    }
+
+    assert (try parse_join(b"{\"ssid\":\"a\x00b\",\"password\":\"password\"}")) == .Err(.Json)
+    assert (try parse_join(b"{\"ssid\":\"\xff\",\"password\":\"password\"}")) == .Err(.Json)
+    assert (try parse_join(b"{\"ssid\":\"home\",\"password\":\"pass\xffword\"}")) == .Err(.Json)
+    assert (try parse_join(b"{\"other\":\"\xc3\x28\",\"ssid\":\"home\",\"password\":\"password\"}")) == .Err(.Json)
+
+    for bad_ssid in [
+        "{}",
+        "{\"password\":\"password\"}",
+        "{\"ssid\":\"\",\"password\":\"password\"}",
+        "{\"ssid\":\"\",\"password\":\"short\"}",
+        "{\"ssid\":\"012345678901234567890123456789012\",\"password\":\"password\"}",
+        "{\"ssid\":\"a\\u0000b\",\"password\":\"password\"}",
+        "{\"ssid\":\"ok\",\"ssid\":\"012345678901234567890123456789012\",\"password\":\"password\"}",
+        "{\"ssid\":\"😀😀😀😀😀😀😀😀x\",\"password\":\"password\"}",
+    ] {
+        assert parse_str(bad_ssid) == .Err(.Ssid)
+    }
+
+    for bad_password in [
+        "{\"ssid\":\"home\"}",
+        "{\"ssid\":\"home\",\"password\":\"\"}",
+        "{\"ssid\":\"home\",\"password\":\"1234567\"}",
+        "{\"ssid\":\"home\",\"password\":\"pass\\u0000word\"}",
+        "{\"ssid\":\"home\",\"password\":\"validpass\",\"password\":\"short\"}",
+        "{\"ssid\":\"home\",\"password\":\"0123456789012345678901234567890123456789012345678901234567890123\"}",
+    ] {
+        assert parse_str(bad_password) == .Err(.Password)
+    }
+}
+
+test "parse_join keeps last duplicate key and Network.encode writes the 98-byte Rust layout" {
+    let dup = parse_join(b"{\"ssid\":\"012345678901234567890123456789012\",\"ssid\":\"home\",\"password\":\"short\",\"password\":\"secret123\"}")?
+    assert dup.ssid() == "home"
+
+    let short_buf: [u8; 97] = [0; 97]
+    assert !dup.encode(mut short_buf)
+
+    let record: [u8; 98] = [0xaa; 98]
+    assert dup.encode(mut record)
+    assert record[0] == 1
+    assert record[1] == 4 && record[2..6] == b"home"
+    assert std.slice.all(record[6..34], { b => b == 0 })
+    assert record[34] == 9 && record[35..44] == b"secret123"
+    assert std.slice.all(record[44..98], { b => b == 0 })
+
+    let assert .Some(wpa3) = Network.new(b"v3", b"longpass", true)
+    assert wpa3.encode(mut record)
+    assert record[0] == 2 && record[1] == 2 && record[2..4] == b"v3"
+    assert std.slice.all(record[4..34], { b => b == 0 })
+    assert record[34] == 8 && record[35..43] == b"longpass"
+    assert std.slice.all(record[43..98], { b => b == 0 })
+}

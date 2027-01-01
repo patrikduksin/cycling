@@ -1,0 +1,88 @@
+namespace c606
+
+priv service TouchBus {
+    fn open() -> bool
+    fn read(command: [u8], mut out: [u8], ms: u32) -> bool
+    fn write(command: [u8], ms: u32) -> bool
+}
+
+priv layer TouchPort: TouchBus needs { Board } {
+    fn open() -> bool { Board.open_touch() == 1 }
+    fn read(command: [u8], mut out: [u8], ms: u32) -> bool {
+        Board.touch_read(command, mut out, ms) == 1
+    }
+    fn write(command: [u8], ms: u32) -> bool { Board.touch_write(command, ms) == 1 }
+}
+
+@derive(Copy)
+priv enum TouchMode { Offline, Probe, Ready }
+
+@derive(Copy)
+priv struct TouchInput {
+    mode: TouchMode,
+    next: u64 = 0,
+    errors: u32 = 0,
+    invalid: u32 = 0,
+    last: [u8; 7] = [0; 7],
+    replay_until: u64 = 0,
+}
+
+priv fn inject_touch(mut t: TouchInput, now: u64, point: vana.app.Contact) {
+    t.replay_until = if point is .Down { .. } { now.saturating_add(1000) } else { 0 }
+}
+
+// A quiet touch controller reports Idle every 30 ms, including between USB
+// events. Real contact or a bus fault interrupts the simulated gesture.
+priv fn live_touch(mut t: TouchInput, now: u64, point: vana.app.Contact) -> Option<vana.app.Contact> {
+    if now < t.replay_until {
+        if point == .Idle { return .None }
+        t.replay_until = 0
+        return .Some(.Invalid)
+    }
+    .Some(point)
+}
+
+priv fn open_touch() -> TouchInput needs { TouchBus } {
+    .{ mode: if TouchBus.open() { .Probe } else { .Offline } }
+}
+
+priv fn touch_ready(t: TouchInput) -> bool { t.mode is .Ready }
+
+priv fn touch_status(t: TouchInput) -> str {
+    "ready=${touch_ready(t)} bus=${!(t.mode is .Offline)} transport_errors=${t.errors} invalid=${t.invalid} code=${t.last[0]} count=${t.last[5]} end=${t.last[6]}"
+}
+
+priv fn retry_touch(mut t: TouchInput, now: u64) {
+    t.errors = t.errors.saturating_add(1)
+    t.mode = .Probe
+    t.next = now.saturating_add(1000)
+}
+
+priv fn poll_touch(mut t: TouchInput, now: u64) -> Option<vana.app.Contact> needs { TouchBus } {
+    if t.mode is .Offline || now < t.next { return .None }
+    if t.mode is .Probe {
+        let response: [u8; 4] = [0; 4]
+        if !TouchBus.read([0xd0, 0x45], mut response, 20) {
+            retry_touch(mut t, now)
+            return .None
+        }
+        t.mode = .Ready
+    }
+    t.next = now.saturating_add(30)
+    let contact = if read_touch() is .Some(report) {
+        t.last = report
+        vana.app.contact(report)
+    } else {
+        retry_touch(mut t, now)
+        vana.app.Contact.Invalid
+    }
+    if contact == .Invalid { t.invalid = t.invalid.saturating_add(1) }
+    live_touch(mut t, now, contact)
+}
+
+priv fn read_touch() -> Option<[u8; 7]> needs { TouchBus } {
+    let report: [u8; 7] = [0; 7]
+    if !TouchBus.read([0xd0, 0], mut report, 10) { return .None }
+    if !TouchBus.write([0xd0, 0, 0xab], 10) { return .None }
+    .Some(report)
+}

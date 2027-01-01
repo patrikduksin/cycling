@@ -1,0 +1,75 @@
+namespace vana.phone
+
+priv const WORKOUT_PATH: [u8] = b"workouts/today.vw"
+
+@derive(std.Json)
+priv struct WorkoutSummary {
+    name: str,
+    minutes: u32,
+    steps: u64,
+}
+
+@derive(std.Json)
+priv struct Workouts {
+    store: str,
+    workout: Option<WorkoutSummary>,
+}
+
+priv fn workouts_reply(store: str, move workout: Option<WorkoutSummary> = .None) -> (u16, str) {
+    (200, std.json.encode(Workouts { store: store.clone(), workout }))
+}
+
+priv fn no_volume(error: vana.card.FileError) -> bool needs { vana.card.Blocks } {
+    error == .NoVolume || !((try vana.card.layout()) is .Ok(.Volumes(_)))
+}
+
+@inline(never)
+pub fn read_workout() -> (u16, str) needs { vana.card.Blocks } {
+    let capacity = vana.workout.ENCODED_MAX + 1
+    let bytes = Vec.filled<u8>(capacity, 0)
+    let (n, crc) = vana.card.file_read(WORKOUT_PATH, 0, mut bytes.items.slice_mut(0, capacity)) catch {
+        vana.card.FileError.NotFound => return workouts_reply("ok"),
+        vana.card.FileError.Uninitialized => return workouts_reply("unformatted"),
+        e => return workouts_reply(if no_volume(e) { "no-volume" } else { "files" }),
+    }
+    if n > vana.workout.ENCODED_MAX { return workouts_reply("too-large") }
+    let body = bytes.view_of()[..n]
+    if std.hash.crc32(body) != crc { return workouts_reply("files") }
+    let plan = vana.workout.decode(body) ?? return workouts_reply("decode")
+    workouts_reply("ok", .Some(WorkoutSummary {
+        name: plan.name.as_str(), minutes: (plan.planned_secs() + 59) / 60, steps: plan.played_len(),
+    }))
+}
+
+@inline(never)
+pub fn put_workout(bytes: [u8]) -> (u16, str) needs { vana.card.Blocks, vana.card.Write } {
+    if bytes.len() == 0 { return (400, r#"{"error":"empty"}"#) }
+    if bytes.len() > vana.workout.ENCODED_MAX { return (413, r#"{"error":"too_large"}"#) }
+    let invalid = r#"{"error":"invalid","detail":"the workout is not one VANA can ride"}"#
+    let plan = vana.workout.decode(bytes) catch {
+        vana.workout.DecodeError.Magic | vana.workout.DecodeError.Version =>
+            return (422, r#"{"error":"format","detail":"not a VANA workout file"}"#),
+        vana.workout.DecodeError.Checksum | vana.workout.DecodeError.Length =>
+            return (422, r#"{"error":"damaged","detail":"the file is cut short or damaged"}"#),
+        vana.workout.DecodeError.Field | vana.workout.DecodeError.Invalid(_) => return (422, invalid),
+    }
+    if plan.name.len == 0 { return (422, invalid) }
+    write_plan_file(WORKOUT_PATH, bytes) catch {
+        vana.card.FileError.Full => return (507, r#"{"error":"nospace"}"#),
+        e => {
+            if e == .Uninitialized || no_volume(e) {
+                return (503, r#"{"error":"unavailable","detail":"no formatted memory card to keep a workout on"}"#)
+            }
+            return (503, r#"{"error":"storage"}"#)
+        },
+    }
+    read_workout()
+}
+
+pub fn delete_workout() -> (u16, str) needs { vana.card.Blocks, vana.card.Write } {
+    match try vana.card.file_delete(WORKOUT_PATH) {
+        .Ok(_) => (204, ""),
+        .Err(.NotFound) => (404, r#"{"error":"workout"}"#),
+        .Err(_) => (503, r#"{"error":"storage"}"#),
+    }
+}

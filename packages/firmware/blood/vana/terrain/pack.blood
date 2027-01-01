@@ -1,0 +1,103 @@
+/// VANA-TERRAIN v3. Grid coordinates are microdegrees from the south-west.
+namespace vana.terrain
+
+pub const HEADER_BYTES: u64 = 512
+pub const ENTRY_BYTES: u64 = 8
+priv const GRID_LIMIT: i64 = 360_000_000
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum CodecError { Unsupported, Corrupt }
+
+@derive(Copy, Eq, Hash)
+pub struct TileKey { pub row: u16, pub col: u16 }
+
+@derive(Copy, Eq)
+pub struct Location { pub offset: u32, pub length: u32 }
+
+@derive(Copy, Eq)
+pub struct Header {
+    pub tile: u32,
+    pub south: i32,
+    pub west: i32,
+    pub rows: u16,
+    pub cols: u16,
+    pub directory: u32,
+    pub data: u32,
+    pub total: u32,
+    pub tiles: u32,
+    pub created: u64,
+    pub attribution_offset: u32,
+    pub attribution_len: u32,
+    pub directory_crc: u32,
+}
+
+pub fn Header.parse(sector: [u8]) -> Header fails { CodecError } {
+    if sector.len() != HEADER_BYTES || std.hash.crc32(sector[..508]) != std.bytes.load_u32_le(sector, 508) {
+        fail .Corrupt
+    }
+    if sector[..16] != b"VANA-TERRAIN\0\0\0\0" || sector[16] != 3 || sector[17] != 0 {
+        fail .Unsupported
+    }
+    let h = Header {
+        tile: std.bytes.load_u32_le(sector, 20),
+        south: std.bytes.load_i32_le(sector, 24),
+        west: std.bytes.load_i32_le(sector, 28),
+        rows: std.bytes.load_u16_le(sector, 32),
+        cols: std.bytes.load_u16_le(sector, 34),
+        directory: std.bytes.load_u32_le(sector, 36),
+        data: std.bytes.load_u32_le(sector, 40),
+        total: std.bytes.load_u32_le(sector, 44),
+        tiles: std.bytes.load_u32_le(sector, 48),
+        created: std.bytes.load_u64_le(sector, 52),
+        attribution_offset: std.bytes.load_u32_le(sector, 60),
+        attribution_len: std.bytes.load_u32_le(sector, 64),
+        directory_crc: std.bytes.load_u32_le(sector, 120),
+    }
+    let entries = h.rows.to_u64() * h.cols.to_u64()
+    if h.tile == 0 || h.tile > 65535 || entries == 0
+        || !spans(h.south, h.rows, h.tile) || !spans(h.west, h.cols, h.tile)
+        || h.directory.to_u64() < HEADER_BYTES
+        || h.directory.to_u64() + entries * ENTRY_BYTES != h.data.to_u64()
+        || h.data > h.total || h.tiles.to_u64() > entries
+        || h.attribution_offset.to_u64() + h.attribution_len.to_u64() > h.directory.to_u64() {
+        fail .Unsupported
+    }
+    h
+}
+
+priv fn spans(start: i32, count: u16, size: u32) -> bool {
+    start.to_i64() >= -GRID_LIMIT && start.to_i64() + count.to_i64() * size.to_i64() <= GRID_LIMIT
+}
+
+pub fn Header.checked(h: Header, row: i64, col: i64) -> Option<TileKey> {
+    if row < 0 || row >= h.rows.to_i64() || col < 0 || col >= h.cols.to_i64() { return .None }
+    .Some(TileKey { row: row.to_u16(), col: col.to_u16() })
+}
+
+pub fn Header.key(h: Header, lat: i32, lon: i32) -> Option<TileKey> {
+    if lat < h.south || lon < h.west || h.tile == 0 { return .None }
+    h.checked((lat.to_i64() - h.south.to_i64()) / h.tile.to_i64(),
+              (lon.to_i64() - h.west.to_i64()) / h.tile.to_i64())
+}
+
+pub fn Header.origin(h: Header, key: TileKey) -> Option<(i32, i32)> {
+    if key.row >= h.rows || key.col >= h.cols { return .None }
+    .Some(((h.south.to_i64() + key.row.to_i64() * h.tile.to_i64()).to_i32(),
+           (h.west.to_i64() + key.col.to_i64() * h.tile.to_i64()).to_i32()))
+}
+
+pub fn Header.entry(h: Header, key: TileKey) -> Option<u64> {
+    if key.row >= h.rows || key.col >= h.cols { return .None }
+    let index = key.row.to_u64() * h.cols.to_u64() + key.col.to_u64()
+    .Some(h.directory.to_u64() + index * ENTRY_BYTES)
+}
+
+/// An empty directory slot has no roads. A failed read is never an empty slot.
+pub fn Header.locate(h: Header, entry: [u8]) -> Option<Location> fails { CodecError } {
+    if entry.len() != ENTRY_BYTES { fail .Corrupt }
+    let length = std.bytes.load_u32_le(entry, 4)
+    if length == 0 { return .None }
+    let offset = std.bytes.load_u32_le(entry, 0)
+    if offset < h.data || offset.to_u64() + length.to_u64() > h.total.to_u64() { fail .Corrupt }
+    .Some(Location { offset, length })
+}

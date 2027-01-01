@@ -1,0 +1,49 @@
+namespace vana.app
+
+pub fn recorded(index: u32) -> vana.record.Entry needs { Slots } fails { vana.fit.Error } {
+    let bytes: [u8; 256] = [0; 256]
+    Slots.read(index, mut bytes) catch { _ => fail .Read }
+    let .Some(entry) = vana.record.decode(bytes) else {
+        if vana.record.torn(bytes) { fail .Torn }
+        fail .BadEntry
+    }
+    entry
+}
+
+pub layer Recorded: vana.fit.Source needs { Slots } {
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } { recorded(index)? }
+}
+
+pub layer Bulk(card: Option<vana.card.Catalog>): vana.fit.Source needs { vana.card.Blocks } {
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        let .Some(catalog) = card else { fail .Read }
+        catalog.entry(index) catch { _ => fail .Read }
+    }
+}
+
+/// Card slots occupy [0, start). The inspected internal flash slots follow.
+pub layer WithInternalRides(start: u32, internal: u32): vana.fit.Source needs { vana.fit.Source, Internal } {
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        if index < start { return vana.fit.Source.read(index)? }
+        if index - start >= internal { fail .Read }
+        provide { InternalSlots } { recorded(index - start)? }
+    }
+}
+
+priv service Digest { fn crc32() -> u32 }
+
+priv layer Checksum: vana.fit.Sink, Digest {
+    let crc: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    fn write(bytes: [u8]) { crc.set(std.hash.crc32_from(crc.get(), bytes)) }
+    fn crc32() -> u32 { crc.get() }
+}
+
+/// Run both passes on the target without retaining a second copy of the ride.
+pub fn check_fit(count: u32, product: vana.fit.Product, rider: vana.ride.Rider) -> (vana.fit.Summary, u32)
+    needs { vana.fit.Source } fails { vana.fit.Error } {
+    let activity = vana.fit.Activity.latest(count)?
+    provide { Checksum } {
+        let summary = activity.encode(product, .None, rider)?
+        (summary, Digest.crc32())
+    }
+}

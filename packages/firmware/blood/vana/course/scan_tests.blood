@@ -1,0 +1,295 @@
+namespace vana.course
+
+priv fn add_vertex(mut line: Vec<Vertex>, at: Point) {
+    let along: f32 = 0.0
+    if !line.is_empty() {
+        let prev = line[line.len() - 1]
+        along = prev.along + distance(prev.at, at)
+    }
+    line.push(.{ at, along })
+}
+
+priv fn scan_path(points: [(f32, f32)], spacing: f32 = 10000.0) -> Vec<Vertex> {
+    let line: Vec<Vertex> = []
+    for p in points {
+        let b = Point { x: p.0, y: p.1 }
+        if line.is_empty() {
+            add_vertex(mut line, b)
+            continue
+        }
+        let a = line[line.len() - 1].at
+        let n = (distance(a, b) / spacing).ceil().to_u64()
+        for i in 1..=n {
+            let t = i.to_f32() / n.to_f32()
+            add_vertex(mut line, .{ x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) })
+        }
+    }
+    line
+}
+
+priv fn scanned(line: [Vertex], budget: u32 = 1000) -> Vec<Turn> {
+    let scan = TurnScan {}
+    let turns = Turns {}
+    for _ in 0..10000 {
+        if scan_turns(mut scan, line, mut turns, budget) { break }
+        assert !scan.waiting
+    }
+    assert scan.done
+    let count = turns.list.len()
+    assert scan_turns(mut scan, line, mut turns, 1)
+    assert turns.list.len() == count
+    turns.list
+}
+
+test "placed demo and its stored prefix give the same turns under any scan budget" {
+    let course = Course.demo()
+    let expected: Vec<Turn> = [
+        .{ start_mm: 191500, end_mm: 207500, kind: .Some(.Right), cornered: true, sparse: true },
+        .{ start_mm: 491500, end_mm: 507500, kind: .Some(.Left), cornered: true, sparse: true },
+    ]
+    let budgets: [u32; 5] = [1, 2, 17, 100, 1000]
+    for budget in budgets { assert scanned(course.line, budget) == expected }
+    let scan = TurnScan { from_mm: expected[0].end_mm }
+    let turns = Turns { list: [expected[0]] }
+    assert !scan_turns(mut scan, course.line, mut turns, 0)
+    assert turns.list.len() == 1
+    assert scan_turns(mut scan, course.line, mut turns, 1000)
+    assert turns.list == expected
+}
+
+test "dense and sparse legs preserve normal sharp and reverse corner positions" {
+    let cases: [(f32, f32, Option<TurnKind>); 6] = [
+        (400.0, 400.0, .Some(.Right)), (-400.0, 400.0, .Some(.Left)),
+        (300.0, 100.0, .Some(.SharpRight)), (-300.0, 100.0, .Some(.SharpLeft)),
+        (0.0, 100.0, .Some(.UTurn)), (300.0, 700.0, .None),
+    ]
+    let spacings: [f32; 4] = [3.0, 5.0, 8.0, 50.0]
+    for spacing in spacings {
+        for c in cases {
+            let line = scan_path([(0.0, 0.0), (0.0, 400.0), (c.0, c.1)], spacing)
+            let turns = scanned(line)
+            let reverse = c.2 == .Some(.UTurn)
+            assert turns.len() == 1
+            assert turns[0] == Turn {
+                start_mm: if reverse { 399500 } else { 391500 },
+                end_mm: if reverse { 401500 } else { 407500 },
+                kind: c.2, cornered: c.2.is_some(), sparse: spacing >= 20.0,
+            }
+        }
+    }
+}
+
+test "a city block needs a straight and more than 21 metres between parallel legs" {
+    let widths: [f32; 3] = [20.0, 22.0, 24.0]
+    for width in widths {
+        let turns = scanned(scan_path([(0.0, 0.0), (0.0, 400.0), (width, 400.0), (width, 0.0)], 5.0))
+        if width == 24.0 {
+            assert turns.len() == 2 && turns[0].kind == .Some(.Right) && turns[1].kind == .Some(.Right)
+        } else {
+            assert turns.len() == 1
+            assert turns[0] == Turn {
+                start_mm: 391500, end_mm: 407500 + width.to_u32() * 1000,
+                kind: if width == 20.0 { .Some(.UTurn) } else { .Some(.Right) },
+                twice: width == 22.0, cornered: true,
+            }
+        }
+    }
+}
+
+test "coarse crowded corners keep both spans but suppress both directions" {
+    let legs: [(f32, f32); 4] = [(0.0, 0.0), (0.0, 400.0), (20.0, 400.0), (20.0, 800.0)]
+    let coarse = scanned(scan_path(legs), 1)
+    assert coarse.len() == 2
+    assert coarse[0] == Turn { start_mm: 391500, end_mm: 407500, cornered: true, sparse: true }
+    assert coarse[1] == Turn { start_mm: 411500, end_mm: 427500, cornered: true, sparse: true }
+    let fine = scanned(scan_path(legs, 5.0))
+    assert fine.len() == 2 && fine[0].kind == .Some(.Right) && fine[1].kind == .Some(.Left)
+}
+
+test "spurs are cut only on a clear return and the corner stays at the original distance" {
+    let depths: [f32; 5] = [15.0, 30.0, 60.0, 90.0, 140.0]
+    for depth in depths {
+        let side = scan_path([(0.0, 0.0), (0.0, 300.0), (depth, 300.0), (0.0, 300.0), (0.0, 700.0)], 5.0)
+        assert scanned(side, 1).is_empty()
+        let past = scan_path([(0.0, 0.0), (0.0, 300.0 + depth), (0.0, 300.0), (-300.0, 300.0)], 5.0)
+        let turns = scanned(past, 1)
+        assert turns == scanned(past)
+        assert turns.len() == 1
+        assert turns[0] == Turn {
+            start_mm: 291500, end_mm: 307500 + depth.to_u32() * 2000, kind: .Some(.Left), cornered: true,
+        }
+    }
+    let kept: [f32; 2] = [10.0, 400.0]
+    for depth in kept {
+        let side = scan_path([(0.0, 0.0), (0.0, 300.0), (depth, 300.0), (0.0, 300.0), (0.0, 700.0)], 5.0)
+        let turns = scanned(side)
+        assert turns.len() == 3 && turns[0].kind == .Some(.Right)
+        assert turns[1].kind == .Some(.UTurn) && turns[2].kind == .Some(.Right)
+    }
+}
+
+priv fn scan_arc(mut line: Vec<Vertex>, centre: Point, radius: f32, from: f32, sweep: f32, spacing: f32) {
+    let rad: f32 = std.f32.PI / 180.0
+    let n = (sweep.abs() * rad * radius / spacing).ceil().to_u64()
+    for i in 0..=n {
+        let a = (from + sweep * i.to_f32() / n.to_f32()) * rad
+        add_vertex(mut line, .{ x: centre.x + radius * a.sin(), y: centre.y + radius * a.cos() })
+    }
+}
+
+test "roundabouts have one span and are named by the exit" {
+    let cases: [(f32, u32, Option<TurnKind>); 4] = [
+        (90.0, 319500, .Some(.Right)), (180.0, 351500, .None),
+        (210.0, 361500, .None), (270.0, 381500, .Some(.Left)),
+    ]
+    for c in cases {
+        let line = scan_path([(0.0, -300.0), (0.0, -20.0)], 5.0)
+        scan_arc(mut line, .{}, 20.0, 180.0, -c.0, 5.0)
+        let exit = line[line.len() - 1].at
+        let away = scan_path([(exit.x, exit.y), (exit.x * 15.0, exit.y * 15.0)], 5.0)
+        for v in away[1..] { add_vertex(mut line, v.at) }
+        let turns = scanned(line, 3)
+        assert turns.len() == 1
+        assert turns[0] == Turn { start_mm: 271500, end_mm: c.1, kind: c.2, cornered: true }
+    }
+}
+
+test "wide and tight hairpins stay one U-turn while a long gentle arc stays silent" {
+    let radii: [f32; 3] = [10.0, 20.0, 30.0]
+    for r in radii {
+        let line = scan_path([(0.0, 0.0), (0.0, 400.0)], 5.0)
+        scan_arc(mut line, .{ x: -r, y: 400.0 }, r, 90.0, -180.0, (r / 3.0).min(5.0))
+        for v in scan_path([(-2.0 * r, 400.0), (-2.0 * r, 0.0)], 5.0) { add_vertex(mut line, v.at) }
+        let turns = scanned(line)
+        assert turns.len() == 1 && turns[0].kind == .Some(.UTurn)
+        assert !turns[0].twice && turns[0].cornered
+    }
+    let gentle = scan_path([(0.0, 0.0), (0.0, 300.0)], 10.0)
+    scan_arc(mut gentle, .{ x: 200.0, y: 300.0 }, 200.0, 270.0, 45.0, 5.0)
+    assert scanned(gentle).is_empty()
+}
+
+test "a staircase yields bounded spans across several fixes" {
+    let line = scan_path([(0.0, 0.0), (0.0, 300.0)], 5.0)
+    for i in 0..40 {
+        let x = i.to_f32() * 20.0
+        for j in 1..=4 { add_vertex(mut line, .{ x: x + j.to_f32() * 5.0, y: 300.0 + x }) }
+        for j in 1..=4 { add_vertex(mut line, .{ x: x + 20.0, y: 300.0 + x + j.to_f32() * 5.0 }) }
+    }
+    add_vertex(mut line, .{ x: 800.0, y: 1400.0 })
+    let turns = scanned(line, 1)
+    assert turns == scanned(line)
+    assert turns.len() == 80
+    for turn in turns { assert turn.end_mm - turn.start_mm <= 300000 }
+}
+
+test "a full list waits and the final two turns resume together when there is room" {
+    let line = scan_path([(0.0, 0.0), (0.0, 100.0), (40.0, 100.0), (40.0, 115.0)])
+    let scan = TurnScan {}
+    let turns = Turns { list: Vec.filled(TURNS_MAX, Turn { start_mm: 0, end_mm: 0 }) }
+    assert !scan_turns(mut scan, line, mut turns, 1000)
+    assert scan.waiting && turns.list.len() == TURNS_MAX
+    turns.list.truncate(TURNS_MAX - 1)
+    assert !scan_turns(mut scan, line, mut turns, 1000)
+    assert scan.waiting && turns.list.len() == TURNS_MAX - 1
+    turns.list.clear()
+    assert scan_turns(mut scan, line, mut turns, 1)
+    assert !scan.waiting && turns.list.len() == 2
+    assert turns.list[0].kind == .Some(.Right) && turns.list[1].kind == .Some(.Left)
+    assert turns.list == scanned(line)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn scan_dense(line: [Vertex], mut turns: Turns) {
+    let scan = TurnScan {}
+    assert !scan_turns(mut scan, line, mut turns, 1)
+    assert scan_turns(mut scan, line, mut turns, 1000)
+}
+
+test "tiny courses stay empty and two thousand duplicates still fit one scan pass" {
+    let line = Vec.filled(2000, Vertex {})
+    assert scanned(line[..0]).is_empty() && scanned(line[..1]).is_empty()
+    assert scanned(line).is_empty()
+    add_vertex(mut line, .{ y: 14.0 })
+    assert scanned(line).is_empty()
+    add_vertex(mut line, .{ y: 400.0 })
+    add_vertex(mut line, .{ x: 300.0, y: 400.0 })
+    let turns = Turns { list: Vec.with_capacity<Turn>(2) }
+    scan_dense(line, mut turns)
+    assert turns.list.len() == 1 && turns.list[0].kind == .Some(.Right)
+}
+
+test "a long track yields to each fix before any turn or completion" {
+    let line = scan_path([(0.0, 0.0), (0.0, 4000000.0), (4000000.0, 4000000.0)], 4000000.0)
+    let scan = TurnScan {}
+    let turns = Turns {}
+    assert !scan_turns(mut scan, line, mut turns, 1000)
+    assert !scan.waiting && turns.list.is_empty()
+}
+
+test "near 180 degree reversals keep the Rust swing sign when grouping bends" {
+    let sparse = scan_path([
+        (0.0, 0.0), (-73.0, -15.0), (0.0, 0.0), (-78.0, -21.0), (-43.0, -66.0),
+        (-62.0, 10.0), (-115.0, -1.0), (-115.0, 10.0), (-165.0, 48.0), (-145.0, 118.0),
+        (-192.0, 145.0), (-145.0, 118.0), (-141.0, 53.0), (-145.0, 118.0),
+    ])
+    let turns = scanned(sparse)
+    assert turns[7] == Turn { start_mm: 619500, end_mm: 681500, cornered: true, sparse: true }
+
+    let dense = scan_path([
+        (0.0, 0.0), (-1.0, -43.0), (-63.0, -83.0), (-55.0, -66.0), (3.0, -22.0),
+        (17.0, -28.0), (3.0, -22.0), (66.0, -22.0), (117.0, -72.0),
+    ], 3.0)
+    let bends = scanned(dense)
+    assert bends[2] == Turn { start_mm: 201500, end_mm: 215500 }
+    assert bends[3] == Turn { start_mm: 223500, end_mm: 225500, kind: .Some(.UTurn), cornered: true }
+    assert bends[4] == Turn { start_mm: 231500, end_mm: 245500, kind: .Some(.UTurn), cornered: true }
+}
+
+test "dense retraces yield during spur detection without changing later turns" {
+    let line = scan_path([(0.0, 0.0), (0.0, 300.0)], 5.0)
+    for v in scan_path([(0.0, 300.0), (80.0, 300.0), (0.0, 300.0)], 0.1) { add_vertex(mut line, v.at) }
+    for v in scan_path([(0.0, 300.0), (0.0, 500.0), (100.0, 500.0)], 5.0) { add_vertex(mut line, v.at) }
+    let scan = TurnScan {}
+    let turns = Turns {}
+    assert !scan_turns(mut scan, line, mut turns, 1000)
+    assert turns.list.is_empty() && !scan.waiting
+    assert scan_turns(mut scan, line, mut turns, 10000)
+    assert turns.list == scanned(line, 1)
+    assert turns.list.len() == 1 && turns.list[0].kind == .Some(.Right)
+    assert turns.list[0].start_mm == 651500
+}
+
+test "nearby dead ends and separated switchback roads keep their reversals" {
+    let line = scan_path([
+        (0.0, 0.0), (0.0, 300.0), (60.0, 300.0), (0.0, 300.0),
+        (0.0, 400.0), (-60.0, 400.0), (0.0, 400.0), (0.0, 700.0),
+    ], 5.0)
+    let pair = scanned(line)
+    assert pair.len() == 6 && pair[1].kind == .Some(.UTurn) && pair[4].kind == .Some(.UTurn)
+    let roads = scan_path([
+        (0.0, 0.0), (0.0, 400.0), (8.0, 400.0), (8.0, 300.0), (16.0, 300.0), (16.0, 600.0),
+    ], 5.0)
+    let kept = scanned(roads)
+    assert kept.len() == 2 && kept[0].kind == .Some(.UTurn) && kept[1].kind == .Some(.UTurn)
+}
+
+test "jitter on both legs does not add a spoken turn" {
+    let line = scan_path([(0.0, 0.0), (0.0, 400.0), (400.0, 400.0)], 5.0)
+    let jittered: Vec<Vertex> = []
+    for i in 0..line.len() {
+        let p = line[i].at
+        let dx = (i * 13 % 41).to_f32() / 10.0 - 2.0
+        let dy = (i * 23 % 41).to_f32() / 10.0 - 2.0
+        add_vertex(mut jittered, .{ x: p.x + dx, y: p.y + dy })
+    }
+    let turns = scanned(jittered)
+    let named = 0u32
+    for turn in turns {
+        if turn.kind.is_some() {
+            assert turn.kind == .Some(.Right)
+            named += 1
+        }
+    }
+    assert named == 1
+}

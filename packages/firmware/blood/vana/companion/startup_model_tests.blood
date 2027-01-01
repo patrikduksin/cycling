@@ -1,0 +1,93 @@
+namespace vana.companion
+
+@derive(Copy, Eq, Hash)
+priv enum WakeInput { Tick, Rider, Bridge, Loss, Radio, Physical }
+
+@derive(Copy, Eq, Hash)
+priv struct WakeTrace {
+    priv steps: [WakeInput; 4] = [.Tick; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct WakeModel { priv automatic: bool }
+
+impl verify.Model<WakeTrace, WakeInput> for WakeModel {
+    fn init(_m: Self, mut out: Vec<WakeTrace>) { out.push(WakeTrace {}) }
+
+    fn actions(_m: Self, s: WakeTrace, mut out: Vec<WakeInput>) {
+        if s.count == s.steps.len() { return }
+        out.push(.Tick)
+        out.push(.Rider)
+        out.push(.Bridge)
+        out.push(.Loss)
+        out.push(.Radio)
+        out.push(.Physical)
+    }
+
+    fn step(_m: Self, s: WakeTrace, a: WakeInput) -> Option<WakeTrace> {
+        let next = s
+        next.steps[s.count] = a
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: WakeTrace, mut broken: Vec<verify.FailureId>) {
+        if !wake_agrees(s, m.automatic) {
+            broken.push(verify.FailureId.invariant("wake", .Custom("unexpected charging wake decision")))
+        }
+    }
+}
+
+priv fn wake_agrees(s: WakeTrace, automatic: bool) -> bool {
+    let link = charging_link()
+    if automatic { let _ = link.request_wake() }
+    let rider = false
+    let fresh = false
+    let loss = false
+    let running = false
+    let sent = false
+    for i in 0..s.count {
+        let now = 3200 + i
+        match s.steps[i] {
+            .Tick => {},
+            .Rider => {
+                rider = true
+                let _ = link.request_wake()
+            },
+            .Bridge => {
+                fresh = true
+                bridge(mut link, now)
+            },
+            .Loss => {
+                loss = true
+                link.loss(now)
+            },
+            .Radio => {
+                running = true
+                let _ = feed(mut link, now, frame(120, [0; 8]))
+            },
+            .Physical => {
+                running = true
+                power_reason(mut link, now, 5)
+            },
+        }
+        let command = link.poll(now)
+        if rider && fresh && !loss && !running && !sent {
+            if command != .Some(WAKE) || link.poll(now).is_some() { return false }
+            sent = true
+            link.submitted(now, true)
+        } else if command.is_some() { return false }
+        if rider { loss = false }
+    }
+    true
+}
+
+test "charging wake requires rider input and a clean, fresh, quiet bridge" {
+    let sound = verify.spec<WakeModel, WakeTrace, WakeInput>(WakeModel { automatic: false }).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.states_len() == 1555
+    let broken = verify.spec<WakeModel, WakeTrace, WakeInput>(WakeModel { automatic: true }).try_explore(.{})
+    verify.breaks("automatic wake on charger", broken.verdict,
+        op: .Some("wake"), kind: .Some(.Custom("unexpected charging wake decision"))).assert_caught()
+}

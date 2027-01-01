@@ -1,0 +1,55 @@
+namespace vana.app
+
+@derive(std.Json)
+pub struct Options {
+    pub edited: bool,
+    pub auto_pause: bool,
+    pub auto_lap: vana.ride.AutoLap,
+    pub light: bool,
+    pub display: vana.preferences.DisplayMode,
+    pub sounds: bool,
+    pub alerts: vana.alerts.Settings,
+    pub brightness: u8,
+    pub dim_secs: u16,
+    pub dim_level: u8,
+    pub wheel_mm: u16,
+    pub wheel_manual: bool,
+    pub calibration: vana.sensors.Calibration,
+    pub ftp_watts: u16,
+    pub lthr_bpm: u16,
+    pub zone: str,
+}
+
+pub fn App.options(app: App) -> Options {
+    let profile = app.training.profile()
+    .{
+        edited: app.edited(), auto_pause: app.automatic, light: app.light, display: app.display_mode, sounds: app.sounds,
+        alerts: app.limits, auto_lap: app.auto_lap,
+        brightness: app.configured_brightness(), dim_secs: app.dim_secs(), dim_level: app.dim_brightness(),
+        wheel_mm: app.wheel.mm, wheel_manual: app.wheel.manual, calibration: app.sensors.calibration(),
+        ftp_watts: profile.ftp_watts, lthr_bpm: profile.lthr_bpm, zone: app.zone.label(),
+    }
+}
+
+pub fn App.edited(app: App) -> bool { app.deferred.peers || app.edits != vana.preferences.Changes {} }
+
+priv fn edited_peers(app: App, link: vana.companion.Link) -> Option<vana.companion.Saved> {
+    if app.deferred.peers { .Some(link.saved()) } else { .None }
+}
+
+pub fn App.can_save(app: App) -> bool {
+    let phase = app.summary().phase
+    app.intent == .Clear && !app.format_locked() && (phase == .Home || phase == .Done) && app.error().is_none()
+        && !app.journal.blocked() && app.standby() == .Awake
+}
+
+pub fn App.save(mut app: App, mut journal: vana.preferences.Journal, link: vana.companion.Link) -> vana.preferences.Save
+    needs { vana.preferences.Reader, vana.preferences.Writer } {
+    if !app.can_save() { return .Refused }
+    let result = journal.save(app.edits, edited_peers(app, link))
+    if result == .Saved || result == .Unchanged {
+        app.edits = .{}
+        app.deferred = .{}
+    }
+    result
+}

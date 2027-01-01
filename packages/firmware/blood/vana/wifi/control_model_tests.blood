@@ -1,0 +1,93 @@
+namespace vana.wifi
+
+@derive(Copy, Eq, Hash)
+priv enum ChangeEvent { Stopped, Started, Joined, Address, Refusal, Expire, Rescan }
+
+@derive(Copy, Eq, Hash)
+priv struct ChangeTrace {
+    priv events: [ChangeEvent; 4] = [.Expire; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct ChangeModel { priv early_success: bool }
+
+impl verify.Model<ChangeTrace, ChangeEvent> for ChangeModel {
+    fn init(_m: Self, mut out: Vec<ChangeTrace>) { out.push(ChangeTrace {}) }
+
+    fn actions(_m: Self, t: ChangeTrace, mut out: Vec<ChangeEvent>) {
+        if t.count == t.events.len() { return }
+        out.push(.Stopped)
+        out.push(.Started)
+        out.push(.Joined)
+        out.push(.Address)
+        out.push(.Refusal)
+        out.push(.Expire)
+        out.push(.Rescan)
+    }
+
+    fn step(_m: Self, t: ChangeTrace, action: ChangeEvent) -> Option<ChangeTrace> {
+        let next = t
+        next.events[t.count] = action
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, t: ChangeTrace, mut broken: Vec<verify.FailureId>) {
+        provide { Bench } {
+            if !replacement_safe(t, m.early_success) {
+                broken.push(verify.FailureId.invariant("wifi_change", .Custom("join completion")))
+            }
+        }
+    }
+}
+
+priv fn replacement_safe(t: ChangeTrace, early_success: bool) -> bool needs { Radio, Access, Control } {
+    let c = linked()
+    let now: u64 = 4
+    if c.phone_configure(now, Network.new("guest", "synthetic", true)) != .Some(2) { return false }
+    let stopped = false
+    let associated = false
+    for i in 0..t.count {
+        now += 1
+        match t.events[i] {
+            .Stopped => { stopped = true; Control.send(.Stopped, 0) },
+            .Started => Control.send(.Started, 0),
+            .Joined => {
+                if Control.snapshot().joins == 2 { associated = true }
+                Control.send(.Joined, 0)
+            },
+            .Address => {
+                let d = Control.snapshot()
+                d.has_address = true
+                Control.set(d)
+            },
+            .Refusal => Control.send(.Left(202), 0),
+            .Expire => now += 30000,
+            .Rescan => if c.phone_scan(now).is_some() { return false },
+        }
+        c.poll(now)
+        if early_success && c.status().link == .Dhcp { c.op = .Complete }
+        let d = Control.snapshot()
+        if d.overlap || (!stopped && (d.cleared > 0 || d.joins > 1)) { return false }
+        let json = c.phone_status()
+        if !json.contains("\"seq\":2") || json.contains("synthetic") { return false }
+        if json.contains("\"pending\":false") {
+            if json.contains("\"error\":null") {
+                return stopped && associated && d.has_address && d.temporary && json.contains("\"state\":\"connected\"")
+            }
+            return json.contains("\"state\":\"failed\"")
+        }
+        if c.status().link == .Address || !c.busy() || now >= 30004 || !json.contains("\"state\":\"joining\"") { return false }
+    }
+    true
+}
+
+test "all four-event replacements fence the old station and complete only with an address" {
+    let result = verify.spec<ChangeModel, ChangeTrace, ChangeEvent>(ChangeModel { early_success: false }).try_explore(.{})
+    result.verdict.assert_proved()
+    assert result.space.is_exhausted() && result.space.states_len() == 2801
+    let broken = verify.spec<ChangeModel, ChangeTrace, ChangeEvent>(ChangeModel { early_success: true }).try_explore(.{})
+    verify.breaks("complete before DHCP", broken.verdict,
+        op: .Some("wifi_change"), kind: .Some(.Custom("join completion"))).assert_caught()
+}

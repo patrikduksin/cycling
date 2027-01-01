@@ -1,0 +1,168 @@
+namespace vana.companion
+
+@derive(Copy, Eq)
+pub struct Peer {
+    pub device_type: u8,
+    pub number: u16,
+    pub transmission: u8,
+}
+
+pub fn Peer.valid(peer: Peer) -> bool {
+    peer.number != 0 && peer.transmission != 0 && index_of(peer.device_type).is_some()
+}
+
+priv const CONNECT_TIMEOUT_MS: u64 = 10000
+
+@derive(Copy)
+priv enum Dispatch { Fresh, Queued, Pending, Sent }
+
+@derive(Copy)
+priv enum ChannelPhase {
+    Idle, Connecting(Dispatch), Connected(vana.sensors.BatteryReports),
+    Disconnecting(Dispatch), Disconnected, TimedOut, TransportLost,
+}
+
+@derive(Copy)
+pub struct Channel {
+    priv peer: Option<Peer> = .None,
+    priv phase: ChannelPhase = .Idle,
+    priv paused: bool = false,
+    priv attempts: u8 = 0,
+    priv closes: u8 = 0,
+    priv quiet_since: u64 = 0,
+    priv until: u64 = 0,
+}
+
+pub fn Channel.new() -> Channel { Channel {} }
+
+pub fn Channel.connect(mut c: Channel, peer: Peer, now: u64) -> bool {
+    c.expire(now)
+    if !peer.valid() { return false }
+    match c.phase {
+        .Idle | .Disconnected => {},
+        // A failed command may still own the radio slot.
+        .TimedOut | .TransportLost if c.peer == .Some(peer) => {},
+        _ => return false,
+    }
+    if c.peer != .Some(peer) || c.paused {
+        c.quiet_since = now
+        c.attempts = 0
+    }
+    c.paused = false
+    c.closes = 0
+    c.peer = .Some(peer)
+    c.phase = if c.phase is .Idle || c.phase is .Disconnected {
+        .Connecting(.Fresh)
+    } else { .Connecting(.Queued) }
+    c.until = now.saturating_add(CONNECT_TIMEOUT_MS)
+    true
+}
+
+pub fn Channel.disconnect(mut c: Channel, now: u64) -> bool {
+    c.expire(now)
+    if c.peer.is_none() || c.phase is .Disconnecting(_) { return false }
+    c.phase = .Disconnecting(.Queued)
+    c.until = now.saturating_add(CONNECT_TIMEOUT_MS)
+    true
+}
+
+/// Drain reports first. Each request yields at most one command.
+pub fn Channel.poll(mut c: Channel, now: u64) -> Option<[u8; 16]> {
+    c.expire(now)
+    let .Some(peer) = c.peer else { return .None }
+    let bytes: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 1, 0x17, peer.device_type, 0, 0, 0, 0, 0, 0, 0, 0]
+    match c.phase {
+        .Connecting(.Fresh) | .Connecting(.Queued) => {
+            std.bytes.store_u16_le_slice(mut bytes, 8, peer.number)
+            bytes[10] = peer.transmission
+            std.bytes.store_u16_le_slice(mut bytes, 12, (CONNECT_TIMEOUT_MS / 1000).to_u16())
+            c.phase = .Connecting(.Pending)
+            c.attempts = std.num.min(c.attempts + 1, 6)
+        },
+        .Disconnecting(.Queued) => {
+            bytes[11] = 1
+            c.phase = .Disconnecting(.Pending)
+            c.closes = std.num.min(c.closes + 1, 6)
+        },
+        _ => return .None,
+    }
+    let crc = crc16(bytes[0..14])
+    std.bytes.store_u16_le_slice(mut bytes, 14, crc)
+    .Some(bytes)
+}
+
+/// Call immediately after a poll that returned a command.
+pub fn Channel.submitted(mut c: Channel, now: u64, ok: bool) {
+    c.expire(now)
+    let sent: ChannelPhase = match c.phase {
+        .Connecting(.Pending) => .Connecting(.Sent),
+        .Disconnecting(.Pending) => .Disconnecting(.Sent),
+        _ => return,
+    }
+    if ok { c.phase = sent } else { c.loss(now) }
+}
+
+pub fn Channel.control(mut c: Channel, now: u64, data: [u8]) {
+    c.expire(now)
+    let .Some(peer) = c.peer else { return }
+    if data.len() != 8 || data[0] != 0x17 { return }
+    if data[1] != peer.device_type { return }
+    // The pinned MCU drops the high byte in control reports. A nonzero
+    // high byte must match exactly, even when the low byte agrees.
+    let number = std.bytes.load_u16_le(data, 2)
+    if data[4] != peer.transmission || (number != peer.number && number != (peer.number & 255)) {
+        // Data pages identify only the profile. A new owner makes them ambiguous.
+        if data[5] == 3 && c.phase is .Connected(_) { c.loss(now) }
+        return
+    }
+    match data[5] {
+        3 if c.phase is .Connecting(.Sent) => {
+            c.phase = .Connected(vana.sensors.BatteryReports.new())
+            c.quiet_since = now
+        },
+        4 => finish(mut c, .Disconnected, now),
+        5 if c.phase is .Connecting(_) || c.phase is .Connected(_) || c.phase is .Disconnecting(_) => {
+            finish(mut c, .TimedOut, now)
+        },
+        _ => {},
+    }
+}
+
+pub fn Channel.expire(mut c: Channel, now: u64) {
+    if now >= c.until && (c.phase is .Connecting(_) || c.phase is .Disconnecting(_)) {
+        finish(mut c, .TimedOut, c.until)
+    }
+}
+
+pub fn Channel.loss(mut c: Channel, now: u64 = 0) {
+    if c.peer.is_some() && !(c.phase is .Disconnected) { finish(mut c, .TransportLost, now) }
+}
+
+pub fn Channel.owns(c: Channel, device_type: u8) -> bool {
+    let .Some(peer) = c.peer else { return false }
+    c.phase is .Connected(_) && peer.device_type == device_type
+}
+
+priv fn note_battery(mut c: Channel, battery: vana.sensors.Battery) {
+    if c.phase is .Connected(reports) {
+        let next = reports
+        next.note(battery)
+        c.phase = .Connected(next)
+    }
+}
+
+pub fn Channel.battery(c: Channel) -> Option<vana.sensors.Battery> {
+    if c.phase is .Connected(reports) { reports.worst() } else { .None }
+}
+
+pub fn Channel.status(c: Channel) -> str {
+    match c.phase {
+        .Idle => "idle",
+        .Connecting(_) => "connecting",
+        .Connected(_) => "connected",
+        .Disconnecting(_) => "disconnecting",
+        .Disconnected => "disconnected",
+        .TimedOut => "timed_out",
+        .TransportLost => "transport_lost",
+    }
+}

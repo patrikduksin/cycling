@@ -1,0 +1,44 @@
+namespace vana.alerts
+
+/// Rust VANA alert record. Zero disables a limit.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Settings {
+    pub heart_low_bpm: u8 = 0,
+    pub heart_high_bpm: u8 = 0,
+    pub power_low_w: u16 = 0,
+    pub power_high_w: u16 = 0,
+    pub cadence_low_rpm: u8 = 0,
+    pub fuel_every_min: u8 = 0,
+    pub radar: bool = true,
+}
+
+priv fn band(low: u16, high: u16, maximum: u16) -> bool {
+    low <= maximum && high <= maximum && (high == 0 || low < high)
+}
+
+pub fn Settings.valid(s: Settings) -> bool {
+    band(s.heart_low_bpm.to_u16(), s.heart_high_bpm.to_u16(), 250)
+        && band(s.power_low_w, s.power_high_w, 2000)
+        && s.cadence_low_rpm <= 200
+        && (match s.fuel_every_min { 0 | 20 | 30 | 45 | 60 => true, _ => false })
+}
+
+/// Decode the first nine bytes of the slice, including the radar preference.
+pub fn Settings.decode(bytes: [u8]) -> Option<Settings> {
+    if bytes.len() < 9 || bytes[8] > 1 { return .None }
+    let s = Settings {
+        heart_low_bpm: bytes[0], heart_high_bpm: bytes[1],
+        power_low_w: std.bytes.load_u16_le(bytes, 2),
+        power_high_w: std.bytes.load_u16_le(bytes, 4),
+        cadence_low_rpm: bytes[6], fuel_every_min: bytes[7], radar: bytes[8] == 1,
+    }
+    if s.valid() { .Some(s) } else { .None }
+}
+
+pub fn Settings.encode(s: Settings) -> [u8; 9] {
+    let bytes: [u8; 9] = [s.heart_low_bpm, s.heart_high_bpm, 0, 0, 0, 0,
+        s.cadence_low_rpm, s.fuel_every_min, if s.radar { 1 } else { 0 }]
+    std.bytes.store_u16_le_slice(mut bytes, 2, s.power_low_w)
+    std.bytes.store_u16_le_slice(mut bytes, 4, s.power_high_w)
+    bytes
+}

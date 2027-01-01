@@ -1,0 +1,188 @@
+namespace vana.card
+
+priv fn recover_tail(c: vana.trace.Cursor) -> u64
+    needs { vana.trace.Memory, Blocks, Write, PackDiskCtl } fails { Error } {
+    let r = vana.trace.Recovery.new(c)
+    let drain = vana.trace.Drain.new()
+    for _ in 0..2048 {
+        let before = PackDiskCtl.writes()
+        let result = try r.step(mut drain)
+        assert PackDiskCtl.writes() <= before + 1
+        if result is .Ok(true) { continue }
+        let after = PackDiskCtl.writes()
+        let assert .Ok(false) = try r.step(mut drain)
+        assert PackDiskCtl.writes() == after
+        let _ = result?
+        return r.salvaged()
+    }
+    fail .Range
+}
+
+priv fn flight_sample(mut b: vana.trace.Block, count: u64) needs { vana.trace.Sink } {
+    for i in 1..=count { assert b.pass(i) }
+    assert b.flush()
+}
+
+priv fn flight_bytes(count: u64) -> Vec<u8> {
+    provide { vana.trace.Buffer(16384, false) } {
+        let b = vana.trace.Block.new()
+        assert b.begin(0x1af)
+        flight_sample(mut b, count)
+        let assert .Some(bytes) = b.finish()
+        move bytes
+    }
+}
+
+priv fn staged_trace(count: u64) -> vana.trace.Cursor
+    needs { vana.trace.Sink, vana.trace.Spool, vana.trace.Retained, PackDiskCtl } {
+    let b = vana.trace.Block.new()
+    let drain = vana.trace.Drain.new()
+    assert vana.trace.Spool.start(0x1af) && b.begin(0x1af)
+    drain_spool(mut drain)
+    flight_sample(mut b, count)
+    vana.trace.Retained.cursor()
+}
+
+test "recovery joins a wrapped block across the durable frontier and survives another boot" {
+    let expected = provide { vana.trace.Buffer(30000, false) } {
+        let b = vana.trace.Block.new()
+        assert b.begin(0x1af)
+        for i in 1..=6 { bulk_events(mut b, i) }
+        let assert .Some(bytes) = b.finish()
+        move bytes
+    }
+    provide { PackMem(trace_disk(false)), vana.trace.Buffer(0, false), vana.trace.Ram(8192) } {
+        provide { vana.trace.Spooling } {
+            let b = vana.trace.Block.new()
+            let drain = vana.trace.Drain.new()
+            assert vana.trace.Spool.start(0x1af) && b.begin(0x1af)
+            for i in 1..=6 {
+                bulk_events(mut b, i)
+                drain_spool(mut drain)
+            }
+        }
+        let c = vana.trace.Retained.cursor()
+        assert c.first > 8192 && c.first < c.written && c.written < c.end
+        assert c.prefix == std.hash.crc32c(expected[..c.first])
+        let assert .Ok(n) = try recover_tail(c)
+        assert n == expected.len() - c.written && saved_trace() == expected
+        let writes = PackDiskCtl.writes()
+        assert vana.trace.Retained.cursor() == c
+        let assert .Ok(0) = try recover_tail(c)
+        assert PackDiskCtl.writes() == writes && saved_trace() == expected
+        vana.trace.Memory.publish(vana.trace.Cursor {})
+        let assert .Ok(0) = try recover_tail(vana.trace.Retained.cursor())
+        assert PackDiskCtl.writes() == writes
+    }
+}
+
+test "recovery skips a committed header or full record after the writer lost its reply" {
+    let bytes = flight_bytes(1100)
+    for header in [false, true] {
+        provide { PackMem(trace_disk(false)), vana.trace.Buffer(0, false), vana.trace.Ram(8192) } {
+            provide { vana.trace.Spooling } {
+                let b = vana.trace.Block.new()
+                let drain = vana.trace.Drain.new()
+                assert vana.trace.Spool.start(0x1af) && b.begin(0x1af)
+                if !header { drain_spool(mut drain) }
+                flight_sample(mut b, 1100)
+                if header {
+                    let w = StoreAppend.start(0x1af)
+                    let assert .Ok(_) = try append_payload(mut w, bytes[..35])
+                } else {
+                    PackDiskCtl.interrupt(0, .LostReply)
+                    let assert .Err(.Io) = try vana.trace.Spool.poll(mut drain)
+                }
+            }
+            let at = saved_trace().len()
+            let c = vana.trace.Retained.cursor()
+            assert at > c.written
+            let assert .Ok(n) = try recover_tail(c)
+            assert n == bytes.len() - at && saved_trace() == bytes
+        }
+    }
+}
+
+test "recovery leaves missing, older or ambiguous boot paths untouched" {
+    for fault in 0..6 {
+        let disk = trace_disk(false)
+        if fault == 0 { disk = blank_disk() }
+        provide { PackMem(move disk), vana.trace.Ram(8192) } {
+            let bytes = flight_bytes(40)
+            vana.trace.Memory.write(0, bytes)
+            let c = vana.trace.Cursor { boot: 0x1af, end: bytes.len() }
+            if fault >= 2 {
+                let w = StoreAppend.start(if fault == 2 { 0x1ae } else { 0x1af })
+                let assert .Ok(_) = try append_payload(mut w, bytes[..35])
+            }
+            if fault == 3 || fault == 4 {
+                let w = StoreAppend.start(if fault == 3 { 0x1ae } else { 0x1af })
+                let assert .Ok(_) = try append_payload(mut w, bytes[..35])
+            }
+            if fault == 5 {
+                let assert .Ok(.Some(s)) = try store_scan()
+                let b = PackDiskCtl.raw_read(s.base + 1)
+                b[128 + 12] = '9'
+                PackDiskCtl.raw_write(s.base + 1, b)
+                let h = PackDiskCtl.raw_read(s.base)
+                std.bytes.store_u32_le_slice(mut h, 64, std.hash.crc32(b))
+                reseal(mut h)
+                PackDiskCtl.raw_write(s.base, h)
+            }
+            let before = PackDiskCtl.writes()
+            let result = try recover_tail(c)
+            assert result.is_err() || result is .Ok(0)
+            assert PackDiskCtl.writes() == before
+        }
+    }
+}
+
+test "recovery refuses a different header, stale prefix, truncation, mismatch or excess bytes" {
+    for fault in 0..8 {
+        provide { PackMem(trace_disk(false)), vana.trace.Buffer(0, false), vana.trace.Ram(8192), vana.trace.Spooling } {
+            let c = staged_trace(if fault == 5 { 80 } else { 700 })
+            let bytes = flight_bytes(700)
+            let at = TEST_DATA + 256
+            match fault {
+                0 => {
+                    let header = bytes[..35].to_vec()
+                    header[28] ^= 1
+                    let crc = std.hash.crc32(header[2..31])
+                    std.bytes.store_u32_le_slice(mut header, 31, crc)
+                    c.prefix = std.hash.crc32c(header)
+                    PackDiskCtl.raw_write(at, stored_sector(121, 0, header))
+                },
+                1 => c.prefix ^= 1,
+                2 => c.written += 486,
+                3 => PackDiskCtl.raw_write(at + 1, stored_sector(121, 1, [1; 486])),
+                4 => PackDiskCtl.raw_write(at + 1, stored_sector(121, 1, bytes[35..45])),
+                5 => PackDiskCtl.raw_write(at + 1, stored_sector(121, 1, [2; 486])),
+                6 => PackDiskCtl.raw_write(at + 1, PackDiskCtl.raw_read(at)),
+                _ => PackDiskCtl.raw_write(at, [0; 512]),
+            }
+            let before = PackDiskCtl.writes()
+            assert (try recover_tail(c)).is_err()
+            assert PackDiskCtl.writes() == before
+        }
+    }
+}
+
+test "recovery checks released bytes even with a matching boot and no partial frame on STORE" {
+    provide { PackMem(trace_disk(false)), vana.trace.Buffer(0, false), vana.trace.Ram(8192), vana.trace.Spooling } {
+        let b = vana.trace.Block.new()
+        let drain = vana.trace.Drain.new()
+        assert vana.trace.Spool.start(0x1af) && b.begin(0x1af) && b.pass(5) && b.flush()
+        assert vana.trace.Spool.due(5000)
+        drain_spool(mut drain)
+        assert b.pass(6) && b.flush()
+        let c = vana.trace.Retained.cursor()
+        assert c.first == c.written && c.written == 51
+        // Substitute a valid frame of the same size, including a fresh wire CRC.
+        let other = flight_bytes(1)
+        assert other.len() == c.written
+        PackDiskCtl.raw_write(TEST_DATA + 257, stored_sector(121, 1, other[35..]))
+        let before = PackDiskCtl.writes()
+        let assert .Err(.Corrupt) = try recover_tail(c)
+        assert PackDiskCtl.writes() == before && saved_trace() == other
+    }
+}

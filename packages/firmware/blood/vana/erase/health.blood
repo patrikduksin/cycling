@@ -1,0 +1,78 @@
+namespace vana.erase
+
+// Persisted positions in Rust's Store enum.
+pub const TABLE: u8 = 1
+pub const RIDES: u8 = 2
+pub const FILES: u8 = 4
+pub const RECORDS: u8 = 8
+pub const TRACES: u8 = 16
+pub const INTERNAL: u8 = 32
+pub const SETTINGS: u8 = 64
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Health { Unread, Blank, Current, Foreign, Unusable }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct HealthReport {
+    pub table: Health = .Unusable,
+    pub rides: Health = .Unusable,
+    pub files: Health = .Unusable,
+    pub records: Health = .Unusable,
+    pub traces: Health = .Unusable,
+    pub internal: Health = .Unread,
+    pub settings: Health = .Unread,
+}
+
+pub fn HealthReport.foreign(h: HealthReport) -> u8 {
+    let bits: u8 = 0
+    if h.table == .Foreign { bits |= TABLE }
+    if h.rides == .Foreign { bits |= RIDES }
+    if h.files == .Foreign { bits |= FILES }
+    if h.records == .Foreign { bits |= RECORDS }
+    if h.traces == .Foreign { bits |= TRACES }
+    if h.internal == .Foreign { bits |= INTERNAL }
+    if h.settings == .Foreign { bits |= SETTINGS }
+    bits
+}
+
+/// A missing card contributes no store to the offer. Only a recognized
+/// foreign version contributes a bit, never an IO or integrity fault.
+pub fn probe(card: bool, internal: Health, settings: Health) -> HealthReport needs { vana.card.Blocks } {
+    let h = HealthReport { internal, settings }
+    if !card { return h }
+    let .Ok(layout) = try vana.card.layout() else { return h }
+    match layout {
+        .Blank => return .{ internal, settings, table: .Blank, rides: .Blank, files: .Blank,
+            records: .Blank, traces: .Blank },
+        .Lost => return h,
+        .Foreign => { h.table = .Foreign; return h },
+        .Volumes(_) => h.table = .Current,
+    }
+    h.rides = match try vana.card.rides_formatted() {
+        .Ok(true) => .Current,
+        .Ok(false) => .Blank,
+        .Err(.Foreign) => .Foreign,
+        _ => .Unusable,
+    }
+    h.files = match try vana.card.files_formatted() {
+        .Ok(_) => .Current,
+        .Err(.NoVolume) | .Err(.Uninitialized) => .Blank,
+        .Err(.Foreign) => .Foreign,
+        _ => .Unusable,
+    }
+    if h.files == .Blank { h.records = .Blank }
+    if h.files == .Current {
+        h.records = match try vana.workout.foreign_history() {
+            .Ok(true) => .Foreign,
+            .Ok(false) => .Current,
+            .Err(_) => .Unusable,
+        }
+    }
+    h.traces = match try vana.card.store_scan() {
+        .Ok(.Some(_)) => .Current,
+        .Ok(.None) => .Blank,
+        .Err(.Foreign) => .Foreign,
+        _ => .Unusable,
+    }
+    h
+}

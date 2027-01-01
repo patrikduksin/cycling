@@ -1,0 +1,63 @@
+namespace vana.wifi
+
+@derive(Eq)
+pub struct Network {
+    priv ssid: [u8; 32] = [0; 32],
+    priv name_len: u8,
+    priv password: [u8; 63] = [0; 63],
+    priv pass_len: u8,
+    priv wpa3: bool,
+}
+
+pub fn Network.new(ssid: [u8], password: [u8], wpa3: bool) -> Option<Network> {
+    if ssid.len() == 0 || ssid.len() > 32 || password.len() < 8 || password.len() > 63 { return .None }
+    for field in [ssid, password] {
+        if std.slice.any(field, { b => b == 0 }) || (try std.bytes.validate_utf8(field)).is_err() { return .None }
+    }
+    let network = Network { name_len: ssid.len().to_u8(), pass_len: password.len().to_u8(), wpa3 }
+    let _ = std.slice.copy_bytes(mut network.ssid, ssid)
+    let _ = std.slice.copy_bytes(mut network.password, password)
+    .Some(network)
+}
+
+/// Configured SSID for authenticated phone status replies only.
+pub fn Network.ssid(n: Network) -> str {
+    std.text.from_utf8_slice(n.ssid[0..n.name_len.to_u64()]) ?? ""
+}
+
+/// Writes the 98-byte Rust shell Wi-Fi record with zero-padded fields.
+pub fn Network.encode(n: Network, mut out: [u8]) -> bool {
+    if out.len() != 98 { return false }
+    std.slice.fill(mut out, 0)
+    out[0] = if n.wpa3 { 2 } else { 1 }
+    out[1] = n.name_len
+    let _ = std.slice.copy_bytes(mut out[2..2 + n.name_len.to_u64()], n.ssid[0..n.name_len.to_u64()])
+    out[34] = n.pass_len
+    let _ = std.slice.copy_bytes(mut out[35..35 + n.pass_len.to_u64()], n.password[0..n.pass_len.to_u64()])
+    true
+}
+
+priv fn credentials(text: str) -> Option<Network> {
+    let parts = std.text.split_once(text, " ") ?? return .None
+    let wpa3 = match parts.before { "WPA2" => false, "WPA3" => true, _ => return .None }
+    let pair = std.text.split_once(parts.after, " ") ?? return .None
+    let ssid: [u8; 32] = [0; 32]
+    let password: [u8; 63] = [0; 63]
+    let n = std.enc.hex_decode(pair.before, mut ssid) ?? return .None
+    let p = std.enc.hex_decode(pair.after, mut password) ?? return .None
+    Network.new(ssid[0..n], password[0..p], wpa3)
+}
+
+pub service Access {
+    fn install(ssid: [u8], password: [u8], wpa3: bool) -> bool;
+    fn connect(automatic: bool) -> bool;
+    fn address(ap: bool) -> Option<[u8; 4]>;
+    fn ap_mode() -> bool;
+    fn configure_ap(ssid: [u8], password: [u8]) -> bool;
+    fn restore() -> bool;
+    fn forget() -> bool;
+}
+
+priv fn install(n: Network) -> bool needs { Access } {
+    Access.install(n.ssid[0..n.name_len.to_u64()], n.password[0..n.pass_len.to_u64()], n.wpa3)
+}

@@ -14,6 +14,7 @@ details into this document.
 
 | Path | Owns |
 | --- | --- |
+| [`packages/firmware/blood`](../packages/firmware/blood/README.md) | The native C606 experiment. The simulator and device bind different Blood services to the same VANA application. Rust remains the release firmware and behavioral reference. |
 | `packages/firmware/vana` (`vana`) | The cycling application: its `Runtime`, app preferences, tile composition and screens. |
 | `packages/firmware/vana-domain` (`vana-domain`) | VANA's domain: ride state, metrics, recording, recovery, export, courses, workouts, sensor selection and profiles, and the files VANA keeps. |
 | `packages/firmware/vana-draw` (`vana-draw`) | VANA's drawing primitives: canvas, chrome, themes, icons, key cues, panel scaling and the panels VANA lays out for. |
@@ -35,6 +36,30 @@ A device package owns its hardware implementation and final firmware composition
 Its entry point chooses the application, allocates resources and starts tasks.
 Keep application scheduling and policy with the application or shell that owns
 them; startup should make the assembly visible.
+
+## Native Blood experiment
+
+The [C606 loop](../packages/firmware/blood/c606/main.blood) and
+[simulator](../packages/firmware/blood/sim/machine.blood) bind the same
+Blood services to different devices. Keep ride policy, radio sessions,
+display composition and media formats in `blood/vana`. Blood owns the
+order of each pass. SDK callbacks copy bounded reports into queues. Only
+the main task calls Blood. The C adapter owns the SDK handles and DMA buffers.
+
+If the card fails or fills during a ride, VANA can continue on verified
+internal flash. The live ride keeps its totals and track. Each journal
+stores its own segment with a separate clock and sequence. An interrupted
+append requires recovery before further writes to that journal.
+The automatic [trace recorder](../packages/firmware/blood/vana/app/automatic_trace.blood)
+drains sealed blocks from retained memory to STORE. At boot it checks the
+last file before replaying a retained tail. One USB session owns the volume
+writer and suspends the trace writer and map reader while sectors can change.
+Phone sync reads a closed ride journal. The [device guide](../packages/firmware/blood/DEVICE.md)
+lists which builds can write each medium.
+
+Use Blood's `verify` package for bounded protocol models. The
+[host checks](../packages/firmware/blood/check) run them alongside replay
+tests and compare the formats and transitions with the Rust implementation.
 
 ## One web application
 

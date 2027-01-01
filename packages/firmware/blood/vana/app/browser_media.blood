@@ -1,0 +1,69 @@
+namespace vana.app
+
+@inline(never)
+priv fn web_open(app: App, mode: NetworkMode, now: u64) -> Option<Box<Web>>
+    needs { Slots, Internal, Nonce, vana.card.Blocks } {
+    let offer: Option<StoredRides> = .None
+    let seed = Nonce.random()
+    let session = if app.on_card() || app.on_internal() {
+        let choice = library(app)
+        let .Ok(stored) = try stored_rides(choice) else { return .None }
+        let (slots, _) = bulk(stored)
+        let selected = provide { Bulk(stored.card), WithInternalRides(slots, stored.internal) } {
+            try choice.open(slots, seed)
+        }
+        offer = .Some(move stored)
+        let .Ok(opened) = selected else { return .None }
+        opened
+    } else {
+        let selected = provide { Recorded } { try vana.phone.Session.latest(.Internal, app.used(), seed) }
+        let .Ok(opened) = selected else { return .None }
+        if last_saved(app) { opened.mark_saved() }
+        opened
+    }
+    let login = credentials()
+    let token = std.text.from_utf8_slice(login.token) ?? return .None
+    let http = vana.phone.Http.new(session, token, mode == .AccessPoint)
+    .Some(Box.new(Web { mode, login: std.Redacted.new(move login), last: now, http: move http, offer: move offer }))
+}
+
+@inline(never)
+priv fn route_web(mut http: vana.phone.Http, mut app: App, now: u64, info: vana.phone.Snapshot,
+                  product: vana.fit.Product, mut wifi: vana.wifi.Client, mut settings: vana.preferences.Journal,
+                  writable: bool, mut saved: Option<vana.preferences.Save>) -> vana.phone.HttpEvent
+    needs { vana.phone.Tcp, vana.fit.Source, vana.phone.Plans, vana.card.Blocks,
+            vana.wifi.Radio, vana.wifi.Access, vana.preferences.Reader, vana.preferences.Writer } {
+    let can_save = writable && app.can_save() && !app.locked
+    http.poll(now, info, product, { op =>
+        match op {
+            .Network(request) => phone_wifi(mut wifi, mut settings, now, can_save, mut saved, request),
+            .ForgetPhone => (405, ""),
+        }
+    }, { op => clear_rides(mut app, op) })
+}
+
+@inline(never)
+priv fn serve_web(mut server: Web, mut app: App, now: u64, product: vana.fit.Product,
+                  mut wifi: vana.wifi.Client, mut settings: vana.preferences.Journal, writable: bool,
+                  mut saved: Option<vana.preferences.Save>, trace: vana.phone.TraceSource) -> vana.phone.HttpEvent
+    needs { vana.phone.Tcp, Slots, Internal, Storage, vana.card.Blocks, vana.card.Write,
+            vana.wifi.Radio, vana.wifi.Access, vana.preferences.Reader, vana.preferences.Writer } {
+    server.http.trace_source(trace)
+    if server.offer is .Some(offer) {
+        let (slots, capacity) = bulk(offer)
+        let info = app.phone_snapshot(slots, capacity)
+        let edit = offer.card.is_some() && app.summary().phase == .Home && app.startup().is_some()
+            && app.on_card() && app.intent() == .Clear && app.error().is_none()
+        provide { Bulk(offer.card), WithInternalRides(slots, offer.internal), vana.phone.FromCard(edit) } {
+            let event = route_web(mut server.http, mut app, now, info, product, mut wifi, mut settings, writable, mut saved)
+            if vana.phone.Changed.file() is .Some(file) { refresh_plan(mut app, file) }
+            return event
+        }
+    }
+    let info = app.phone_snapshot(app.used(), app.capacity())
+    let event = provide { Recorded, vana.phone.NoPlans } {
+        route_web(mut server.http, mut app, now, info, product, mut wifi, mut settings, writable, mut saved)
+    }
+    if !server.http.unsynced() { delivered(mut app) }
+    event
+}

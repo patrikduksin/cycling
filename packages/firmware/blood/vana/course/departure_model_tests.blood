@@ -1,0 +1,77 @@
+namespace vana.course
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Offset { Lost, Paused, Aligned, Against, Near, Far, Gap }
+
+@derive(Copy, Eq, Hash)
+priv enum Confirmation { Home, Timing(u64), Away, Broken }
+
+@derive(Copy)
+priv struct Departure { priv count_gap: bool = false }
+
+impl verify.Named<Offset> for Departure {
+    fn action_name(_m: Self, input: Offset) -> str { "$input" }
+}
+
+impl verify.Model<Confirmation, Offset> for Departure {
+    fn init(_m: Self, mut out: Vec<Confirmation>) { out.push(.Home) }
+
+    fn actions(_m: Self, _s: Confirmation, mut out: Vec<Offset>) {
+        let options: [Offset; 7] = [.Lost, .Paused, .Aligned, .Against, .Near, .Far, .Gap]
+        for x in options { out.push(x) }
+    }
+
+    fn step(m: Self, s: Confirmation, x: Offset) -> Option<Confirmation> {
+        let n = Navigator { last: .Some(nav_fix(100000, 5000)) }
+        let junction = nav_spot(NAV_LINE, 100000)
+        n.place = match s {
+            .Home => .On,
+            .Timing(elapsed) => .Leaving(5000 - elapsed * 1000, junction),
+            .Away => .Off(.{ since_ms: 5000, junction }),
+            .Broken => return .None,
+        }
+        let at: u64 = if x == .Gap && !m.count_gap { 11000 } else { 6000 }
+        let off: f32 = match x {
+            .Aligned | .Against => 25.0,
+            .Near => 40.0,
+            _ => 41.0,
+        }
+        let fix = nav_fix(100000, at, off)
+        fix.paused = x == .Paused
+        fix.forward = x != .Against
+        let observation: Observed = if x == .Lost { .Lost } else { .Fix(fix) }
+        let event = nav_step(mut n, observation, [], NAV_LINE)
+        let actual: Confirmation = match n.place {
+            .On => .Home,
+            .Leaving(since, _) => .Timing((at - since) / 1000),
+            .Off(_) => .Away,
+        }
+        let want: Confirmation = match s {
+            .Away => if x == .Aligned { .Home } else { .Away },
+            _ if x == .Gap => .Timing(0),
+            _ if x != .Far => .Home,
+            .Timing(4) => .Away,
+            .Timing(sec) => .Timing(sec + 1),
+            _ => .Timing(0),
+        }
+        let exit = event == .Some(.OffCourse)
+        let enter = event == .Some(.OnCourse)
+        if actual != want || exit != (s != .Away && want == .Away) || enter != (s == .Away && want == .Home) {
+            return .Some(.Broken)
+        }
+        .Some(actual)
+    }
+
+    fn check(_m: Self, s: Confirmation, mut broken: Vec<verify.FailureId>) {
+        if s == .Broken { broken.push(verify.FailureId.invariant("course", .Custom("departure or return"))) }
+    }
+}
+
+test "only uninterrupted departure and a forward return can change course state" {
+    let graph = verify.spec<Departure, Confirmation, Offset>(Departure {}).try_explore(.{ deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 7
+    let bad = verify.spec<Departure, Confirmation, Offset>(Departure { count_gap: true }).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = bad.verdict
+    assert steps.len() == 2 && steps[1] == .Gap
+}

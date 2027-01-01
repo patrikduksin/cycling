@@ -1,0 +1,186 @@
+namespace vana.ble
+
+@derive(Copy, Eq)
+priv enum Source { Idle, Running, Complete }
+
+@derive(Copy)
+priv struct Fifo {
+    priv pending: u32 = 0,
+    priv lost: u32 = 0,
+    priv source: Source = .Idle,
+}
+
+priv service Producer {
+    fn burst();
+    fn complete();
+}
+
+priv layer Bench: Radio, Producer {
+    let q: std.sync.Mutex<Fifo> = std.sync.Mutex.new(Fifo {})
+
+    fn scan(duration_ms: u32) -> Start {
+        assert duration_ms == 5000
+        q.with { mut f =>
+            assert f.source != .Running
+            f = Fifo { source: .Running }
+        }
+        .Started
+    }
+
+    fn burst() {
+        q.with { mut f =>
+            if f.source == .Running {
+                for _ in 0..10 {
+                    if f.pending == 16 { f.lost += 1 } else { f.pending += 1 }
+                }
+            }
+        }
+    }
+
+    fn complete() { q.with { mut f => f.source = .Complete } }
+
+    fn next(mut out: [u8]) -> Report {
+        let report: Report = q.with { mut f =>
+            if f.pending > 0 {
+                f.pending -= 1
+                .Data { length: 4, address: ADDRESS }
+            } else if f.source == .Complete { .Complete } else { .Empty }
+        }
+        if report is .Data { .. } {
+            out[0] = 3
+            out[1] = 3
+            out[2] = 13
+            out[3] = 24
+        }
+        report
+    }
+
+    fn drops() -> u32 { q.with { mut f => f.lost } }
+
+    fn stop() -> bool {
+        q.with { mut f =>
+            assert f.source != .Idle
+            f.source = .Idle
+        }
+        true
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Input { Burst, Poll, Complete, Cancel, Start }
+
+@derive(Copy, Eq, Hash)
+priv struct History {
+    priv inputs: [Input; 4] = [.Poll; 4],
+    priv count: u64 = 0,
+    priv times: [u64; 4],
+}
+
+@derive(Copy)
+priv struct Model { priv hide_loss: bool }
+
+impl verify.Model<History, Input> for Model {
+    fn init(_m: Self, mut out: Vec<History>) {
+        out.push(.{ times: [0, 1, 2, 3] })
+        out.push(.{ times: [4999, 5000, 5999, 6000] })
+    }
+
+    fn actions(_m: Self, s: History, mut out: Vec<Input>) {
+        if s.count == 4 { return }
+        out.push(.Burst)
+        out.push(.Poll)
+        out.push(.Complete)
+        out.push(.Cancel)
+        out.push(.Start)
+    }
+
+    fn step(_m: Self, s: History, a: Input) -> Option<History> {
+        if s.count == 4 { return .None }
+        let next = s
+        next.inputs[s.count] = a
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: History, mut broken: Vec<verify.FailureId>) {
+        provide { Bench } {
+            if !agrees(s, m.hide_loss) {
+                broken.push(verify.FailureId.invariant("scan", .Custom("report accounting")))
+            }
+        }
+    }
+}
+
+priv fn agrees(h: History, hide_loss: bool) -> bool needs { Radio, Producer } {
+    let s = Scan.new()
+    let _ = s.command("BLE SCAN", 0)
+    let started: u64 = 0
+    let phase: Phase = .Scanning
+    let ended = false
+    let sent: u32 = 0
+    let seen: u32 = 0
+    let lost: u32 = 0
+    for i in 0..h.count {
+        let now = h.times[i]
+        match h.inputs[i] {
+            .Burst => {
+                Producer.burst()
+                if phase == .Scanning && !ended {
+                    sent += 10
+                    lost = std.num.max(lost, (sent - seen).saturating_sub(16))
+                }
+                continue
+            },
+            .Complete => {
+                Producer.complete()
+                ended = true
+                continue
+            },
+            .Poll => {
+                s.poll(now)
+                if phase == .Scanning {
+                    if now >= started + 5000 { ended = true }
+                    let owed = sent - lost - seen
+                    seen += std.num.min(owed, 4)
+                    if ended && owed < 4 {
+                        phase = .Done
+                    } else if now >= started + 6000 {
+                        phase = .Failed(.Timeout)
+                    }
+                }
+            },
+            .Cancel => {
+                let _ = s.command("BLE CANCEL", now)
+                if phase == .Scanning { phase = .Cancelled }
+            },
+            .Start => {
+                let reply = s.command("BLE SCAN", now)
+                if phase == .Scanning {
+                    if reply.status != "BUSY" { return false }
+                    continue
+                }
+                phase = .Scanning
+                started = now
+                ended = false
+                sent = 0
+                seen = 0
+                lost = 0
+            },
+        }
+        let reported = if hide_loss { 0 } else { s.drops }
+        let actual = if s.phase == .Draining { Phase.Scanning } else { s.phase }
+        if actual != phase || s.reports != seen || reported != lost || s.services.hr != (seen > 0) {
+            return false
+        }
+    }
+    true
+}
+
+test "four-event scans conserve reports across the stop and drain deadlines" {
+    let sound = verify.spec<Model, History, Input>(Model { hide_loss: false }).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.is_exhausted() && sound.space.states_len() == 2 * 781
+    let broken = verify.spec<Model, History, Input>(Model { hide_loss: true }).try_explore(.{})
+    verify.breaks("hidden drops", broken.verdict,
+        op: .Some("scan"), kind: .Some(.Custom("report accounting"))).assert_caught()
+}

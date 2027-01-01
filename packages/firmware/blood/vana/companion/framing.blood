@@ -1,0 +1,64 @@
+namespace vana.companion
+
+priv fn crc16(bytes: [u8]) -> u16 {
+    let crc: u16 = 0
+    for byte in bytes {
+        crc ^= byte.to_u16() << 8
+        for _ in 0..8 {
+            crc = if (crc & 0x8000) == 0 { crc << 1 } else { (crc << 1) ^ 0x1021 }
+        }
+    }
+    crc
+}
+
+/// Drain next() before pushing another byte. Even the largest candidate
+/// fits in the buffer and is consumed or rejected on its last byte.
+pub fn Link.push(mut link: Link, now_ms: u64, byte: u8) {
+    expire(mut link.rx, now_ms)
+    link.last_byte = now_ms
+    link.bytes[link.used] = byte
+    link.used += 1
+}
+
+/// A failed checksum can expose several complete frames. Yield loss first,
+/// then resume at the next possible sync, retaining any incomplete suffix.
+pub fn Link.next(mut link: Link) -> Option<Event> {
+    let event: Option<Event> = .None
+    let at: u64 = 0
+    while at < link.used {
+        let left = link.used - at
+        if link.bytes[at] != 0xa5 {
+            if at == 0 { fault(mut link.rx, .Framing, link.last_byte) }
+            at += 1
+            continue
+        }
+        if left < 4 { break }
+        let size = link.bytes[at + 1].to_u64() + 4
+        if size < 8 || size > 256 || link.bytes[at + 2] != 0x6f || link.bytes[at + 3] != 0xf1 {
+            fault(mut link.rx, .Framing, link.last_byte)
+            at += 1
+            continue
+        }
+        if left < size { break }
+        let end = at + size - 2
+        if crc16(link.bytes[at..end]) != std.bytes.load_u16_le(link.bytes, end) {
+            fault(mut link.rx, .Checksum, link.last_byte)
+            at += 1
+            while at < link.used && link.bytes[at] != 0xa5 { at += 1 }
+            event = .Some(.Sensor(.Loss))
+            break
+        }
+        if link.bytes[at + 4] == 4 {
+            event = report(mut link.rx, link.bytes[at + 5], link.bytes[at + 6..end], link.last_byte)
+        } else if size == 16 && link.bytes[at + 4] == 5 && link.bytes[at + 5] == 11 {
+            zero_wrapper(mut link.rx.zero, link.bytes[at + 6..end], link.last_byte)
+        }
+        at += size
+        if event.is_some() { break }
+    }
+    if at != 0 {
+        link.used -= at
+        for i in 0..link.used { link.bytes[i] = link.bytes[at + i] }
+    }
+    event
+}

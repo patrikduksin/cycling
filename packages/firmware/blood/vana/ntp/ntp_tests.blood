@@ -1,0 +1,346 @@
+namespace vana.ntp
+
+priv const T_2026_NTP: u32 = 3976214400
+priv const T_2026_UTC_MS: u64 = 1767225600000
+priv const T_SAMPLE_NTP: u32 = 3976214500
+priv const T_SAMPLE_UTC_MS: u64 = 1767225700500
+
+priv fn make_response(origin: u64, ntp_seconds: u32, fraction: u32) -> [u8; 48] {
+    let p: [u8; 48] = [0; 48]
+    p[0] = 0x24
+    p[1] = 2
+    std.bytes.store_u64_be_slice(mut p, 24, origin)
+    std.bytes.store_u32_be_slice(mut p, 32, ntp_seconds)
+    std.bytes.store_u32_be_slice(mut p, 36, 1)
+    std.bytes.store_u32_be_slice(mut p, 40, ntp_seconds)
+    std.bytes.store_u32_be_slice(mut p, 44, fraction)
+    p
+}
+
+@derive(Copy)
+priv struct Packet {
+    priv bytes: [u8; 48] = [0; 48],
+    priv wire_len: u16 = 48,
+    priv from_server: bool = true,
+    priv fail: bool = false,
+}
+
+@derive(Copy)
+priv struct Stats {
+    priv sends: u32 = 0,
+    priv receives: u32 = 0,
+    priv closes: u32 = 0,
+    priv last_origin: u64 = 0,
+}
+
+priv struct MockState {
+    priv send_result: Send = .Sent,
+    priv stats: Stats = Stats {},
+    priv queue: [Packet; 8] = [Packet {}; 8],
+    priv head: u64 = 0,
+    priv tail: u64 = 0,
+}
+
+priv service Mock {
+    fn stats() -> Stats
+    fn set_send(result: Send)
+    fn push(packet: Packet)
+}
+
+priv layer Bench: Udp, Mock {
+    let state: std.sync.Mutex<MockState> = std.sync.Mutex.new(MockState {})
+
+    fn stats() -> Stats { state.with { mut s => s.stats } }
+    fn set_send(result: Send) { state.with { mut s => s.send_result = result } }
+    fn push(packet: Packet) {
+        state.with { mut s =>
+            s.queue[s.tail % 8] = packet
+            s.tail += 1
+        }
+    }
+
+    fn send(packet: [u8]) -> Send {
+        let origin = if packet.len() >= 48 { std.bytes.load_u64_be(packet, 40) } else { 0 }
+        state.with { mut s =>
+            s.stats.sends += 1
+            s.stats.last_origin = origin
+            s.send_result
+        }
+    }
+
+    fn receive(mut out: [u8]) -> Receive {
+        let next: Option<Packet> = state.with { mut s =>
+            s.stats.receives += 1
+            if s.head == s.tail { .None } else {
+                let slot = s.queue[s.head % 8]
+                s.head += 1
+                .Some(slot)
+            }
+        }
+        let .Some(slot) = next else { return .Empty }
+        if slot.fail { return .Failed }
+        let _ = std.slice.copy_bytes(mut out, slot.bytes)
+        .Datagram(slot.wire_len, slot.from_server)
+    }
+
+    fn close() {
+        state.with { mut s =>
+            s.stats.closes += 1
+            s.head = s.tail
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_exchange() -> Poll needs { Udp, Mock } {
+    let c = Client.new()
+    assert c.start(100, 0x12345678, 5000)
+    assert c.poll(100) == .Pending
+    let origin = Mock.stats().last_origin
+    Mock.push(Packet { bytes: make_response(origin, T_SAMPLE_NTP, 0x80000000) })
+    c.poll(142)
+}
+
+test "client state stays compact and polling allocates no heap memory" {
+    assert std.mem.size_of<Client>() <= 80
+    assert std.mem.size_of<Client>() == 32
+    provide { Bench } {
+        assert zero_alloc_exchange() == .Sample(Sample {
+            utc_ms: T_SAMPLE_UTC_MS,
+            stratum: 2,
+            rtt_ms: 42,
+        })
+    }
+}
+
+test "request encoding produces a 48-byte SNTP v4 client packet with originate bytes" {
+    let origin: u64 = 0x0102030405060708
+    let req = encode_request(origin)
+    assert req.len() == PACKET_LEN
+    assert req[0] == 0x23
+    for i in 1..40 { assert req[i] == 0 }
+    assert std.bytes.load_u64_be(req, 40) == origin
+}
+
+test "known server responses decode version, stratum, leap, fraction, and NTP era rollover" {
+    let origin: u64 = 0x0102030405060708
+
+    let start_2026 = make_response(origin, T_2026_NTP, 0)
+    let assert .Ok(s0) = try decode_response(start_2026, origin, true)
+    assert s0 == Sample { utc_ms: T_2026_UTC_MS, stratum: 2, rtt_ms: 0 }
+
+    let ext: [u8; 68] = [0; 68]
+    let _ = std.slice.copy_bytes(mut ext, make_response(origin, T_SAMPLE_NTP, 0x80000000))
+    ext[0] = (1 << 6) | (3 << 3) | 4
+    ext[1] = 15
+    let assert .Ok(s1) = try decode_response(ext, origin, true)
+    assert s1 == Sample { utc_ms: T_SAMPLE_UTC_MS, stratum: 15, rtt_ms: 0 }
+
+    let era0_end = make_response(origin, 0xffffffff, 0x80000000)
+    let assert .Ok(s_end) = try decode_response(era0_end, origin, true)
+    assert s_end.utc_ms == 2085978495500
+
+    let era1_start = make_response(origin, 0, 0x80000000)
+    let assert .Ok(s_wrap) = try decode_response(era1_start, origin, true)
+    assert s_wrap.utc_ms == 2085978496500
+
+    let era1_next = make_response(origin, 1, 0)
+    let assert .Ok(s_next) = try decode_response(era1_next, origin, true)
+    assert s_next.utc_ms == 2085978497000
+
+    let max_2099 = make_response(origin, 2016466303, 0xffffffff)
+    let assert .Ok(s_max) = try decode_response(max_2099, origin, true)
+    assert s_max.utc_ms == 4102444799999
+    assert vana.clock.Zone.Fixed(0).local(s_max.utc_ms) == .Some(vana.clock.Local {
+        weekday: 4, day: 31, month: 12, hour: 23, minute: 59,
+    })
+}
+
+test "malformed packets, KoD refusals, and out-of-range timestamps return exact errors" {
+    let origin: u64 = 0x1122334455667788
+    let base = make_response(origin, T_SAMPLE_NTP, 0x80000000)
+
+    let short: [u8; 47] = [0; 47]
+    let huge: [u8; 513] = [0; 513]
+    assert (try decode_response(short, origin, true)) == .Err(.Length)
+    assert (try decode_response(huge, origin, true)) == .Err(.Length)
+    assert (try decode_response(base, origin, false)) == .Err(.Source)
+    assert (try decode_response(base, 0, true)) == .Err(.Origin)
+
+    let bad_ver = base
+    bad_ver[0] = (0 << 6) | (2 << 3) | 4
+    assert (try decode_response(bad_ver, origin, true)) == .Err(.Version)
+    bad_ver[0] = (0 << 6) | (5 << 3) | 4
+    assert (try decode_response(bad_ver, origin, true)) == .Err(.Version)
+
+    let bad_mode = base
+    bad_mode[0] = 0x23
+    assert (try decode_response(bad_mode, origin, true)) == .Err(.Mode)
+
+    let bad_origin = base
+    bad_origin[24] = bad_origin[24] ^ 1
+    assert (try decode_response(bad_origin, origin, true)) == .Err(.Origin)
+
+    let kod = base
+    kod[0] = kod[0] | 0xc0
+    kod[1] = 0
+    std.bytes.store_u32_be_slice(mut kod, 12, 0x52415445)
+    assert (try decode_response(kod, origin, true)) == .Err(.RateLimited)
+    std.bytes.store_u32_be_slice(mut kod, 12, 0x44454e59)
+    assert (try decode_response(kod, origin, true)) == .Err(.Denied)
+    std.bytes.store_u32_be_slice(mut kod, 12, 0x52535452)
+    assert (try decode_response(kod, origin, true)) == .Err(.Denied)
+    std.bytes.store_u32_be_slice(mut kod, 12, 0x494e4954)
+    assert (try decode_response(kod, origin, true)) == .Err(.Stratum)
+
+    let bad_stratum = base
+    bad_stratum[1] = 16
+    assert (try decode_response(bad_stratum, origin, true)) == .Err(.Stratum)
+
+    let bad_leap = base
+    bad_leap[0] = bad_leap[0] | 0xc0
+    assert (try decode_response(bad_leap, origin, true)) == .Err(.Leap)
+
+    let zero_rx = base
+    std.bytes.store_u64_be_slice(mut zero_rx, 32, 0)
+    assert (try decode_response(zero_rx, origin, true)) == .Err(.Timestamp)
+
+    let zero_tx = base
+    std.bytes.store_u64_be_slice(mut zero_tx, 40, 0)
+    assert (try decode_response(zero_tx, origin, true)) == .Err(.Timestamp)
+
+    assert (try decode_response(make_response(origin, T_2026_NTP - 1, 0xffffffff), origin, true)) == .Err(.Timestamp)
+    assert (try decode_response(make_response(origin, 0x80000000, 1), origin, true)) == .Err(.Timestamp)
+    assert (try decode_response(make_response(origin, 2016466304, 0), origin, true)) == .Err(.Timestamp)
+}
+
+test "client retries pending send, measures RTT from transmission, and closes on completion" {
+    provide { Bench } {
+        let c = Client.new()
+        assert !c.active() && c.phase() == .Idle
+        assert c.poll(0) == .Idle
+        let st = Mock.stats()
+        assert st.sends == 0 && st.receives == 0 && st.closes == 0
+
+        Mock.set_send(.Pending)
+        assert c.start(1000, 42, 5000)
+        assert !c.start(1001, 43, 5000)
+        assert c.phase() == .Sending
+        assert c.poll(1000) == .Pending
+        assert c.phase() == .Sending && Mock.stats().sends == 1
+
+        Mock.set_send(.Sent)
+        assert c.poll(1250) == .Pending
+        assert c.phase() == .Waiting && Mock.stats().sends == 2
+
+        let origin = Mock.stats().last_origin
+        Mock.push(Packet { bytes: make_response(origin, T_SAMPLE_NTP, 0x80000000), wire_len: 68 })
+        assert c.poll(1300) == .Sample(Sample { utc_ms: T_SAMPLE_UTC_MS, stratum: 2, rtt_ms: 50 })
+        assert !c.active() && c.phase() == .Idle && Mock.stats().closes == 1
+    }
+}
+
+test "timeouts apply to both sending and waiting phases and close the transport" {
+    provide { Bench } {
+        Mock.set_send(.Pending)
+        let c = Client.new()
+        assert c.start(10, 1, 500)
+        assert c.poll(509) == .Pending
+        assert c.poll(510) == .Failed(.Timeout)
+        assert !c.active() && Mock.stats().closes == 1
+    }
+    provide { Bench } {
+        let c = Client.new()
+        assert c.start(100, 2, 1000)
+        assert c.poll(100) == .Pending
+        assert c.poll(1099) == .Pending
+        assert c.poll(1100) == .Failed(.Timeout)
+        assert !c.active() && Mock.stats().closes == 1
+    }
+}
+
+test "cancel closes once, advances originate, and ignores stale or forged replies" {
+    provide { Bench } {
+        let c = Client.new()
+        assert c.start(100, 7, 5000)
+        assert c.poll(100) == .Pending
+        let first_origin = Mock.stats().last_origin
+
+        c.cancel()
+        assert !c.active() && Mock.stats().closes == 1
+        c.cancel()
+        assert Mock.stats().closes == 1
+
+        assert c.start(100, 7, 5000)
+        assert c.poll(100) == .Pending
+        let second_origin = Mock.stats().last_origin
+        assert second_origin != first_origin
+
+        Mock.push(Packet { bytes: make_response(second_origin, T_SAMPLE_NTP, 0), from_server: false })
+        Mock.push(Packet { bytes: make_response(first_origin, T_SAMPLE_NTP, 0), from_server: true })
+        let forged_deny = make_response(first_origin, T_SAMPLE_NTP, 0)
+        forged_deny[1] = 0
+        std.bytes.store_u32_be_slice(mut forged_deny, 12, 0x44454e59)
+        Mock.push(Packet { bytes: forged_deny, from_server: true })
+        Mock.push(Packet { bytes: make_response(second_origin, T_SAMPLE_NTP, 0x80000000), from_server: true })
+
+        assert c.poll(130) == .Sample(Sample { utc_ms: T_SAMPLE_UTC_MS, stratum: 2, rtt_ms: 30 })
+        assert !c.active() && Mock.stats().closes == 2
+    }
+}
+
+test "bounded receive drain yields after four stray packets and accepts on the next poll" {
+    provide { Bench } {
+        let c = Client.new()
+        assert c.start(10, 9, 5000)
+        assert c.poll(10) == .Pending
+        let origin = Mock.stats().last_origin
+        for _ in 0..5 {
+            Mock.push(Packet { bytes: make_response(origin, T_SAMPLE_NTP, 0), from_server: false })
+        }
+        Mock.push(Packet { bytes: make_response(origin, T_SAMPLE_NTP, 0x80000000), from_server: true })
+        assert c.poll(20) == .Pending
+        assert Mock.stats().receives == 4 && c.active()
+        assert c.poll(25) == .Sample(Sample { utc_ms: T_SAMPLE_UTC_MS, stratum: 2, rtt_ms: 15 })
+        assert Mock.stats().receives == 6 && Mock.stats().closes == 1
+    }
+}
+
+test "transport failures, matched KoD, and invalid same-source lengths terminate and close" {
+    provide { Bench } {
+        Mock.set_send(.Failed)
+        let c = Client.new()
+        assert c.start(0, 1)
+        assert c.poll(0) == .Failed(.Send)
+        assert !c.active() && Mock.stats().closes == 1
+    }
+    provide { Bench } {
+        let c = Client.new()
+        assert c.start(0, 2)
+        assert c.poll(0) == .Pending
+        Mock.push(Packet { fail: true })
+        assert c.poll(10) == .Failed(.Receive)
+        assert !c.active() && Mock.stats().closes == 1
+    }
+    provide { Bench } {
+        let c = Client.new()
+        assert c.start(0, 3)
+        assert c.poll(0) == .Pending
+        let origin = Mock.stats().last_origin
+        let rate = make_response(origin, T_SAMPLE_NTP, 0)
+        rate[0] = rate[0] | 0xc0
+        rate[1] = 0
+        std.bytes.store_u32_be_slice(mut rate, 12, 0x52415445)
+        Mock.push(Packet { bytes: rate })
+        assert c.poll(10) == .Failed(.RateLimited)
+        assert !c.active() && Mock.stats().closes == 1
+    }
+    provide { Bench } {
+        let c = Client.new()
+        assert c.start(0, 4)
+        assert c.poll(0) == .Pending
+        Mock.push(Packet { bytes: make_response(Mock.stats().last_origin, T_SAMPLE_NTP, 0), wire_len: 513 })
+        assert c.poll(10) == .Failed(.Invalid(.Length))
+        assert !c.active() && Mock.stats().closes == 1
+    }
+}

@@ -1,0 +1,122 @@
+namespace vana.companion
+
+test "wake in the queuing pass supersedes a standby close and never shortens a diagnostic pause" {
+    let link = running()
+    link.gnss_standby(3001, true)
+    assert link.gnss_status().state == .Waiting
+    link.gnss_rx(3002, true)
+    link.gnss_standby(3003, true)
+    assert link.gnss_status().state == .PauseQueued
+    link.gnss_standby(3004, false)
+    assert transmit(mut link, 3005) == GNSS
+    link.gnss_rx(3006, true)
+    assert link.gnss_pause(3010, 5000) == .Accepted
+    link.gnss_standby(3011, true)
+    assert transmit(mut link, 3012) == GNSS_CLOSE
+    link.gnss_standby(3013, false)
+    assert link.poll(8009).is_none()
+    assert transmit(mut link, 8010) == GNSS
+}
+
+test "pause requires startup and a recent live sentence, and accepts only 2 to 10 seconds" {
+    let link = Link.new(0)
+    assert !link.gnss_status().active()
+    assert link.gnss_resume(0) == .Unavailable
+    assert link.poll(0) == .Some(GNSS)
+    assert !link.gnss_boundary()
+    link.submitted(0, true)
+    assert link.gnss_pause(1, 2000) == .Unavailable
+    link.gnss_rx(2, false)
+    assert link.gnss_pause(2, 2000) == .Unavailable
+    link.gnss_rx(3, true)
+    assert link.gnss_pause(4, 1999) == .Invalid
+    assert link.gnss_pause(4, 10001) == .Invalid
+    link.gnss_rx(5004, false)
+    assert link.gnss_pause(5004, 2000) == .Unavailable
+    link.gnss_rx(5005, true)
+    assert link.gnss_pause(5005, 10000) == .Accepted
+    assert link.gnss_pause(5006, 2000) == .Unavailable
+    assert link.gnss_status() == .{ state: .PauseQueued, at_ms: 5005, resume_at_ms: .Some(15005) }
+    assert link.gnss_status().active()
+    assert link.poll(15005) == .Some(GNSS)
+    assert link.gnss_boundary()
+    link.submitted(15005, true)
+    assert link.gnss_status().state == .ResumeSubmitted
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pause_cycle() {
+    let link = running()
+    link.gnss_rx(3000, true)
+    assert link.gnss_pause(3000, 4000) == .Accepted
+    let assert .Some(close) = link.poll(3010)
+    assert close[..14] == [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 2, 7, 0, 0, 0, 0, 0]
+    assert std.bytes.load_u16_le(close, 14) == crc16(close[..14])
+    assert link.gnss_boundary() && link.poll(3010).is_none()
+    assert link.gnss_resume(3010) == .Unavailable
+    link.submitted(3020, true)
+    assert !link.gnss_boundary()
+    assert link.poll(4519).is_none() && link.gnss_status().state == .PauseSubmitted
+    assert link.poll(4520).is_none() && link.gnss_status().state == .SilenceObserved
+    link.gnss_rx(4600, false)
+    assert link.gnss_status().state == .PauseSubmitted
+    assert link.poll(6099).is_none() && link.gnss_status().state == .PauseSubmitted
+    assert link.poll(6100).is_none() && link.gnss_status().state == .SilenceObserved
+    link.gnss_rx(6999, true)
+    assert link.poll(6999).is_none()
+    assert link.poll(7000, false) == .Some(GNSS)
+    assert link.gnss_boundary() && link.poll(7000).is_none()
+    link.gnss_rx(7000, true)
+    link.submitted(7001, true)
+    assert link.gnss_status() == .{ state: .ResumeSubmitted, at_ms: 7001 }
+    assert link.gnss_resume(7001) == .Unavailable
+    link.gnss_rx(7000, true)
+    link.gnss_rx(8000, false)
+    assert link.poll(12001).is_none() && link.gnss_status().active()
+    link.gnss_rx(12001, true)
+    assert link.gnss_status().state == .Receiving && !link.gnss_status().active()
+    assert link.gnss_pause(12002, 2000) == .Accepted
+}
+
+test "silence follows the last byte and only a fresh sentence confirms recovery" {
+    pause_cycle()
+}
+
+test "uncertain writes consume one attempt and preserve the automatic open" {
+    let link = running()
+    link.gnss_rx(3001, true)
+    assert link.gnss_pause(3001, 2000) == .Accepted
+    assert transmit(mut link, 3002, false) == GNSS_CLOSE
+    assert link.gnss_status().state == .CloseUncertain && link.gnss_status().active()
+    assert link.poll(5000).is_none()
+    link.push(5000, 0xa5)
+    assert transmit(mut link, 5001, false) == GNSS
+    assert link.gnss_status().state == .OpenUncertain && !link.gnss_status().active()
+    assert link.status().gnss is .Sent
+    assert link.poll(10001).is_none()
+    assert link.gnss_resume(10001) == .Accepted
+    assert transmit(mut link, 10002) == GNSS
+    link.gnss_rx(15003, true)
+    assert link.gnss_status().state == .TimedOut
+    assert !link.gnss_status().active() && link.poll(15004).is_none()
+}
+
+test "manual resume cancels the lease without stealing another command's submission" {
+    let link = running()
+    link.gnss_rx(3000, true)
+    assert link.ant_command("ANT SCAN", 3000).data.contains("passive=queued")
+    assert link.poll(3000) == .Some(SCAN)
+    assert link.gnss_pause(3001, 2000) == .Accepted
+    assert link.poll(3001).is_none() && !link.gnss_boundary()
+    link.submitted(3002, true)
+    assert transmit(mut link, 3002) == GNSS_CLOSE
+    assert link.gnss_resume(3003) == .Accepted
+    assert link.gnss_resume(3003) == .Unavailable
+    assert link.sound.stop(3003)
+    assert transmit(mut link, 3003) == GNSS
+    assert transmit(mut link, 3004)[8] == 19
+    assert link.ant_command("ANT STATUS", 3005).data.contains("passive=listening")
+    assert link.poll(5001).is_none()
+    assert link.poll(8004).is_none()
+    assert link.gnss_status().state == .TimedOut && !link.gnss_status().active()
+}

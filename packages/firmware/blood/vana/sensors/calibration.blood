@@ -1,0 +1,127 @@
+namespace vana.sensors
+
+@derive(Copy)
+pub struct WheelSize {
+    pub mm: u16 = 2136,
+    pub manual: bool = false,
+}
+
+@derive(Copy, std.Json)
+pub struct Calibration {
+    pub windows: u64 = 0,
+    pub estimate_mm: Option<u16> = .None,
+    pub pending_mm: Option<u16> = .None,
+}
+
+@derive(Copy, Eq)
+priv enum WheelSource { Ble, Speed, Combined, Replay }
+
+priv struct Learner {
+    priv source: Option<WheelSource> = .None,
+    priv epoch: Option<u32> = .None,
+    priv track: Track = Track {},
+    priv sizes: [u32; 8] = [0; 8],
+    priv next: u64 = 0,
+    priv result: Calibration = Calibration {},
+}
+
+pub fn Sensors.calibration(s: Sensors) -> Calibration { s.learner.result }
+
+/// A different saved wheel invalidates even completed windows.
+pub fn Sensors.reset_calibration(mut s: Sensors) { s.learner = Learner {} }
+
+priv fn interrupt(mut l: Learner) {
+    l.epoch = .None
+    if l.track.anchor.is_some() { l.track = Track {} }
+}
+
+priv fn disconnect(mut l: Learner, source: WheelSource) {
+    if l.source == .Some(source) { interrupt(mut l) }
+}
+
+/// Consume the proposal between rides, before applying the next wheel size.
+pub fn Sensors.take_learned(mut s: Sensors, wheel: WheelSize, locked: bool) -> Option<u16> {
+    let mm = s.learner.result.pending_mm?
+    s.learner.result.pending_mm = .None
+    if wheel.manual || locked || !worth_applying(wheel.mm, mm) { return .None }
+    .Some(mm)
+}
+
+priv fn worth_applying(current: u16, mm: u16) -> bool {
+    vana.preferences.wheel_size(mm.to_u64()) && (mm.to_i64() - current.to_i64()).abs() * 1000 > current.to_i64() * 5
+}
+
+/// Wait for GGA geometry before consuming an epoch. A carried speed is
+/// useful for display but only a speed from this fix enters the integral.
+pub fn Sensors.calibrate(mut s: Sensors, now: u64, phase: vana.ride.Phase, wheel: WheelSize) {
+    let .Some(latest) = s.gps.latest else {
+        interrupt(mut s.learner)
+        return
+    }
+    if !latest.good || !gps_fresh(latest.at, now) {
+        interrupt(mut s.learner)
+        return
+    }
+    let fix = latest.fix
+    let .Some(good) = s.gps.geometry else { return }
+    if s.learner.epoch == .Some(fix.epoch) { return }
+    s.learner.epoch = .Some(fix.epoch)
+    if phase != .Recording || wheel.manual || !good {
+        s.learner.track = Track {}
+        return
+    }
+    let .Some((source, turns)) = s.counter(now) else {
+        s.learner.track = Track {}
+        return
+    }
+    if s.learner.source != .Some(source) {
+        s.learner = Learner { source: .Some(source), epoch: .Some(fix.epoch) }
+    }
+    let speed: Option<u32> = .None
+    if s.gps.doppler is .Some(d) && d.epoch == fix.epoch { speed = .Some(d.speed) }
+    learn(mut s.learner, .{ at: now, position: fix.position, turns, speed }, wheel.mm)
+}
+
+priv fn Sensors.counter(s: Sensors, now: u64) -> Option<(WheelSource, u64)> {
+    if live_counter(s.ble.wheel, now, 3000) { return .Some((.Ble, s.ble.wheel.turns)) }
+    if live_counter(s.speed, now, 3000) { return .Some((.Speed, s.speed.turns)) }
+    if live_counter(s.combined, now, 3000) { return .Some((.Combined, s.combined.turns)) }
+    if live_counter(s.wheel, now, 2999) { return .Some((.Replay, s.wheel.turns)) }
+    .None
+}
+
+priv fn live_counter(w: Wheel, now: u64, age: u64) -> bool {
+    w.previous.is_some() && now >= w.reading.at && now - w.reading.at <= age
+}
+
+priv fn learn(mut l: Learner, sample: Observation, current_mm: u16) {
+    if advance_track(mut l.track, sample) is .Some(tenths) {
+        l.sizes[l.next] = tenths
+        l.next = (l.next + 1) % l.sizes.len()
+        l.result.windows = std.num.min(l.result.windows + 1, l.sizes.len())
+        l.result.estimate_mm = estimate(l.sizes, l.result.windows)
+    }
+    l.result.pending_mm = .None
+    if l.result.estimate_mm is .Some(mm) && worth_applying(current_mm, mm) {
+        l.result.pending_mm = .Some(mm)
+    }
+}
+
+priv fn estimate(sizes: [u32; 8], n: u64) -> Option<u16> {
+    if n < 3 { return .None }
+    let sorted = sizes
+    std.slice.sort_unstable_by(mut sorted[..n], |a: u32, b: u32| { a.cmp(b) })
+    let median = sorted[n / 2]
+    let total: u32 = 0
+    let count: u32 = 0
+    for size in sorted[..n] {
+        let delta = std.num.max(size, median) - std.num.min(size, median)
+        if delta * 1000 <= median * 10 {
+            total += size
+            count += 1
+        }
+    }
+    if count < 3 || count.to_u64() * 2 <= n { return .None }
+    let mm = (total + count * 5) / (count * 10)
+    if vana.preferences.wheel_size(mm.to_u64()) { .Some(mm.to_u16()) } else { .None }
+}

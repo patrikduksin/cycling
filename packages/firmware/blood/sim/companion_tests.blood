@@ -1,0 +1,190 @@
+namespace sim
+
+priv const RUNNING: str = """
+    100 RX a50c6ff10410f10100000000960049f6a50c6ff10410f102000000009600cb2ea50c6ff10410f1032efb159c9a007f1f
+    3000 RX a50c6ff10410f10100000000960049f6a50c6ff10410f102000000009600cb2ea50c6ff10410f1032efb159c9a007f1f
+"""
+
+priv const CONNECTED: str = """
+    3010 ANT CONNECT POWER
+    3010 ANT CONNECT HR
+    3010 ANT CONNECT SPEED
+    3011 RX a50c6ff10401170b3400050300005d33a50c6ff104011778340005030000be6fa50c6ff10401177b3400050300003cb7
+"""
+
+test "a rejected pressure report leaves confirmed radio channels active" {
+    provide { CardImage, vana.app.Ram(8), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, """
+            $RUNNING
+            $CONNECTED
+            3100 RX a50c6ff10410f10300003f420f0013bf
+            3200 RX a50c6ff104788700000000000193939da50c6ff1040b1000005c00000a0139fd
+        """)?
+        assert app.heart() == .Some(147) && app.power() == .Some(266)
+    }
+}
+
+test "late sensor bursts need a power reason after the startup ACK" {
+    let burst = "a50c6ff10410f10100000000960049f6a50c6ff10410f102000000009600cb2ea50c6ff10410f1032efb159c9a007f1f"
+    for first in [3000u64, 3010, 3100] {
+        provide { CardImage, vana.app.Ram(8), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+            let app = vana.app.App.empty()
+            let result: Option<Capture> = try replay(mut app, """
+                $first RX $burst
+                3200 RX $burst
+                3300 ANT CONNECT POWER
+            """)
+            assert result.is_some() == (first == 3000)
+        }
+    }
+}
+
+test "unselected radio data cannot enter the rider's journal" {
+    provide { CardImage, vana.app.Ram(16), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, """
+            0 RX a50c6ff1047b00000000e8fdffff80b7
+            510 RX a50c6ff104788700000000000193939da50c6ff1040b1000005c00000a0139fd
+            1000 RX a50c6ff1047b00000000e80101008d0f
+            1000 ACT
+            1100 ACT
+        """)?
+        let sample = vana.app.recorded(1)?.samples[0]
+        assert sample.heart_bpm == .None
+        assert sample.power_watts == .None
+        assert sample.cadence_tenths == .None
+        assert sample.speed_mm_s == .None
+    }
+}
+
+test "companion readings reach the journal across wheel count and tick rollover" {
+    provide { CardImage, vana.app.Ram(16), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, """
+            $RUNNING
+            $CONNECTED
+            3020 RX a50c6ff1047b00000000e8fdffff80b7
+            3520 RX a50c6ff10478
+            3530 RX 8700000000000193939da50c6ff1040b1000005c00000a0139fd
+            4020 RX a50c6ff1047b00000000e80101008d0f
+            4020 ACT
+            4120 ACT
+        """)?
+        let batch = vana.app.recorded(1)?
+        let first = batch.samples[0]
+        assert first.heart_bpm == .Some(147)
+        assert first.power_watts == .Some(266)
+        assert first.cadence_tenths == .Some(920)
+        assert first.speed_mm_s == .Some(4272)
+    }
+}
+
+test "power distinguishes zero from an unavailable reading and clears missing cadence" {
+    provide { CardImage, vana.app.Ram(16), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, """
+            $RUNNING
+            $CONNECTED
+            3020 BLE CONNECT
+            3020 BLE HR 23 0048
+            3100 RX a50c6ff104788700000000000193939da50c6ff1040b1000005c00000a0139fd
+            3100 ACT
+            4100 RX a50c6ff1040b100000ff0000000065c6
+            5100 RX a50c6ff1040b100000ff0000ffff6adb
+            5200 ACT
+        """)?
+        let b = vana.app.recorded(1)?
+        assert b.samples[0].heart_bpm == .Some(147)
+        assert b.samples[0].power_watts == .Some(266)
+        assert b.samples[0].cadence_tenths == .Some(920)
+        assert b.samples[1].power_watts == .Some(0)
+        assert b.samples[1].cadence_tenths == .None
+        assert b.samples[2].power_watts == .None
+    }
+}
+
+test "ANT samples are fresh through three seconds and BLE is the heart rate fallback" {
+    for now in [6100u64, 6101] {
+        provide { CardImage, vana.app.Ram(8), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+            let app = vana.app.App.empty()
+            let _ = replay(mut app, """
+                $RUNNING
+                $CONNECTED
+                3100 RX a50c6ff104788700000000000193939da50c6ff1040b1000005c00000a0139fd
+                5000 BLE CONNECT
+                5010 BLE HR 23 0048
+                $now TICK
+            """)?
+            if now == 6100 {
+                assert app.power() == .Some(266) && app.cadence() == .Some(92)
+                assert app.heart() == .Some(147)
+            } else {
+                assert app.power().is_none() && app.cadence().is_none()
+                assert app.heart() == .Some(72)
+            }
+        }
+    }
+}
+
+test "a channel change withdraws only its readings until a fresh matching handshake" {
+    for end in ["RX a50c6ff10401170b340005040000cdb6", "RX a50c6ff10401170b340005050000fd81", "ANT DISCONNECT POWER", "RX a50c6ff10401170b2c00050300009b24"] {
+        provide { CardImage, vana.app.Ram(8), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+            let app = vana.app.App.empty()
+            let _ = replay(mut app, """
+                $RUNNING
+                $CONNECTED
+                3100 RX a50c6ff104788700000000000193939da50c6ff1040b1000005c00000a0139fd
+                3101 $end
+                3102 RX a50c6ff10401170b3400050300005d33a50c6ff1040b1000005c00000a0139fd
+            """)?
+            assert app.power().is_none() && app.cadence().is_none()
+            assert app.heart() == .Some(147)
+        }
+    }
+}
+
+test "lost radio state clears measurements and prevents wheel jumps across reconnection" {
+    for loss in ["RX LOSS", "RX a50c6ff104788700000000000193939c"] {
+        provide { CardImage, vana.app.Ram(8), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+            let app = vana.app.App.empty()
+            let _ = replay(mut app, """
+                $RUNNING
+                $CONNECTED
+                3100 RX a50c6ff104788700000000000193939da50c6ff1040b1000005c00000a0139fda50c6ff1047b00000000e8fdffff80b7
+                3200 $loss
+                3300 RX a50c6ff104788700000000000193939da50c6ff1040b1000005c00000a0139fd
+                3400 ANT CONNECT SPEED
+                3500 RX a50c6ff10401177b3400050300003cb7
+                4100 RX a50c6ff1047b00000000e80101008d0f
+            """)?
+            assert app.power().is_none() && app.cadence().is_none() && app.heart().is_none()
+            assert app.motion() is .Unknown(.Wheel)
+        }
+    }
+}
+
+test "checksum and UART loss discard local readings and allow the next report" {
+    for loss in ["RX a50c6ff104788700000000000193939c", "RX LOSS"] {
+        provide { CardImage, vana.app.Ram(8), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+            let app = vana.app.App.empty()
+            let _ = replay(mut app, """
+                0 RX a50c6ff10410f104580200001506b698
+                1 $loss
+                2 RX a50c6ff10410f1032efb159c9a007f1f
+            """)?
+            assert app.heart().is_none()
+            assert app.sensor_command(2).data.ends_with("altitude_dm=3 light=unavailable")
+        }
+    }
+}
+
+test "neither UART loss nor boot lets a packet span the interruption" {
+    for reset in ["RX LOSS", "BOOT"] {
+        provide { CardImage, vana.app.Ram(8), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+            let app = vana.app.App.empty()
+            let _ = replay(mut app, "0 RX a50c6ff10478\n1 $reset\n2 RX 8700000000000193939d")?
+            assert app.heart().is_none()
+        }
+    }
+}

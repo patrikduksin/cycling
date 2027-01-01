@@ -1,0 +1,224 @@
+namespace vana.ui
+
+@derive(Copy, Eq)
+pub enum SheetControl { Dimmer, Brighter, Level(u8), DayNight, Sensors, Phone, Close }
+
+@derive(Copy, Eq)
+pub struct SheetSensor {
+    pub kind: SensorKind = .Other,
+    pub live: bool = false,
+    pub battery: Option<vana.sensors.BatteryStatus> = .None,
+}
+
+@derive(Copy, Eq)
+pub struct SheetGlance {
+    pub items: [SheetSensor; 3] = [SheetSensor {}; 3],
+    pub count: u8 = 0,
+}
+
+pub fn SheetGlance.push(mut g: SheetGlance, sensor: SheetSensor) {
+    if g.count >= 3 { return }
+    g.items[g.count.to_u64()] = sensor
+    g.count += 1
+}
+
+@derive(Copy, Eq)
+pub struct Sheet {
+    pub level: u8,
+    pub light: bool,
+    /// Whether a tap on the phone row can open its page.
+    pub phone: bool = false,
+    pub paired: bool = false,
+    pub connected: bool = false,
+    pub recording: bool = false,
+    pub pressed: Option<SheetControl> = .None,
+    pub glance: SheetGlance = .{},
+}
+
+priv const BAR_LEFT: u32 = 10
+priv const BAR_RIGHT: u32 = WIDTH - BAR_LEFT
+priv const SHEET_BOTTOM: u32 = 211
+priv const SHEET_RADIUS: u32 = 22
+pub const SHEET_SOLID: u32 = SHEET_BOTTOM - SHEET_RADIUS
+
+pub fn sheet_level(x: u16) -> u8 {
+    let width = BAR_RIGHT - BAR_LEFT
+    let along = clamp_u32(x.to_u32(), BAR_LEFT, BAR_RIGHT) - BAR_LEFT
+    (max_u32(1, (along * 10 + width / 2) / width) * 10).to_u8()
+}
+
+// C606 control_sheet tiles and the two bottom key targets.
+pub fn sheet_at(x: u16, y: u16, phone: bool = false) -> Option<SheetControl> {
+    if x >= 240 || y >= 320 { return .None }
+    if y >= 280 {
+        if x >= 28 && x < 76 { return .Some(.Dimmer) }
+        if x >= 163 && x < 211 { return .Some(.Brighter) }
+    }
+    if y.to_u32() >= SHEET_BOTTOM { return .Some(.Close) }
+    if x < 10 || x >= 230 { return .None }
+    if y >= 30 && y < 78 { return .Some(.Level(sheet_level(x))) }
+    if y >= 86 && y < 138 {
+        if x < 170 { return .Some(.Sensors) }
+        if x >= 178 { return .Some(.DayNight) }
+    }
+    if phone && y >= 146 && y < 186 { return .Some(.Phone) }
+    .None
+}
+
+priv fn draw_level(band: Band, mut pixels: [u16], theme: Theme, level: u8) {
+    let split = BAR_LEFT + (BAR_RIGHT - BAR_LEFT) * min_u32(100, level.to_u32()) / 100
+    for y in max_u32(30, band.y)..min_u32(78, band_end(band)) {
+        let cy = 4 * clamp_u32(y, 44, 64).to_i32()
+        for x in BAR_LEFT..BAR_RIGHT {
+            let color = if x < split { theme.info } else { theme.raised }
+            let i = ((y - band.y) * WIDTH + x).to_u64()
+            if (x < 24 || x >= 216) && (y < 44 || y >= 64) {
+                let cx = if x < 24 { 4 * 24 } else { 4 * 216 }
+                pixels[i] = mix565(color, pixels[i], disc_cov(x, y, cx, cy, 56))
+            } else {
+                pixels[i] = color
+            }
+        }
+    }
+    symbol("Z", 22, 54, theme.text, band, mut pixels)
+    symbol("L", 196, 54, theme.text, band, mut pixels)
+}
+
+priv fn draw_look(band: Band, mut pixels: [u16], theme: Theme, light: bool) needs { Text } {
+    fill_rounded(band, mut pixels, 178, 86, 230, 138, 18, theme.raised)
+    let (code, word) = if light { ("Y", "Day") } else { ("N", "Night") }
+    let g = lookup_glyph(.Symbol, code.byte(0))
+    let note = face_header(.Note)
+    let top = 86 + (52 - g.h - 5 - note.cap) / 2
+    paint_glyphs(band, mut pixels, .Symbol, 204 - g.w / 2, top, theme.text, code)
+    draw_text_raw(band, mut pixels, .Note, 178, top + g.h + 5 - note.top, 53, .Center, theme.sub, word)
+}
+
+priv fn glance_icon(kind: SensorKind) -> str {
+    match kind {
+        .Heart => "h",
+        .Power => "p",
+        .Speed => "s",
+        .Cadence => "c",
+        .Combined => "t",
+        .Radar => "r",
+        .Other => "g",
+    }
+}
+
+priv fn glance_kind_tone(kind: SensorKind, theme: Theme) -> u16 {
+    match kind {
+        .Heart => theme.heart,
+        .Power => theme.power,
+        .Speed | .Combined => theme.speed,
+        .Cadence => theme.cadence,
+        .Radar | .Other => theme.text,
+    }
+}
+
+priv fn glance_dot_tone(item: SheetSensor, theme: Theme) -> u16 {
+    if !item.live { return theme.warn }
+    match item.battery {
+        .Some(.Critical) => theme.bad,
+        .Some(.Low) => theme.warn,
+        _ => theme.good,
+    }
+}
+
+priv fn marked_symbol(code: str, x: u32, middle: u32, ink: u16, dot: u16, band: Band, mut pixels: [u16]) -> u32 {
+    let g = lookup_glyph(.Symbol, code.byte(0))
+    paint_glyphs(band, mut pixels, .Symbol, x, middle - g.h / 2, ink, code)
+    fill_disc(band, mut pixels, 4 * (x + g.w).to_i32(), 4 * (middle - g.h / 2).to_i32(), 12, dot)
+    g.w
+}
+
+priv fn glance_marks(glance: SheetGlance, left: u32, middle: u32, theme: Theme, band: Band, mut pixels: [u16]) -> u32 {
+    let x = left
+    for i in 0..std.num.min(glance.count.to_u64(), 3) {
+        let item = glance.items[i]
+        let ink = if item.live { glance_kind_tone(item.kind, theme) } else { theme.sub }
+        let dot = glance_dot_tone(item, theme)
+        x += marked_symbol(glance_icon(item.kind), x, middle, ink, dot, band, mut pixels) + 8
+    }
+    x
+}
+
+priv fn draw_glance(band: Band, mut pixels: [u16], theme: Theme, glance: SheetGlance) needs { Text } {
+    fill_rounded(band, mut pixels, 10, 86, 170, 138, 18, theme.raised)
+    let x = glance_marks(glance, 20, 112, theme, band, mut pixels)
+    if glance.count > 0 { x += 2 }
+    symbol("C", 151, 112, theme.sub, band, mut pixels)
+    let room = 151 - x - 2
+    let label = "Sensors"
+    if measure_str(.Label, label) <= room {
+        draw_text_raw(band, mut pixels, .Label, x, 103, room, .Left, theme.text, label)
+    } else {
+        let buf = fmt_empty()
+        let width: u32 = 0
+        for i in 0..label.len() {
+            width += lookup_glyph(.Note, label.byte(i)).advance
+            if width > room { break }
+            push_byte(mut buf, label.byte(i))
+        }
+        draw_buf(band, mut pixels, .Note, x, 105, room, .Left, theme.text, buf)
+    }
+}
+
+priv fn sheet_phone(band: Band, mut pixels: [u16], theme: Theme, sheet: Sheet) needs { Text } {
+    fill_rounded(band, mut pixels, 10, 146, 230, 186, 18, theme.raised)
+    let ink = if sheet.recording { theme.sub } else { theme.text }
+    let sub = if sheet.recording { theme.rule } else { theme.sub }
+    symbol("H", 20, 166, ink, band, mut pixels)
+    symbol("C", 211, 166, sub, band, mut pixels)
+    draw_text_raw(band, mut pixels, .Label, 42, 157, 80, .Left, ink, "Phone")
+    if sheet.paired && sheet.connected {
+        fill_disc(band, mut pixels, 4 * 34, 4 * 155, 12, theme.good)
+    } else {
+        let state = if sheet.paired { "Paired" } else { "Not paired" }
+        draw_text_raw(band, mut pixels, .Note, 110, 158, 93, .Right, sub, state)
+    }
+}
+
+priv fn level_cue(band: Band, mut pixels: [u16], cx: u32, plus: bool, light: bool) {
+    let ink = map_ink(DARK.text, light)
+    fill_rounded(band, mut pixels, cx - 16, 300, cx + 16, 329, 9, map_ink(DARK.raised, light))
+    // Distance from the two 8 px strokes in quarter pixels, as in cue::icon.
+    for y in max_u32(304, band.y)..min_u32(316, band_end(band)) {
+        let dy = (4 * (y.to_i32() - 310) + 2).abs()
+        for x in cx - 6..cx + 6 {
+            let dx = (4 * (x.to_i32() - cx.to_i32()) + 2).abs()
+            let ex = std.num.max(0, dx - 16)
+            let ey = std.num.max(0, dy - 16)
+            let d2 = ex * ex + dy * dy
+            if plus { d2 = std.num.min(d2, dx * dx + ey * ey) }
+            let cov = std.num.clamp((8 - d2.to_u32().isqrt().to_i32()) * 15 / 4, 0, 15)
+            let i = ((y - band.y) * WIDTH + x).to_u64()
+            pixels[i] = mix565(ink, pixels[i], cov.to_u8())
+        }
+    }
+}
+
+pub fn paint_sheet(_screen: Screen, sheet: Sheet, y: u32, mut pixels: [u16]) needs { Text } {
+    if y >= HEIGHT { return }
+    let rows = std.num.min(pixels.len() / WIDTH.to_u64(), (HEIGHT - y).to_u64())
+    let band = Band { y, rows: rows.to_u32() }
+    let theme = theme_for(sheet.light)
+    let start = max_u32(y, SHEET_SOLID) - y
+    for i in start.to_u64() * WIDTH.to_u64()..rows * WIDTH.to_u64() {
+        pixels[i] = mix565(pixels[i], 0, 8)
+    }
+    if band_end(band) > 300 {
+        level_cue(band, mut pixels, 52, false, sheet.light)
+        level_cue(band, mut pixels, 187, true, sheet.light)
+    }
+    if y >= SHEET_BOTTOM { return }
+    fill_rect(band, mut pixels, 0, 0, WIDTH, SHEET_SOLID, theme.card)
+    fill_rounded(band, mut pixels, 0, SHEET_SOLID - SHEET_RADIUS, WIDTH, SHEET_BOTTOM, SHEET_RADIUS, theme.card)
+    if y < 78 && band_end(band) > 30 { draw_level(band, mut pixels, theme, sheet.level) }
+    if y < 138 && band_end(band) > 86 {
+        draw_glance(band, mut pixels, theme, sheet.glance)
+        draw_look(band, mut pixels, theme, sheet.light)
+    }
+    if y < 186 && band_end(band) > 146 { sheet_phone(band, mut pixels, theme, sheet) }
+    fill_rounded(band, mut pixels, 102, 196, 138, 201, 2, theme.rule)
+}

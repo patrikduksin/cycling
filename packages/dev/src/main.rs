@@ -79,6 +79,32 @@ fn jobs(tests: &affected::Tests) -> Vec<Job> {
             ],
         },
     ];
+    let blood = match tests {
+        affected::Tests::All { .. } => true,
+        affected::Tests::Affected { changes, .. } => changes.iter().any(|(path, _)| {
+            path.starts_with("packages/firmware/blood/")
+                || path == "packages/dev/simulator/tests/blood.rs"
+                || path.starts_with("packages/dev/simulator/tests/blood/")
+                || path == "packages/dev/src/device/transfer.rs"
+                || path == "packages/dev/src/device/volumes.rs"
+                || path == "packages/dev/src/device/volumes/blood.rs"
+                || path == "packages/firmware/vana/web/src/index.html"
+        }),
+    };
+    if blood {
+        jobs.push(Job {
+            name: "blood",
+            env: &[],
+            steps: vec![step(&[
+                "nix",
+                "develop",
+                ".#blood",
+                "-c",
+                "packages/firmware/blood/check",
+                "--reference",
+            ])],
+        });
+    }
     // Only a change the selection runs everything for reaches vendor/.
     if matches!(tests, affected::Tests::All { .. }) {
         jobs.push(Job {
@@ -199,6 +225,8 @@ Host ops:
   build              the firmware image into .local (--release, --variant NAME, --device NAME)
   check-firmware     cargo check of the firmware for its target, without the link
   stack-frames ELF   the largest stack frames against stack-frames.toml (--suggest, --top N)
+  stack-frames --blood ELF
+                     check individual frame budgets in a native Blood C606 ELF
   trace CMD TRACE    read a ride trace: summary, timeline, find, otlp, diff, cut, shrink,
                      dump, undump, bundle, corpus (--help; skill: ride-trace)
   replay TRACE       replay a ride trace under this build (--from, --to, --mode, --set)

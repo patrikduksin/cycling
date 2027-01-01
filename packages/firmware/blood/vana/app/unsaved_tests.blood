@@ -1,0 +1,47 @@
+namespace vana.app
+
+priv fn close_volatile(mut app: App, now: u64) needs { Storage } fails { MediaError } {
+    let count = app.unsaved()
+    assert app.pass(now, .Button(.Act))? == .Some(.Start)
+    assert app.unsaved() == count + 1
+    delivered(mut app)
+    assert app.unsaved() == count + 1
+    let _ = app.pass(now + 200, .Button(.Act))?
+    let _ = app.pass(now + 400, .Button(.Back))?
+    assert app.pass(now + 600, .Button(.Act))? == .Some(.Finish)
+    assert app.unsaved() == count + 1
+}
+
+test "a saved receipt never acknowledges an older or still-open RAM ride" {
+    provide { Ram(128), Storage.Ram } {
+        let app = App.empty()
+        app.journal.startup = .Some(.{})
+        for n in 0..16 {
+            let at = n * 1000
+            close_volatile(mut app, at)?
+            if n > 0 {
+                delivered(mut app)
+                delivered(mut app)
+                assert last_saved(app) && app.unsaved() == 1
+            }
+            let _ = app.pass(at + 800, .Button(.Act))?
+        }
+        let result = try app.pass(16_000, .Button(.Act))
+        assert result is .Err(.Full)
+        assert app.rides() == 16 && app.holds_unsynced()
+    }
+}
+
+test "the only confirmed RAM ride can be left behind safely" {
+    provide { Ram(16), Storage.Ram } {
+        let app = App.empty()
+        close_volatile(mut app, 0)?
+        assert app.holds_unsynced()
+        delivered(mut app)
+        assert !app.holds_unsynced()
+        assert app.screen(.Volatile).storage == .Ready
+        let _ = app.pass(800, .Button(.Act))?
+        close_volatile(mut app, 1000)?
+        assert app.holds_unsynced() && !last_saved(app)
+    }
+}

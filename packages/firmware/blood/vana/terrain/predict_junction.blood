@@ -1,0 +1,89 @@
+namespace vana.terrain
+
+@derive(Copy)
+priv struct Choices {
+    priv road: Edge,
+    priv approach: f32,
+    priv on_ring: bool,
+    priv count: u64 = 0,
+    priv best: Option<Way> = .None,
+    priv cost: f32 = std.f32.INFINITY,
+    priv second: f32 = std.f32.INFINITY,
+}
+
+priv fn outgoing(h: Header, tile: Tile, bytes: [u8], edge: Edge, forward: bool) -> f32 fails { Need } {
+    let last = edge.points() - 1
+    let origin = edge_point(h, tile, bytes, edge, if forward { 0 } else { last }) ?? fail .Match
+    for i in 1..last + 1 {
+        let far = edge_point(h, tile, bytes, edge, if forward { i } else { last - i }) ?? fail .Match
+        let (east, north) = far.0.metres_from(origin.0, tile.lon_um)
+        if i == last || length(east, north) >= HEADING_SPAN_M { return bearing(east, north) }
+    }
+    fail .Match
+}
+
+priv fn off_road(class: u8) -> bool { class == TRACK || class == PATH }
+
+priv fn Choices.score(c: Choices, next: Edge, heading: f32) -> f32 {
+    let cost = if c.on_ring && next.has(ROUNDABOUT) { 1.2f32 }
+               else { (turn(c.approach, heading).abs() / 30.0).min(4.0) }
+    if c.road.group != 0 && next.group == c.road.group { cost -= 3.0 }
+    let step = next.class.to_i32() - c.road.class.to_i32()
+    cost += if step > 0 { 0.8 * step.to_f32() } else { 0.2 * step.to_f32() }
+    if next.has(LINK) && !c.road.has(LINK) { cost += 1.5 }
+    if off_road(next.class) && !off_road(c.road.class) { cost += 2.0 }
+    if next.class == CYCLEWAY && c.road.class != CYCLEWAY { cost += 1.0 }
+    cost
+}
+
+priv fn consider_ways(mut c: Choices, h: Header, tile: Tile, bytes: [u8],
+                      node: u16, recent: [(TileKey, u16)]) fails { Need } {
+    let (start, end) = tile.incident(bytes, node) ?? fail .Match
+    for i in start..end {
+        if c.count == 12 { break }
+        let (number, ends_here) = tile.adjacency(bytes, i) ?? fail .Match
+        let key = tile.id.key
+        if std.slice.find_index(recent, { pair => pair == (key, number) }) is .Some(_) { continue }
+        let next = tile.edge(bytes, number) ?? fail .Match
+        if ends_here && next.has(ONEWAY) { continue }
+        let heading = outgoing(h, tile, bytes, next, !ends_here)?
+        let cost = c.score(next, heading)
+        c.count += 1
+        if cost < c.cost {
+            c.second = c.cost
+            c.cost = cost
+            c.best = .Some(Way { tile: key, edge: number, forward: !ends_here })
+        } else {
+            c.second = c.second.min(cost)
+        }
+    }
+}
+
+priv fn consider_twins(mut c: Choices, mut cache: Cache, h: Header, key: TileKey,
+                       at: Node, recent: [(TileKey, u16)]) -> bool fails { Need } {
+    let size = h.tile.to_u16()
+    let row = if at.y == 0 { -1i64 } else if at.y == size { 1 } else { 0 }
+    let col = if at.x == 0 { -1i64 } else if at.x == size { 1 } else { 0 }
+    if row == 0 && col == 0 { return false }
+    let blocked = false
+    for i in 0..3 {
+        if i == 2 && (row == 0 || col == 0) { break }
+        let (dr, dc) = [(0i64, col), (row, 0i64), (row, col)][i]
+        if dr == 0 && dc == 0 { continue }
+        let .Some(other) = h.checked(key.row.to_i64() + dr, key.col.to_i64() + dc) else {
+            blocked = true
+            continue
+        }
+        match cache.get(other) {
+            .Absent => fail .Tile(other),
+            .Missing => blocked = true,
+            .Ready(tile, pos) => {
+                let bytes = cache.bytes(pos, tile.length())
+                let x = if dc == 0 { at.x } else { size - at.x }
+                let y = if dr == 0 { at.y } else { size - at.y }
+                if tile.node_at(bytes, x, y) is .Some(node) { consider_ways(mut c, h, tile, bytes, node, recent)? }
+            },
+        }
+    }
+    blocked
+}

@@ -1,0 +1,88 @@
+namespace vana.companion
+
+@derive(Copy, Eq, Hash)
+priv enum QueueAction { Poll, Cancel, Opened }
+
+@derive(Copy, Eq, Hash)
+priv struct QueueTrace {
+    priv steps: [QueueAction; 3] = [.Poll; 3],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct QueueModel { priv miss_cancel: bool }
+
+impl verify.Model<QueueTrace, QueueAction> for QueueModel {
+    fn init(_m: Self, mut out: Vec<QueueTrace>) { out.push(QueueTrace {}) }
+
+    fn actions(_m: Self, s: QueueTrace, mut out: Vec<QueueAction>) {
+        if s.count == s.steps.len() { return }
+        out.push(.Poll)
+        out.push(.Cancel)
+        out.push(.Opened)
+    }
+
+    fn step(_m: Self, s: QueueTrace, a: QueueAction) -> Option<QueueTrace> {
+        let next = s
+        next.steps[s.count] = a
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: QueueTrace, mut broken: Vec<verify.FailureId>) {
+        if !queue_agrees(s, m.miss_cancel) {
+            broken.push(verify.FailureId.invariant("pairing", .Custom("wrong next command")))
+        }
+    }
+}
+
+priv fn queue_agrees(trace: QueueTrace, miss_cancel: bool) -> bool {
+    let saved = saved_heart()
+    saved.remember(1, RADAR)
+    let link = ride_link(saved)
+    assert transmit(mut link, 3000)[7] == 120
+    if !link.start_pairing(3001) { return false }
+    let cancelled = false
+    let opened = false
+    let sent = false
+    let radar = false
+    for i in 0..=trace.count {
+        let now = if i == trace.count && !opened { 13000 } else { 3002 + i }
+        let action: QueueAction = if i == trace.count { .Poll } else { trace.steps[i] }
+        match action {
+            .Cancel => {
+                cancelled = true
+                if !miss_cancel { link.cancel_pairing() }
+            },
+            .Opened => {
+                let _ = feed(mut link, now, frame(1, OPENED))
+                opened = true
+            },
+            .Poll => {
+                let packet = link.poll(now)
+                if sent || radar {
+                    if packet.is_some() { return false }
+                } else if cancelled {
+                    let .Some(bytes) = packet else { return false }
+                    if bytes[7] != 40 { return false }
+                    radar = true
+                } else if opened || now == 13000 {
+                    if packet != .Some(SCAN) { return false }
+                    sent = true
+                } else if packet.is_some() { return false }
+                if packet.is_some() { link.submitted(now, true) }
+            },
+        }
+        if link.connected(HEART) != opened { return false }
+    }
+    true
+}
+
+test "Add sensor wins the next command unless cancelled and preserves a live channel" {
+    let sound = verify.spec<QueueModel, QueueTrace, QueueAction>(QueueModel { miss_cancel: false }).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.states_len() == 40
+    let broken = verify.spec<QueueModel, QueueTrace, QueueAction>(QueueModel { miss_cancel: true }).try_explore(.{})
+    verify.breaks("lost cancellation", broken.verdict,
+        op: .Some("pairing"), kind: .Some(.Custom("wrong next command"))).assert_caught()
+}

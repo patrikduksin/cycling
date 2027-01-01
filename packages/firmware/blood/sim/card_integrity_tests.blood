@@ -1,0 +1,158 @@
+namespace sim
+
+priv fn put_sector(mut image: Vec<u8>, sector: u64, mut b: [u8]) {
+    let crc = std.hash.crc32(b[0..508])
+    std.bytes.store_u32_le_slice(mut b, 508, crc)
+    for i in 0..512 { image[sector * 512 + i] = b[i] }
+}
+
+priv fn interrupted() -> Vec<u8> {
+    let image = fixtures.card()
+    for i in 23 * 512..25 * 512 { image[i] = 0 }
+    image
+}
+
+test "a sealed checkpoint must agree with the last committed sample" {
+    provide { CardImage } {
+        for offset in [60u64, 64] {
+            let image = interrupted()
+            let b: [u8; 512] = [0; 512]
+            fixtures.sector(7, mut b)
+            b[offset] ^= 1
+            put_sector(mut image, 7, mut b)
+            assert Image.load(image)
+            let assert .Err(.Corrupt) = try vana.card.Log.open()
+            let assert .Err(.Card(.Corrupt)) = try vana.app.App.empty().recover_card()
+            assert Image.dump() == image
+        }
+    }
+}
+
+test "recovery checks the whole open ride before writing a terminal" {
+    provide { CardImage } {
+        for sector in [21u64, 22] {
+            let image = interrupted()
+            image[sector * 512 + 90] ^= 1
+            assert Image.load(image)
+            let assert .Err(.Card(.Corrupt)) = try vana.app.App.empty().recover_card()
+            assert Image.dump() == image
+        }
+        assert Image.load(interrupted())
+        vana.app.App.empty().recover_card()?
+        let catalog = vana.card.inspect()?
+        let scan = vana.record.Scanner.new()
+        let slot: [u8; 256] = [0; 256]
+        for i in 0..6 {
+            catalog.read(i.to_u32(), mut slot)?
+            assert scan.accept(slot)
+        }
+        assert scan.open().is_none() && catalog.last is .Some(last) && last.recovered
+    }
+}
+
+test "a sealed summary cannot change the distance checkpointed on recovery" {
+    provide { CardImage } {
+        let image = interrupted()
+        let b: [u8; 512] = [0; 512]
+        fixtures.sector(7, mut b)
+        b[96] ^= 1
+        put_sector(mut image, 7, mut b)
+        assert Image.load(image)
+        let assert .Err(.Card(.Corrupt)) = try vana.app.App.empty().recover_card()
+        assert Image.dump() == image
+    }
+}
+
+test "a closed checkpoint requires a contiguous terminal" {
+    provide { CardImage } {
+        assert Image.load(interrupted())
+        vana.app.App.empty().recover_card()?
+        let image = Image.dump()
+        let b: [u8; 512] = [0; 512]
+        for i in 0..512 { b[i] = image[23 * 512 + i] }
+        let assert .Some(entry) = vana.record.decode(b[32..288])
+        entry.sequence += 1
+        assert vana.record.encode(entry, mut b[32..288]) && vana.record.commit(mut b[32..288])
+        put_sector(mut image, 23, mut b)
+        assert Image.load(image)
+        let assert .Err(.Corrupt) = try vana.card.Log.open()
+        assert Image.dump() == image
+    }
+}
+
+test "an uncertain sector beyond the probe blocks start before the overdue checkpoint" {
+    provide { CardImage } {
+        let image = fixtures.card()
+        let b: [u8; 512] = [0; 512]
+        fixtures.sector(18, mut b)
+        std.bytes.store_u64_le_slice(mut b, 8, 123456)
+        std.bytes.store_u64_le_slice(mut b, 16, 69)
+        put_sector(mut image, 87, mut b)
+        assert Image.load(image)
+        let log = vana.card.Log.open()?
+        let assert .Err(.Corrupt) = try log.append(.{ kind: .Start, ride_id: 3, sequence: 0, active_ms: 0 })
+        assert Image.dump() == image
+    }
+}
+
+priv fn clear_rides(mut image: Vec<u8>, previous: u64) {
+    let b: [u8; 512] = [0; 512]
+    for i in 2..12 {
+        fixtures.sector(if i < 4 { 2 } else { 4 }, mut b)
+        std.bytes.store_u64_le_slice(mut b, 8, 123456)
+        let sequence = if i < 4 { 2 } else { previous + i - 2 }
+        std.bytes.store_u64_le_slice(mut b, 16, sequence)
+        put_sector(mut image, if i < 4 { i } else { 4 + sequence % 8 }, mut b)
+    }
+}
+
+test "a Rust clear leaves old slots both at the target and beyond the first probe" {
+    provide { vana.app.Ram(100), Interruptions, CardImage, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        assert Image.load(fixtures.card())
+        let old = vana.card.Log.open()?
+        old.append(.{ kind: .Start, ride_id: 3, sequence: 0, active_ms: 0 })?
+        for i in 1..62 {
+            let sample = vana.record.Sample { active_ms: i * 1000, speed_mm_s: .Some(4000) }
+            old.append(.{ kind: .Samples, ride_id: 3, sequence: i.to_u32(), active_ms: sample.active_ms,
+                count: 1, samples: [sample, .{}, .{}, .{}] })?
+        }
+        old.append(.{ kind: .Finish, ride_id: 3, sequence: 62, active_ms: 62000 })?
+        assert old.slots() == 70
+        let image = Image.dump()
+        clear_rides(mut image, 14)
+        assert Image.load(image)
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, "0 CARD RECORD\n0 ACT\n20000 TICK\n20200 BOOT\n")?
+        app.recover_card()?
+        let log = vana.card.Log.open()?
+        assert log.slots() >= 6 && log.rides() == 1 && log.last() is .Some(last) && last.ride_id == 1 && last.recovered
+        let after = Image.dump()
+        let end = (18 + log.slots().to_u64()) * 512
+        assert after[end..] == image[end..]
+    }
+}
+
+test "a later generation cannot reclaim a malformed, misplaced, recent or changed record" {
+    provide { CardImage } {
+        let image = fixtures.card()
+        clear_rides(mut image, 11)
+        let b: [u8; 512] = [0; 512]
+        for offset in [4u64, 5, 6, 16, 24, 36, 90, 284, 288] {
+            fixtures.sector(18, mut b)
+            b[offset] ^= 4
+            put_sector(mut image, 18, mut b)
+            assert Image.load(image)
+            let assert .Err(.Corrupt) = try vana.card.Log.open()
+            assert Image.dump() == image
+        }
+        fixtures.sector(18, mut b)
+        put_sector(mut image, 18, mut b)
+        assert Image.load(image)
+        let log = vana.card.Log.open()?
+        b[8] ^= 1
+        put_sector(mut image, 18, mut b)
+        assert Image.load(image)
+        let assert .Err(.Corrupt) = try log.append(.{ kind: .Start, ride_id: 1, sequence: 0, active_ms: 0 })
+        assert Image.dump() == image
+    }
+}

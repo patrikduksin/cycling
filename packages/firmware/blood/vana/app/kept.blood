@@ -1,0 +1,110 @@
+namespace vana.app
+
+@derive(Copy, Eq)
+pub enum Kept { Course, Workout }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum LoadError { Busy, Card(vana.card.Error), Missing, Course, Workout(vana.workout.DecodeError) }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Preload {
+    pub course: Option<LoadError>,
+    pub workout: Option<LoadError>,
+}
+
+/// At boot, offer each valid file independently without opening a preview.
+/// None means loaded. Missing and read or decode failures stay distinct.
+pub fn App.preload(mut app: App) -> Preload needs { vana.card.Blocks } {
+    if app.summary().phase != .Home || app.page != .Main || app.training.loaded() || app.course.loaded() {
+        return .{ course: .Some(.Busy), workout: .Some(.Busy) }
+    }
+    let course = offer(mut app, .Course, app.last_ms)
+    let workout = offer(mut app, .Workout, app.last_ms)
+    .{ course, workout }
+}
+
+priv fn offer(mut app: App, file: Kept, now: u64) -> Option<LoadError> needs { vana.card.Blocks } {
+    read_plan(mut app, file, now) catch { error => return .Some(error) }
+    .None
+}
+
+/// Retry one failed read per idle pass. Missing, foreign and damaged
+/// files stay settled until an upload or an explicit reload.
+priv fn retry_plan(mut app: App, now: u64) -> bool needs { vana.card.Blocks } {
+    if app.summary().phase != .Home || app.format_locked() || app.power_locked() { return false }
+    let file: Kept = if app.retry_course is .Some(at) && now >= at { .Course }
+        else if app.retry_workout is .Some(at) && now >= at { .Workout }
+        else { return false }
+    if offer(mut app, file, now).is_none() { app.request_redraw() }
+    true
+}
+
+priv fn refresh_plan(mut app: App, file: vana.phone.PlanFile) needs { vana.card.Blocks } {
+    let kept: Kept = match file {
+        .Course => { app.course.clear(); .Course },
+        .Workout => { clear_workout(mut app); .Workout },
+    }
+    app.page = .Main
+    let _ = offer(mut app, kept, app.last_ms)
+}
+
+/// Both decoders validate a replacement before changing the current preview.
+pub fn App.load_kept(mut app: App, file: Kept) needs { vana.card.Blocks } fails { LoadError } {
+    read_plan(mut app, file, app.last_ms)?
+}
+
+priv fn read_plan(mut app: App, file: Kept, now: u64) needs { vana.card.Blocks } fails { LoadError } {
+    if app.summary().phase != .Home { fail .Busy }
+    let (name, limit) = match file {
+        .Course => ("course.dat", vana.course.ENCODED_MAX),
+        .Workout => ("workouts/today.vw", vana.workout.ENCODED_MAX.to_u32()),
+    }
+    match file {
+        .Course => app.retry_course = .None,
+        .Workout => app.retry_workout = .None,
+    }
+    let entry = vana.card.read_versioned(name, limit) catch {
+        vana.card.Error.Io => {
+            let retry = now.saturating_add(5000)
+            match file {
+                .Course => app.retry_course = .Some(retry),
+                .Workout => app.retry_workout = .Some(retry),
+            }
+            fail .Card(.Io)
+        },
+        error => fail .Card(error),
+    }
+    let .Some((bytes, version)) = entry else { fail .Missing }
+    match file {
+        .Course => {
+            if !app.load_course(bytes) { fail .Course }
+            if (try vana.card.read_kept("course-turns.dat", vana.course.TURNS_FILE_MAX)) is .Ok(.Some(data)) {
+                let _ = app.course.use_turns(data)
+            }
+        },
+        .Workout => {
+            app.load_workout(bytes) catch { error => fail .Workout(error) }
+            app.today = .Some(version)
+            app.choice = .Some(.Today)
+            app.page = .Main
+        },
+    }
+}
+
+pub fn App.kept_command(mut app: App, file: Kept) -> vana.console.Reply needs { vana.card.Blocks } {
+    app.load_kept(file) catch {
+        LoadError.Busy => return .{ status: "BUSY", data: "return home" },
+        LoadError.Missing if file == .Workout => {
+            clear_workout(mut app)
+            if app.page == .Workout { app.page = .Main }
+            return .{ data: "workout=none files=ok" }
+        },
+        LoadError.Missing => return .{ status: "UNAVAILABLE", data: "file missing" },
+        error => return .{ status: "ERROR", data: "file=$error" },
+    }
+    if file == .Course { return .{ data: "distance_m=${app.route().total_m} files=ok" } }
+    let plan = app.training()
+    let name = std.text.replace_ascii_byte(plan.name.as_str(), ' ', '_')
+    let minutes = (app.training.planned_secs() + 59) / 60
+    .{ data: "workout=$name minutes=$minutes steps=${plan.steps} files=ok" }
+}

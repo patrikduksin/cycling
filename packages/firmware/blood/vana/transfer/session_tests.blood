@@ -1,0 +1,207 @@
+namespace vana.transfer
+
+priv const HI: str = "433656510100000001000000000000000000000000000000000000000000000096775398"
+priv const FIRST: str = "433656512800000002000000000000000000000007000000080000007af493da36e3b0d7821070857bb373f9"
+priv const LAST: str = "433656512800000003000000060000000000000001000000080000007af493da24be8b3d821070857bb373f9"
+priv const BYE: str = "4336565102000000040000000000000000000000000000000000000000000000c98bae72"
+
+priv layer NoWrites: vana.card.Write {
+    fn write(_sector: u32, _data: [u8]) fails { vana.card.Error } { assert false }
+}
+
+priv layer Disk: vana.card.Blocks {
+    fn sectors() -> u32 { 100 }
+    fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
+        fixtures.sector(sector, mut out)
+    }
+}
+
+priv fn open(writable: bool = false) -> Session needs { vana.card.Blocks } {
+    let s = Session.new()
+    assert s.command(0, "VOLUME TRANSFER", writable).status == "ACCEPTED" && s.active()
+    s
+}
+
+@budget(max_heap_allocs: 0)
+priv fn feed(mut s: Session, bytes: [u8]) needs { vana.card.Blocks, vana.card.Write } {
+    for byte in bytes { s.push(1, byte) }
+}
+
+priv fn send(mut s: Session, hex: str) needs { vana.card.Blocks, vana.card.Write } {
+    let assert .Ok(bytes) = try std.enc.hex_decode_vec(hex)
+    feed(mut s, bytes)
+}
+
+priv fn records(bytes: [u8], start: u32, count: u64) {
+    assert bytes.len() == 36 + count * 258
+    let b: [u8; 512] = [0; 512]
+    for i in 0..count {
+        let at = 36 + i * 258
+        fixtures.sector(18 + start + i.to_u32(), mut b)
+        assert std.bytes.load_u16_le(bytes, at) == 256
+        assert bytes[at + 2..at + 258] == b[32..288]
+    }
+}
+
+test "Rust files get reads the seven sealed slots in two bounded replies" {
+    provide { Disk, NoWrites } {
+        let s = Session.new()
+        let info = s.command(0, "EXPORT BULK INFO")
+        assert info.status == "OK" && info.data == "INFO 2 256 7 ready f973b37b85701082 1 82"
+        assert !s.active() && s.command(0, "VOLUME TRANSFER").status == "ACCEPTED"
+        send(mut s, HI)
+        assert std.enc.hex_str(s.pending()) == "4336565000000100010000000000000000000000000000001000000010de1ccc7058ecc264000000000000000010000002000000"
+        s.sent(52)
+        send(mut s, FIRST)
+        assert std.enc.hex_str(s.pending()[..36]) == "4336565000002800020000000600000000000000060000000c0600008295aeb2a638018e"
+        records(s.pending(), 0, 6)
+        s.sent(1584)
+        send(mut s, LAST)
+        assert std.enc.hex_str(s.pending()[..36]) == "43365650000028000300000007000000000000000100000002010000f577aa23c9591c71"
+        records(s.pending(), 6, 1)
+        s.sent(294)
+        send(mut s, BYE)
+        assert std.enc.hex_str(s.pending()) == "4336565000000200040000000000000000000000000000000000000000000000b8e38807"
+        s.sent(35)
+        assert s.active()
+        s.sent(1)
+        assert !s.active() && s.command(2, "VOLUME STATUS").data == "layout=volumes rides=2+98"
+        assert s.command(3, "EXPORT BULK INFO").data == info.data
+    }
+}
+
+test "every request cut can reconnect with Rust's overlong line" {
+    let assert .Ok(frame) = try std.enc.hex_decode_vec(FIRST)
+    provide { Disk, NoWrites } {
+        for cut in 0..=frame.len() {
+            let s = open()
+            feed(mut s, frame[..cut])
+            if cut < frame.len() { assert s.pending().len() == 0 }
+            for _ in 0..257 { s.push(2, 35) }
+            s.push(2, 10)
+            assert !s.active() && s.pending().len() == 0
+            assert s.command(3, "VOLUME TRANSFER").status == "ACCEPTED"
+            send(mut s, HI)
+            assert s.pending().len() == 52
+        }
+    }
+}
+
+test "partial USB writes retain the suffix and stall further requests" {
+    provide { Disk, NoWrites } {
+        let s = open()
+        send(mut s, FIRST)
+        let reply = s.pending().to_vec()
+        s.sent(0)
+        s.sent(63)
+        send(mut s, LAST)
+        assert s.pending() == reply[63..]
+        s.sent(1521)
+        send(mut s, LAST)
+        records(s.pending(), 6, 1)
+        s.expire(5000)
+        assert s.active()
+        s.expire(5001)
+        assert !s.active() && s.pending().len() == 0
+    }
+}
+
+test "truncated frames time out and noise cannot keep the session alive" {
+    let assert .Ok(frame) = try std.enc.hex_decode_vec(FIRST)
+    provide { Disk, NoWrites } {
+        let s = open()
+        feed(mut s, frame[..43])
+        s.expire(5001)
+        s.push(5002, frame[43])
+        assert s.pending().len() == 0
+        s.push(29999, 67)
+        assert s.active()
+        s.expire(30000)
+        assert !s.active()
+    }
+}
+
+priv fn refused(mut s: Session, status: u16) {
+    let bytes = s.pending()
+    assert bytes.len() == 36 && std.bytes.load_u16_le(bytes, 4) == status
+    assert std.slice.all(bytes[12..32], { byte => byte == 0 })
+    assert std.bytes.load_u32_le(bytes, 32) == std.hash.crc32(bytes[..32])
+    s.sent(36)
+}
+
+test "bad seals, stale stores, replayed IDs and invalid indices disclose no record" {
+    provide { Disk, NoWrites } {
+        let s = open()
+        let assert .Ok(frame) = try std.enc.hex_decode_vec(FIRST)
+        frame[32] ^= 1
+        feed(mut s, frame)
+        assert s.pending().len() == 0
+        frame[32] ^= 1
+        frame[43] ^= 1
+        feed(mut s, frame)
+        refused(mut s, 1)
+        send(mut s, FIRST)
+        records(s.pending(), 0, 6)
+        s.sent(1584)
+        send(mut s, FIRST)
+        refused(mut s, 1)
+        send(mut s, "433656511800000005000000000000000000000000000000080000007af493dabe4fd0bf821070857bb373f9")
+        refused(mut s, 1)
+        send(mut s, "433656512800000006000000ffffffffffffffffffffffff080000007af493daae7d6aad821070857bb373f9")
+        refused(mut s, 4)
+        send(mut s, "43365651280000000700000000000000000000000100000008000000d322a12ed7c0693e0101010101010101")
+        refused(mut s, 6)
+        send(mut s, "433656512800000008000000070000000000000001000000080000007af493daf410ffd2821070857bb373f9")
+        refused(mut s, 4)
+        send(mut s, "433656512800000009000000000000000000000000000000080000007af493da2f9f3b29821070857bb373f9")
+        refused(mut s, 4)
+        send(mut s, "43365651280000000a0000000000000000000000ffffffff080000007af493da970f0ff5821070857bb373f9")
+        records(s.pending(), 0, 6)
+    }
+}
+
+test "a rejected upload cannot smuggle an embedded read" {
+    provide { Disk, NoWrites } {
+        let s = open()
+        send(mut s, "43365651180000000b0000000000000000000000000000000010000011001cc778e52ce8")
+        send(mut s, FIRST)
+        for _ in 0..257 { s.push(1, 35) }
+        s.push(1, 10)
+        assert s.active()
+        for _ in 302..4095 { s.push(1, 0) }
+        assert s.pending().len() == 0
+        s.push(1, 0)
+        refused(mut s, 1)
+    }
+}
+
+priv layer Broken: vana.card.Blocks {
+    fn sectors() -> u32 { 100 }
+    fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
+        if sector == 20 { fail .Io }
+        fixtures.sector(sector, mut out)
+    }
+}
+
+test "a read fault after two slots discards the whole batch" {
+    provide { Broken, NoWrites } {
+        let s = open()
+        send(mut s, FIRST)
+        refused(mut s, 2)
+    }
+}
+
+priv fn request(op: u16, first: u64, count: u32, payload: [u8] = b"", id: u32 = 3) -> Vec<u8> {
+    let frame = Vec.filled(36 + payload.len(), 0u8)
+    let _ = std.slice.copy_bytes(mut frame[..4], b"C6VQ")
+    std.bytes.store_u16_le_slice(mut frame, 4, op)
+    std.bytes.store_u32_le_slice(mut frame, 8, id)
+    std.bytes.store_u64_le_slice(mut frame, 12, first)
+    std.bytes.store_u32_le_slice(mut frame, 20, count)
+    std.bytes.store_u32_le_slice(mut frame, 24, payload.len().to_u32())
+    std.bytes.store_u32_le_slice(mut frame, 28, std.hash.crc32(payload))
+    let seal = std.hash.crc32(frame[..32])
+    std.bytes.store_u32_le_slice(mut frame, 32, seal)
+    let _ = std.slice.copy_bytes(mut frame[36..], payload)
+    frame
+}

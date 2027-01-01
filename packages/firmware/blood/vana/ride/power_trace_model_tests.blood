@@ -1,0 +1,132 @@
+namespace vana.ride
+
+@derive(Copy, Eq, Hash, Show)
+priv enum TraceAction {
+    Step1sZero,
+    Step5sLow,
+    Step25sHigh,
+    Step90sNone,
+    Reset,
+}
+
+@derive(Copy, Eq, Hash)
+priv struct TraceState {
+    priv steps: [TraceAction; 4] = [.Reset; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct TraceModel {
+    priv drop_open_on_halve: bool = false,
+}
+
+impl verify.Named<TraceAction> for TraceModel {
+    fn action_name(_m: Self, action: TraceAction) -> str { "$action" }
+}
+
+priv fn apply_step(action: TraceAction) -> (u64, Option<u16>) {
+    match action {
+        .Step1sZero => (1_000, .Some(0)),
+        .Step5sLow => (5_000, .Some(120)),
+        .Step25sHigh => (25_000, .Some(360)),
+        .Step90sNone => (90_000, .None),
+        .Reset => (0, .None),
+    }
+}
+
+priv fn trace_invariants_hold(m: TraceModel, state: TraceState) -> bool {
+    let trace = PowerTrace.new()
+    let total_ms: u64 = 0
+    let total_energy: u64 = 0
+    let expected_powered = false
+    let min_w: u16 = 65535
+    let max_w: u16 = 0
+
+    for i in 0u64..state.count {
+        let act = state.steps[i]
+        if act == .Reset {
+            trace.reset()
+            if trace != PowerTrace.new() { return false }
+            total_ms = 0
+            total_energy = 0
+            expected_powered = false
+            min_w = 65535
+            max_w = 0
+            continue
+        }
+        let (ms, watts) = apply_step(act)
+        let prev_span = trace.span_ms
+        trace.add(ms, watts)
+        if m.drop_open_on_halve && trace.span_ms > prev_span {
+            trace.open_ms = 0
+            trace.open_energy = 0
+        }
+        total_ms += ms
+        let w = watts ?? 0u16
+        total_energy += ms * w.to_u64()
+        if watts.is_some() { expected_powered = true }
+        if ms > 0 {
+            if w < min_w { min_w = w }
+            if w > max_w { max_w = w }
+        }
+
+        if trace.len > POWER_BUCKETS { return false }
+        if trace.open_ms >= trace.span_ms { return false }
+        if trace.span_ms < FIRST_SPAN_MS || (trace.span_ms % FIRST_SPAN_MS) != 0 { return false }
+        let ratio = trace.span_ms / FIRST_SPAN_MS
+        if (ratio & (ratio - 1)) != 0 { return false }
+        if trace.span_ms > FIRST_SPAN_MS && trace.len < POWER_BARS { return false }
+
+        let kept_ms = trace.len * trace.span_ms + trace.open_ms
+        if kept_ms != total_ms { return false }
+        let kept_energy = trace.open_energy
+        for b in 0u64..trace.len { kept_energy += trace.energy[b] }
+        if kept_energy != total_energy { return false }
+
+        if trace.powered() != expected_powered { return false }
+        let bars = trace.bars()
+        let count = trace.len + (if trace.open_ms > 0 { 1u64 } else { 0u64 })
+        if bars.len != std.num.min(count, POWER_BARS) { return false }
+        for b in 0u64..bars.len {
+            if bars.watts[b] < min_w || bars.watts[b] > max_w { return false }
+        }
+    }
+    true
+}
+
+impl verify.Model<TraceState, TraceAction> for TraceModel {
+    fn init(_m: Self, mut out: Vec<TraceState>) { out.push(.{}) }
+
+    fn actions(_m: Self, s: TraceState, mut out: Vec<TraceAction>) {
+        if s.count == s.steps.len() { return }
+        out.push(.Step1sZero)
+        out.push(.Step5sLow)
+        out.push(.Step25sHigh)
+        out.push(.Step90sNone)
+        out.push(.Reset)
+    }
+
+    fn step(_m: Self, s: TraceState, action: TraceAction) -> Option<TraceState> {
+        let next = s
+        next.steps[s.count] = action
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: TraceState, mut broken: Vec<verify.FailureId>) {
+        if !trace_invariants_hold(m, s) {
+            broken.push(verify.FailureId.invariant("power_trace", .Custom("conservation or bound violated")))
+        }
+    }
+}
+
+test "power trace conserves time, energy, and bucket invariants across halvings and resets" {
+    let graph = verify.spec<TraceModel, TraceState, TraceAction>(TraceModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 781
+
+    let mutant = TraceModel { drop_open_on_halve: true }
+    let failure = verify.spec<TraceModel, TraceState, TraceAction>(mutant).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = failure.verdict
+    assert steps.len() >= 2
+}

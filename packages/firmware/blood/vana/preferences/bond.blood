@@ -1,0 +1,39 @@
+namespace vana.preferences
+
+/// The authenticated phone record from c606/src/drivers/bonding.rs.
+@derive(Eq)
+pub struct Bond { priv bytes: [u8; 41] }
+
+pub fn Bond.decode(bytes: [u8]) -> Option<Bond> {
+    if bytes.len() != 41 || bytes[0] > 1 || bytes[7] > 1 || bytes[40] != 2 { return .None }
+    // NimBLE reserves the all-zero public address for wildcard lookups.
+    if zero(bytes[..7]) { return .None }
+    // Rust writes a nonzero IRK exactly when the flag is set, and always needs an LTK.
+    if (bytes[7] == 0) != zero(bytes[8..24]) || zero(bytes[24..40]) { return .None }
+    let record: [u8; 41] = [0; 41]
+    let _ = std.slice.copy_bytes(mut record, bytes)
+    .Some(.{ bytes: record })
+}
+
+pub fn Bond.encode(b: Bond, mut dst: [u8]) -> bool {
+    if dst.len() != 41 { return false }
+    let _ = std.slice.copy_bytes(mut dst, b.bytes)
+    true
+}
+
+pub enum BondEdit { Keep, Set(Bond), Clear }
+
+priv fn replace_bond(mut p: [u8], bond: BondEdit) -> bool {
+    match bond {
+        .Keep => true,
+        .Clear => {
+            std.slice.fill(mut p[159..201], 0)
+            true
+        },
+        .Set(next) => {
+            if p[159] == 1 { return p[160..201] == next.bytes[..] }
+            p[159] = 1
+            next.encode(mut p[160..201])
+        },
+    }
+}

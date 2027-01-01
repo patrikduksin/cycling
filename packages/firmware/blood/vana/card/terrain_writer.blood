@@ -1,0 +1,289 @@
+namespace vana.card
+
+@derive(Copy, Eq)
+priv enum WriterState { Open, Stale, Failed, Committed }
+
+/// Result of verifying a contiguous chunk of data sectors during resume.
+@derive(Copy, Eq, Show)
+pub struct PackVerified {
+    pub crc: u32,
+    pub advanced: bool,
+}
+
+/// Incremental state for bounded read-back verification across app passes.
+@derive(Copy, Eq)
+pub struct PackVerifyScan {
+    priv generation: u64,
+    priv start: u64,
+    priv count: u32,
+    priv done: u32 = 0,
+    priv expected: u32,
+    priv whole_crc: u32 = 0,
+    priv initial_crc: u32,
+    priv payload_crc: u32,
+    priv padded: bool = true,
+}
+
+/// Streaming writer for an existing formatted TERRAIN volume.
+/// Every header publication targets the non-current copy; every write is read back.
+pub struct TerrainWriter {
+    priv extent: Extent,
+    priv header: PackHeader,
+    priv header_copy: u32,
+    priv cursor: u64 = 0,
+    priv crc: u32 = 0,
+    priv state: WriterState = .Open,
+}
+
+priv fn encode_pack_header(header: PackHeader, mut out: [u8]) {
+    std.slice.fill(mut out, 0)
+    let _ = std.slice.copy_bytes(mut out[0..12], b"CYCLING-PACK")
+    out[16] = 2
+    out[18] = match header.state { .Writing => 1, .Ready => 2 }
+    std.bytes.store_u64_le_slice(mut out, 24, header.generation)
+    std.bytes.store_u64_le_slice(mut out, 32, header.length)
+    std.bytes.store_u32_le_slice(mut out, 40, header.crc)
+    let _ = std.slice.copy_bytes(mut out[48..64], header.tag)
+    let _ = std.slice.copy_bytes(mut out[64..96], header.digest)
+    std.bytes.store_u64_le_slice(mut out, 96, header.stamp)
+    let crc = std.hash.crc32(out[0..508])
+    std.bytes.store_u32_le_slice(mut out, 508, crc)
+}
+
+priv fn write_verified(sector: u32, data: [u8], mut actual: [u8])
+    needs { Blocks, Write } fails { TerrainError } {
+    if sector < 2 || data.len() != 512 || actual.len() != 512 { fail .Range }
+    Write.write(sector, data) catch { e => fail map_card_error(e) }
+    Blocks.read(sector, mut actual) catch { e => fail map_card_error(e) }
+    if actual != data { fail .Io }
+}
+
+priv fn check_writer_open(w: TerrainWriter) fails { TerrainError } {
+    match w.state {
+        .Open => {},
+        .Stale => fail .Stale,
+        .Failed | .Committed => fail .State,
+    }
+}
+
+priv fn revalidate_writer(mut w: TerrainWriter, mut a: [u8], mut b: [u8])
+    needs { Blocks } fails { TerrainError } {
+    let extent = terrain_extent(.Append, mut a, mut b) catch {
+        TerrainError.Io => fail .Io,
+        e => {
+            w.state = .Failed
+            fail e
+        },
+    }
+    if extent != w.extent {
+        w.state = .Stale
+        fail .Stale
+    }
+    let current = read_pack_located(extent, mut a, mut b) catch {
+        TerrainError.Io => fail .Io,
+        e => {
+            w.state = .Failed
+            fail e
+        },
+    }
+    let .Some(found) = current else {
+        w.state = .Stale
+        fail .Stale
+    }
+    if found.header != w.header || found.copy != w.header_copy {
+        w.state = .Stale
+        fail .Stale
+    }
+}
+
+/// Publish a Writing header on the non-current copy before any data changes.
+/// Refuses foreign, damaged, or uninitialized containers without writing.
+pub fn TerrainWriter.begin(spec: PackSpec, expected: Option<PackStatus> = .None) -> TerrainWriter
+    needs { Blocks, Write } fails { TerrainError } {
+    let a: [u8; 512] = [0; 512]
+    let b: [u8; 512] = [0; 512]
+    let extent = terrain_extent(.Append, mut a, mut b)?
+    if spec.length > pack_capacity(extent) { fail .Range }
+    let current = read_pack_located(extent, mut a, mut b)?
+    if expected is .Some(previous) {
+        if previous.capacity != pack_capacity(extent) { fail .Stale }
+        match (previous.header, current) {
+            (.None, .None) => {},
+            (.Some(header), .Some(found)) if found.header == header => {},
+            _ => fail .Stale,
+        }
+    }
+    let (generation, copy): (u64, u32) = match current {
+        .Some(found) => {
+            if found.header.generation == std.u64.MAX { fail .Range }
+            (found.header.generation + 1, 1 - found.copy)
+        },
+        .None => (1, 0),
+    }
+    let header = PackHeader {
+        state: .Writing,
+        generation,
+        length: spec.length,
+        crc: spec.crc,
+        tag: spec.tag,
+        digest: spec.digest,
+        stamp: spec.stamp,
+    }
+    encode_pack_header(header, mut b)
+    if current.is_none() && !zero(a) && a[..96] != b[..96] { fail .Corrupt }
+    write_verified(extent.start + copy, b, mut a)?
+    TerrainWriter { extent, header, header_copy: copy }
+}
+
+/// Resume an existing Writing pack from sector 0. Read-only.
+pub fn TerrainWriter.resume() -> TerrainWriter needs { Blocks } fails { TerrainError } {
+    let a: [u8; 512] = [0; 512]
+    let b: [u8; 512] = [0; 512]
+    let extent = terrain_extent(.Append, mut a, mut b)?
+    let .Some(found) = read_pack_located(extent, mut a, mut b)? else { fail .Empty }
+    if found.header.state != .Writing { fail .State }
+    TerrainWriter { extent, header: found.header, header_copy: found.copy }
+}
+
+pub fn TerrainWriter.header(w: TerrainWriter) -> PackHeader { w.header.clone() }
+pub fn TerrainWriter.capacity(w: TerrainWriter) -> u64 { pack_capacity(w.extent) }
+pub fn TerrainWriter.sectors(w: TerrainWriter) -> u64 { w.header.sectors() }
+pub fn TerrainWriter.cursor(w: TerrainWriter) -> u64 { w.cursor }
+pub fn TerrainWriter.crc(w: TerrainWriter) -> u32 { w.crc }
+pub fn TerrainWriter.is_open(w: TerrainWriter) -> bool { w.state == .Open }
+
+/// Write 1..=8 ordered whole data sectors from `index == cursor`.
+/// Pre-validates bounds and tail zero-padding before writing; latches closed on write failure.
+pub fn TerrainWriter.write_chunk(mut w: TerrainWriter, index: u64, data: [u8])
+    needs { Blocks, Write } fails { TerrainError } {
+    check_writer_open(w)?
+    if data.len() == 0 || data.len() % 512 != 0 { fail .Range }
+    let count = data.len() / 512
+    let total = w.sectors()
+    if count > PACK_MAX_WRITE_SECTORS.to_u64() || index != w.cursor
+        || index >= total || count > total - index {
+        fail .Range
+    }
+    let next_crc = w.crc
+    for i in 0..count {
+        let slice = data[i * 512..(i + 1) * 512]
+        let used = pack_sector_used(w.header.length, index + i)
+        if !zero(slice[used..512]) { fail .Mismatch }
+        next_crc = std.hash.crc32_from(next_crc, slice[0..used])
+    }
+    let a: [u8; 512] = [0; 512]
+    let b: [u8; 512] = [0; 512]
+    revalidate_writer(mut w, mut a, mut b)?
+    for i in 0..count {
+        let lba = w.extent.start + PACK_DATA + (index + i).to_u32()
+        let slice = data[i * 512..(i + 1) * 512]
+        write_verified(lba, slice, mut a) catch {
+            e => {
+                w.state = .Failed
+                fail e
+            },
+        }
+    }
+    w.cursor = index + count
+    w.crc = next_crc
+}
+
+/// Start a bounded read-back verification of 1..=256 sectors from `index == cursor`.
+pub fn TerrainWriter.begin_verify(mut w: TerrainWriter, index: u64, count: u32, expected: u32)
+    -> PackVerifyScan needs { Blocks } fails { TerrainError } {
+    check_writer_open(w)?
+    let total = w.sectors()
+    if index != w.cursor || count == 0 || count > PACK_MAX_VERIFY_SECTORS
+        || w.cursor >= total || count.to_u64() > total - w.cursor {
+        fail .Range
+    }
+    let a: [u8; 512] = [0; 512]
+    let b: [u8; 512] = [0; 512]
+    revalidate_writer(mut w, mut a, mut b)?
+    PackVerifyScan {
+        generation: w.header.generation,
+        start: w.cursor,
+        count,
+        expected,
+        initial_crc: w.crc,
+        payload_crc: w.crc,
+    }
+}
+
+/// Advance an in-progress verification by at most `max_sectors` sectors.
+/// Revalidates before advancing the writer cursor and running payload CRC.
+pub fn TerrainWriter.step_verify(mut w: TerrainWriter, mut scan: PackVerifyScan, max_sectors: u32)
+    -> Option<PackVerified> needs { Blocks } fails { TerrainError } {
+    check_writer_open(w)?
+    if max_sectors == 0 { fail .Range }
+    let total = w.sectors()
+    if scan.count == 0 || scan.count > PACK_MAX_VERIFY_SECTORS || scan.done >= scan.count
+        || scan.generation != w.header.generation || scan.start != w.cursor
+        || scan.initial_crc != w.crc || scan.start >= total || scan.count.to_u64() > total - scan.start {
+        fail .State
+    }
+    if w.extent.start.to_u64() + w.extent.sectors.to_u64() > Blocks.sectors().to_u64() {
+        w.state = .Stale
+        fail .Stale
+    }
+    let a: [u8; 512] = [0; 512]
+    let batch = std.num.min(max_sectors, scan.count - scan.done)
+    for _ in 0..batch.to_u64() {
+        let rel = scan.start + scan.done.to_u64()
+        let lba = w.extent.start + PACK_DATA + rel.to_u32()
+        Blocks.read(lba, mut a) catch { e => fail map_card_error(e) }
+        scan.whole_crc = std.hash.crc32_from(scan.whole_crc, a)
+        let used = pack_sector_used(w.header.length, rel)
+        if !zero(a[used..512]) { scan.padded = false }
+        scan.payload_crc = std.hash.crc32_from(scan.payload_crc, a[0..used])
+        scan.done += 1
+    }
+    if scan.done < scan.count { return .None }
+    let b: [u8; 512] = [0; 512]
+    revalidate_writer(mut w, mut a, mut b)?
+    let advanced = scan.whole_crc == scan.expected && scan.padded
+    if advanced {
+        w.cursor = scan.start + scan.count.to_u64()
+        w.crc = scan.payload_crc
+    }
+    .Some(PackVerified { crc: scan.whole_crc, advanced })
+}
+
+/// Verify 1..=256 sectors in one call.
+pub fn TerrainWriter.verify(mut w: TerrainWriter, index: u64, count: u32, expected: u32)
+    -> PackVerified needs { Blocks } fails { TerrainError } {
+    let scan = w.begin_verify(index, count, expected)?
+    let .Some(verified) = w.step_verify(mut scan, count)? else { fail .State }
+    verified
+}
+
+/// Publish the Ready header on the non-current copy once all sectors and CRC match.
+pub fn TerrainWriter.commit(mut w: TerrainWriter) -> PackHeader
+    needs { Blocks, Write } fails { TerrainError } {
+    check_writer_open(w)?
+    if w.cursor != w.sectors() { fail .Range }
+    if w.crc != w.header.crc { fail .Mismatch }
+    if w.header.generation == std.u64.MAX { fail .Range }
+    let a: [u8; 512] = [0; 512]
+    let b: [u8; 512] = [0; 512]
+    revalidate_writer(mut w, mut a, mut b)?
+    let ready = PackHeader {
+        state: .Ready,
+        generation: w.header.generation + 1,
+        length: w.header.length,
+        crc: w.header.crc,
+        tag: w.header.tag,
+        digest: w.header.digest,
+        stamp: w.header.stamp,
+    }
+    let target = 1 - w.header_copy
+    encode_pack_header(ready, mut a)
+    write_verified(w.extent.start + target, a, mut b) catch {
+        e => {
+            w.state = .Failed
+            fail e
+        },
+    }
+    w.state = .Committed
+    ready
+}

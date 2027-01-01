@@ -1,0 +1,115 @@
+namespace vana.course
+
+priv const DEMO_FILE: [u8; 70] = [
+    86, 67, 82, 83, 2, 34, 8, 9, 4, 0, 84, 69, 83, 84, 32, 82,
+    73, 68, 69, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 80, 70, 0, 0, 0, 0,
+    0, 0, 80, 70, 0, 0, 120, 105, 0, 0, 160, 140, 0, 0, 120, 105,
+    0, 0, 28, 154, 174, 105,
+]
+
+test "each GPX split yields the Rust course and loads into guidance" {
+    let xml = b"<gpx><trk><name>Test ride</name><trkseg><trkpt lat='0' lon='0'/><trkpt lat='0.0018' lon='0'/><trkpt lat='0.0018' lon='0.0027'/><trkpt lat='0.0036' lon='0.0027'/></trkseg></trk></gpx>"
+    for i in 0..=xml.len() {
+        let g = Gpx.new()
+        assert (try g.feed(xml[..i])).is_ok()
+        assert (try g.feed(xml[i..])).is_ok()
+        let assert .Ok(bytes) = try Gpx.finish(move g)
+        assert std.bytes.eq(bytes, DEMO_FILE)
+        let course = Course.new()
+        assert course.load(bytes)
+        assert course.view().total_m == 700
+    }
+}
+
+test "byte chunks preserve declarations, comments, CDATA, prefixes and joined segments" {
+    let xml = b"<?xml version='1.0'?><!DOCTYPE gpx><wpt><name>Ignore</name></wpt><name></name><x:trk><x:name><![CDATA[  Test ]]]> &amp; ride  </x:name><!-- <trkpt/> --><trkseg><x:trkpt x:lat = '0' lon = \"0\"/><trkpt lat='+.0018000999' lon='000.'/></trkseg><trkseg><trkpt lon=' 0.0027 ' lat='0.0018'/><trkpt lat='0.0036' lon='0.0027'/></trkseg></x:trk><trk><trkpt/></trk>"
+    let g = Gpx.new()
+    for i in 0..xml.len() { assert (try g.feed(xml[i..i + 1])).is_ok() }
+    let assert .Ok(bytes) = try Gpx.finish(move g)
+    assert std.bytes.eq(bytes, DEMO_FILE)
+}
+
+test "coordinates refuse the entire upload even after a valid route" {
+    let bad: Vec<str> = [
+        "lat='91' lon='0'", "lat='0' lon='-180.0000001'", "lat='-90.0000001' lon='0'",
+        "lat='-214.7483648' lon='0'", "lat='1000' lon='0'", "lon='3'", "lat='1'",
+        "lat='1e1' lon='0'", "lat='1.2.3' lon='0'", "lat='--1' lon='0'",
+        "lat='1 2' lon='0'", "lat='-.' lon='0'", "lat='' lon='0'", "lat='0x10' lon='0'",
+        "lat='1.01234567a' lon='0'", "extra:lat='1' lon='0'",
+    ]
+    for attr in bad {
+        let g = Gpx.new()
+        assert (try g.feed(b"<rte><rtept lat='0' lon='1'/><rtept lat='0' lon='2'/></rte><trk><trkpt ")).is_ok()
+        assert (try g.feed(attr)).is_ok()
+        assert (try g.feed(b"/>")) is .Err(.Coordinates)
+        assert (try g.feed(b"</trk>")) is .Err(.Coordinates)
+        assert (try Gpx.finish(move g)) is .Err(.Coordinates)
+    }
+}
+
+test "a course needs two distinct locations" {
+    let empty: Vec<str> = [
+        "", "<wpt lat='0' lon='0'/><wpt lat='2' lon='0'/>", "<trk><trkpt lat='1' lon='1'/></trk>",
+        "<trk><trkpt lat='0' lon='0'/><trkpt lat='0' lon='0'/></trk>",
+        "<rte><rtept lat='0' lon='180'/><rtept lat='0' lon='-180'/></rte>",
+    ]
+    for xml in empty {
+        let g = Gpx.new()
+        assert (try g.feed(xml)).is_ok()
+        assert (try Gpx.finish(move g)) is .Err(.Empty)
+    }
+}
+
+test "Rust drops short steps but keeps the last point and crosses the dateline" {
+    let g = Gpx.new()
+    assert (try g.feed(b"<trk><trkpt lat='-60' lon='179.999'/><trkpt lat='-60' lon='179.99901'/><trkpt lat='-60' lon='-179.999'><name>Ignore</name></trkpt>")).is_ok()
+    assert (try g.feed(b"<name>test-1</name><trkpt lat='-59.9982' lon='-179.999'/></trk>")).is_ok()
+    let assert .Ok(bytes) = try Gpx.finish(move g)
+    assert std.bytes.eq(bytes, VCRS)
+
+    let close = Gpx.new()
+    assert (try close.feed(b"<rte><rtept lat='-90' lon='+180'/><rtept lat='-89.999999999' lon='180'/></rte>")).is_ok()
+    let assert .Ok(tiny) = try Gpx.finish(move close)
+    assert std.bytes.load_i32_le(tiny, 42) == -899999999
+    let course = Course.new()
+    assert course.load(tiny)
+}
+
+test "a four MiB body needs only the output allocation even with unbounded tokens" {
+    assert std.mem.size_of<Gpx>() < 512
+    let g = Gpx.new()
+    let start = b"<trk><name>0123456789abcdefghijklmno</name><trkpt lat='"
+    let end = b"1' lon='0'/><trkpt lat='2' lon='0'/></trk>"
+    let zeros: [u8; 1024] = ['0'; 1024]
+    assert (try g.feed(start)).is_ok()
+    let remaining = 4 * 1024 * 1024 - start.len() - end.len()
+    while remaining > 0 {
+        let n = std.num.min(remaining, zeros.len())
+        assert (try g.feed(zeros[..n])).is_ok()
+        remaining -= n
+    }
+    assert (try g.feed(end)).is_ok()
+    let assert .Ok(bytes) = try Gpx.finish(move g)
+    assert std.bytes.eq(bytes[10..34], b"0123456789ABCDEFGHIJKLMN")
+    assert bytes.len() == 54 && std.bytes.load_i32_le(bytes, 34) == 10_000_000
+}
+
+test "60000 streamed points keep Rust's sampled bends, endpoint and full turn prefix" {
+    let g = Gpx.with_turns()
+    assert (try g.feed(b"<trk>")).is_ok()
+    for i in 0u64..60000 {
+        let lat = 1000000 + 100 * i
+        let lon = 6600000 + 20000 * ((i / 40) % 2)
+        assert (try g.feed("<trkpt lat='-33.$lat' lon='-70.$lon'/>")).is_ok()
+    }
+    assert (try g.feed(b"</trk>")).is_ok()
+    let assert .Ok((bytes, .Some(turns))) = try Gpx.finish_with_turns(move g)
+    assert bytes.len() == 38 + 1648 * 8
+    assert std.bytes.load_u32_le(bytes, bytes.len() - 4) == 0x0eecc62e
+    assert turns.full && turns.list.len() == TURNS_MAX
+    let sidecar = turns.encode(0x0eecc62e)
+    assert std.bytes.load_u32_le(sidecar, sidecar.len() - 4) == 0x8cf1e855
+    let course = Course.new()
+    assert course.load(bytes)
+}

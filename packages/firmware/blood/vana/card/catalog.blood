@@ -1,0 +1,172 @@
+namespace vana.card
+
+@derive(Copy, Eq)
+pub struct Summary {
+    pub ride_id: u32,
+    pub active_ms: u64,
+    pub distance_mm: Option<u64> = .None,
+    pub recovered: bool = false,
+    pub full: bool = false,
+    pub gap: bool = false,
+}
+
+@derive(Copy, Eq)
+priv struct Totals {
+    priv first_utc_ms: Option<u64> = .None,
+    priv gps: u32 = 0,
+    priv heart: Average = .{},
+    priv cadence: Average = .{},
+}
+
+pub struct Catalog {
+    /// Completed rides, saturated at 65535 as in the Rust checkpoint.
+    pub rides: u32,
+    pub slots: u32,
+    pub capacity: u32,
+    pub last: Option<Summary> = .None,
+    pub open: Option<Summary> = .None,
+    priv data: u32,
+    pub store: u64,
+    pub generation: u64,
+    pub start: u32,
+    pub sectors: u32 = 0,
+    priv limit: u32,
+}
+
+priv struct Replay {
+    priv catalog: Catalog,
+    priv next_id: u32,
+    priv sequence: u32 = 0,
+    priv totals: Totals = .{},
+    priv history: [u8; 288] = [0; 288],
+    priv sampled_ms: u64 = 0,
+}
+
+priv fn summary(b: [u8], terminal: bool, mode: MountMode) -> (Summary, Totals) fails { Error } {
+    let flags = b[5]
+    let ride_id = std.bytes.load_u32_le(b, 0)
+    if ride_id == 0 || b[4] != 2 || (flags & 16) != 0 || (flags & 96) == 96
+        || !zero(b[6..8]) || !zero(b[36..40]) || !zero(b[52..56]) { fail .Corrupt }
+    let totals = Totals {
+        first_utc_ms: if (flags & 1) != 0 { .Some(std.bytes.load_u64_le(b, 16)) } else { .None },
+        gps: std.bytes.load_u32_le(b, 40),
+        heart: .{ count: std.bytes.load_u32_le(b, 44), sum: std.bytes.load_u64_le(b, 56) },
+        cadence: .{ count: std.bytes.load_u32_le(b, 48), sum: std.bytes.load_u64_le(b, 64) },
+    }
+    let ride = Summary {
+        ride_id, active_ms: std.bytes.load_u64_le(b, 8),
+        distance_mm: if (flags & 2) != 0 { .Some(std.bytes.load_u64_le(b, 24)) } else { .None },
+        recovered: (flags & 32) != 0, full: (flags & 64) != 0, gap: (flags & 128) != 0,
+    }
+    if mode == .Append {
+        let canonical: [u8; 72] = [0; 72]
+        encode_summary(ride, totals, ride.active_ms, terminal, mut canonical)
+        if ride.gap || canonical[..] != b || totals.heart.sum > totals.heart.count.to_u64() * 65535
+            || totals.cadence.sum > totals.cadence.count.to_u64() * 65535 { fail .Corrupt }
+    }
+    (ride, totals)
+}
+
+priv fn following(ride_id: u32) -> u32 {
+    if ride_id == std.u32.MAX { 1 } else { ride_id + 1 }
+}
+
+priv fn resume(b: [u8], data: u32, current: Epoch, head: u32, mode: MountMode) -> Replay fails { Error } {
+    let count = b[2].to_u64()
+    let next_id = std.bytes.load_u32_le(b, 12)
+    let rides = std.bytes.load_u16_le(b, 16).to_u32()
+    let valid = std.bytes.load_u16_le(b, 20).to_u32()
+    if (b[1] & 2) != 0 { fail .Foreign }
+    if b[0] != 0 || (b[1] & 248) != 0 || count != std.num.min(rides.to_u64(), 4)
+        || std.bytes.load_u64_le(b, 4) != head.to_u64() || next_id == 0
+        || !zero(b[18..20]) || valid != std.num.min(head, 65535) || !zero(b[22..24])
+        || rides * 2 > head || !zero(b[112 + 72 * count..400]) { fail .Corrupt }
+    if mode == .Append && ((b[1] & 4) != 0 || (rides < 65535 && next_id != rides + 1 + (b[1] & 1).to_u32())) {
+        fail .Corrupt
+    }
+    let scan = Replay {
+        catalog: .{
+            rides, slots: head, capacity: current.capacity, data, store: current.store, limit: head,
+            generation: current.generation, start: data - DATA,
+        },
+        next_id,
+    }
+    let _ = std.slice.copy_bytes(mut scan.history, b[112..400])
+    let latest: u32 = 0
+    for i in 0..count {
+        let at = 112 + i * 72
+        let (completed, _) = summary(b[at..at + 72], true, mode)?
+        if latest != 0 && completed.ride_id != following(latest) { fail .Corrupt }
+        latest = completed.ride_id
+        scan.catalog.last = .Some(completed)
+    }
+    if (b[1] & 1) != 0 {
+        let (ride, totals) = summary(b[40..112], false, mode)?
+        scan.totals = totals
+        scan.sampled_ms = ride.active_ms
+        ride.active_ms = std.bytes.load_u64_le(b, 32)
+        ride.gap = ride.gap || (b[1] & 4) != 0
+        scan.sequence = std.bytes.load_u32_le(b, 28)
+        if b[3] != 2 || ride.ride_id != std.bytes.load_u32_le(b, 24)
+            || ride.recovered || ride.full || scan.sampled_ms > ride.active_ms
+            || scan.sequence == 0 || scan.sequence > head - rides * 2 { fail .Corrupt }
+        if ride.ride_id != following(latest) { fail .Corrupt }
+        latest = ride.ride_id
+        scan.catalog.open = .Some(ride)
+    } else if b[1] != 0 || b[3] != 0 || !zero(b[24..112]) { fail .Corrupt }
+    if following(latest) != next_id || (latest == 0) != (head == 0) { fail .Corrupt }
+    scan
+}
+
+priv fn terminal(kind: vana.record.Kind) -> bool {
+    kind == .Finish || kind == .Recovered || kind == .Full
+}
+
+priv fn accept(mut scan: Replay, entry: vana.record.Entry) fails { Error } {
+    if entry.kind == .Start {
+        if scan.catalog.open.is_some() || entry.sequence != 0 || entry.ride_id != scan.next_id {
+            fail .Corrupt
+        }
+        scan.catalog.open = .Some(.{ ride_id: entry.ride_id, active_ms: entry.active_ms })
+        scan.next_id = following(entry.ride_id)
+        scan.sequence = 1
+        scan.totals = Totals {}
+        scan.sampled_ms = 0
+        return
+    }
+    let .Some(ride) = scan.catalog.open else { fail .Corrupt }
+    if entry.ride_id != ride.ride_id || entry.sequence != scan.sequence
+        || entry.active_ms < ride.active_ms { fail .Corrupt }
+    scan.sequence += 1
+    for i in 0..entry.count.to_u64() {
+        let sample = entry.samples[i]
+        if sample.active_ms < ride.active_ms { fail .Corrupt }
+        let elapsed = if scan.sampled_ms == 0 { std.num.min(1000, sample.active_ms) }
+            else { std.num.min(3000, sample.active_ms - scan.sampled_ms) }
+        if scan.totals.first_utc_ms.is_none() { scan.totals.first_utc_ms = sample.utc_ms }
+        if sample.location_e7.is_some() { scan.totals.gps = scan.totals.gps.saturating_add(1) }
+        accumulate(mut scan.totals.heart, sample.heart_bpm)
+        accumulate(mut scan.totals.cadence, sample.cadence_tenths)
+        if sample.speed_mm_s is .Some(speed) {
+            let mm = speed.to_u64() * elapsed / 1000
+            ride.distance_mm = .Some((ride.distance_mm ?? 0).saturating_add(mm))
+        }
+        scan.sampled_ms = sample.active_ms
+        ride.active_ms = sample.active_ms
+    }
+    ride.active_ms = entry.active_ms
+    if terminal(entry.kind) {
+        ride.recovered = entry.kind == .Recovered
+        ride.full = entry.kind == .Full
+        let at = std.num.min(scan.catalog.rides, 3).to_u64() * 72
+        if scan.catalog.rides >= 4 {
+            for i in 0..216 { scan.history[i] = scan.history[i + 72] }
+        }
+        encode_summary(ride, scan.totals, ride.active_ms, true, mut scan.history[at..at + 72])
+        scan.catalog.rides = std.num.min(65535, scan.catalog.rides + 1)
+        scan.catalog.last = .Some(ride)
+        scan.catalog.open = .None
+    } else {
+        scan.catalog.open = .Some(ride)
+    }
+}

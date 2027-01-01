@@ -1,0 +1,89 @@
+namespace vana.companion
+
+priv const STOP_SCAN: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe1, 2, 0, 0, 0, 255, 0, 0, 0xee, 0x1d]
+
+@derive(Copy, Eq)
+priv enum Progress { Pending, Settled, Failed }
+
+@derive(Copy)
+priv struct PowerAnt {
+    priv since: u64 = 0,
+    priv stop: Tx = .Idle,
+    priv restore: [Option<Peer>; 6] = [.None; 6],
+    priv reconnect: [bool; 6] = [false; 6],
+}
+
+priv fn suspend_ant(mut work: PowerAnt, mut rx: Receiver, now: u64) {
+    work.since = now
+    for i in 0..rx.channels.len() {
+        rx.channels[i].expire(now)
+        let phase = rx.channels[i].phase
+        if phase is .Connected(_) | .Connecting(_) { work.restore[i] = rx.channels[i].peer }
+        if phase is .Connected(_) | .Connecting(_) | .TimedOut {
+            let _ = rx.channels[i].disconnect(now)
+            channel_changed(mut rx, now)
+        }
+    }
+}
+
+priv fn power_ant(mut work: PowerAnt, mut rx: Receiver, now: u64, restore: bool) -> Progress {
+    if rx.scan.phase is .Expired | .Uncertain { return .Failed }
+    let waiting = blocks_connect(rx.scan)
+    for i in 0..rx.channels.len() {
+        rx.channels[i].expire(now)
+        let phase = rx.channels[i].phase
+        if !restore {
+            match phase {
+                .Idle | .Disconnected => {},
+                .Disconnecting(_) => waiting = true,
+                _ => return .Failed,
+            }
+        } else if work.restore[i] is .Some(peer) {
+            match phase {
+                .Connected(_) if rx.channels[i].peer == .Some(peer) => {},
+                .Connecting(_) | .Disconnecting(_) => waiting = true,
+                // A missing sensor after reconnect doesn't mean the radio failed.
+                .TimedOut | .Disconnected if work.reconnect[i] => {},
+                .Disconnected => {
+                    if !blocks_connect(rx.scan) {
+                        if !rx.channels[i].connect(peer, now) { return .Failed }
+                        work.reconnect[i] = true
+                    }
+                    waiting = true
+                },
+                _ => return .Failed,
+            }
+        }
+    }
+    if !waiting { .Settled }
+    else if now.saturating_sub(work.since) >= CONNECT_TIMEOUT_MS + 2000 { .Failed }
+    else { .Pending }
+}
+
+priv fn poll_power(mut link: Link, now: u64) -> Option<[u8; 16]> {
+    let state = link.transition.status.state
+    if link.transition.action is .Shutdown {
+        if state == .Quiescing && (link.rx.power_fault || link.gnss_status().state != .SilenceObserved) {
+            return .None
+        }
+        link.transition.action = .ShutdownPending
+        return .Some(SHUTDOWN)
+    }
+    if !(state is .Quiescing | .Recovering) { return .None }
+    if state == .Recovering && link.status().power is .Charging {
+        if poll_startup(mut link, now) is .Some(packet) { return .Some(packet) }
+    }
+    if poll_gnss(mut link.stream, now) is .Some(bytes) { return .Some(bytes) }
+    if link.used != 0 { return .None }
+    if state == .Quiescing && link.rx.scan.phase is .Listening | .Draining && link.transition.ant.stop is .Idle {
+        link.transition.ant.stop = .Pending
+        return .Some(STOP_SCAN)
+    }
+    for i in 0..link.rx.channels.len() {
+        if link.rx.channels[i].poll(now) is .Some(bytes) {
+            link.rx.pending = .Some(i.to_u8())
+            return .Some(bytes)
+        }
+    }
+    .None
+}

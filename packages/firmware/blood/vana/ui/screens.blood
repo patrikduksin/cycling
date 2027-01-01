@@ -1,0 +1,97 @@
+namespace vana.ui
+
+priv fn storage_banner_text(storage: Storage) -> str {
+    match storage {
+        .Ready => ""
+        .Internal => "INTERNAL"
+        .Volatile => "RAM ONLY"
+        .Full => "STORAGE FULL"
+        .Fault => "STORAGE FAULT"
+    }
+}
+
+priv fn storage_pill_colors(storage: Storage, theme: Theme, light: bool) -> (u16, u16) {
+    match storage {
+        .Volatile => {
+            let ink = if light { theme.on_tone } else { theme.on_fill }
+            (theme.warn, ink)
+        }
+        .Full | .Fault => (theme.bad, theme.on_tone)
+        .Ready | .Internal => (theme.raised, theme.text)
+    }
+}
+
+priv fn draw_storage_pill(band: Band, mut pixels: [u16], screen: Screen, theme: Theme, y: u32) needs { Text } {
+    let storage = screen.storage
+    if storage == .Ready || has_toast(screen) {
+        return
+    }
+    let (fill, ink) = storage_pill_colors(storage, theme, screen.light)
+    fill_rounded(band, mut pixels, 10, y, 230, y + 24, 12, fill)
+    draw_text_raw(band, mut pixels, .Tag, 10, y + 6, 220, .Center, ink, storage_banner_text(storage))
+}
+
+priv fn draw_storage_chip(band: Band, mut pixels: [u16], storage: Storage, theme: Theme, light: bool, y: u32) needs { Text } {
+    if storage == .Ready {
+        return
+    }
+    let (fill, ink) = storage_pill_colors(storage, theme, light)
+    let label = storage_banner_text(storage)
+    let w = measure_str(.Tag, label) + 14
+    fill_rounded(band, mut pixels, 10, y, 10 + w, y + 18, 9, fill)
+    draw_text_raw(band, mut pixels, .Tag, 10, y + 3, w, .Center, ink, label)
+}
+
+priv fn ride_fact(label: str, value: FmtBuf, top: u32, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    if top > 137 { fill_rect(band, mut pixels, 18, top, 232, top + 1, theme.rule) }
+    draw_text_raw(band, mut pixels, .Note, 18, top + 7, 80, .Left, theme.sub, label)
+    draw_buf(band, mut pixels, .Label, 98, top + 6, 124, .Right, theme.text, value)
+}
+
+priv fn ride_facts(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    if band_end(band) <= 137 || band.y >= 227 { return }
+    fill_rounded(band, mut pixels, 8, 137, 232, 227, 12, theme.raised)
+    let time = fmt_elapsed(std.num.min(screen.ride.active_ms, STATS_MAX_ACTIVE_MS))
+    let distance = fmt_distance_km(std.num.min(screen.ride.distance_mm, 9_999_900_000u64))
+    let power = fmt_opt_u16(clamp_opt_u16(screen.normalized_power, STATS_MAX_POWER_W))
+    push_literal(mut power, " W")
+    ride_fact("Ride time", time, 137, theme, band, mut pixels)
+    ride_fact("Distance", distance, 167, theme, band, mut pixels)
+    ride_fact("NP", power, 197, theme, band, mut pixels)
+}
+
+pub fn pause_at(x: u16, y: u16) -> Option<vana.ride.Action> {
+    let right = action_right(x.to_u32(), y.to_u32(), .Resume)?
+    if right { .Some(.Act) } else { .Some(.Move) }
+}
+
+priv fn paint_paused(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    let confirm = screen.ride.phase == .Confirm
+    if band.y < 137 {
+        draw_storage_chip(band, mut pixels, screen.storage, theme, screen.light, 8)
+        if confirm {
+            phone_mark("E", 54, theme.bad, band, mut pixels)
+            phone_line(.Heading, 84, theme.text, "End ride?", band, mut pixels)
+            let (sub, color) = match screen.storage {
+                .Ready => ("It will be saved", theme.sub),
+                .Internal => ("Save internally", theme.sub),
+                .Volatile => ("RAM only · unsaved", theme.warn),
+                .Full => ("Storage full", theme.bad),
+                .Fault => ("Storage fault · unsaved", theme.bad),
+            }
+            phone_line(.Note, 109, color, sub, band, mut pixels)
+        } else {
+            phone_mark("K", 54, theme.warn, band, mut pixels)
+            let auto = screen.ride.phase == .AutoPaused
+            let title = if auto { "Auto paused" } else if screen.alert == .Some(.Remind) { "Still paused" } else { "Paused" }
+            phone_line(.Heading, 84, theme.warn, title, band, mut pixels)
+            if auto {
+                phone_line(.Note, 109, theme.sub, "Ride on to resume", band, mut pixels)
+            } else {
+                phone_line(.Note, 109, theme.sub, buf_to_str(fmt_paused_for(screen.current_pause_ms)), band, mut pixels)
+            }
+        }
+    }
+    ride_facts(screen, theme, band, mut pixels)
+    action_bar(if confirm { .End } else { .Resume }, theme, screen.light, band, mut pixels)
+}

@@ -1,0 +1,137 @@
+namespace sim
+
+priv service Peer {
+    fn reset()
+    fn input(text: str) -> bool
+}
+
+priv const PULSE: [u8; 6] = [1, 0, 0, 0, 0, 0xc0]
+priv const SPIN: [u8; 6] = [2, 0, 0, 0, 0, 0xc0]
+
+priv struct Air {
+    priv generation: u32 = 0,
+    priv service: u16 = 0,
+    priv subscribed: bool = false,
+    priv percent: u8 = 75,
+    priv reply: Option<(vana.ble.Callback, Vec<u8>)> = .None,
+    priv pending: std.VecDeque<(vana.ble.Callback, Vec<u8>)> = std.VecDeque.new(),
+}
+
+priv fn Air.emit(mut a: Air, event: vana.ble.Event, bytes: [u8] = b"") {
+    a.pending.push_back((.{ generation: a.generation, event }, bytes.to_vec()))
+}
+
+priv fn Air.respond(mut a: Air, event: vana.ble.Event, bytes: [u8] = b"") {
+    a.reply = .Some((.{ generation: a.generation, event }, bytes.to_vec()))
+}
+
+priv fn Air.request(mut a: Air, generation: u32, op: vana.ble.Request) -> vana.ble.Start {
+    if op is .Discover(_) {
+        a = Air { generation }
+        a.emit(.Advertisement(PULSE, true, 4), [3, 3, 0x0d, 0x18])
+        a.emit(.Advertisement(PULSE, true, 7), b"\x06\x09Pulse")
+        a.emit(.Advertisement(SPIN, true, 4), [3, 3, 0x16, 0x18])
+        a.emit(.Advertisement(SPIN, true, 6), b"\x05\x09Spin")
+        return .Started
+    }
+    if generation != a.generation { return .Failed }
+    match op {
+        .Connect(address, random) => {
+            if !random || (address != PULSE && address != SPIN) { return .Failed }
+            a.pending.clear()
+            a.service = if address == PULSE { 0x180d } else { 0x1816 }
+            a.emit(.Connected)
+        },
+        .Service(uuid) => {
+            if uuid == a.service { a.emit(.Service(1, 4)) }
+            a.emit(.ServicesDone)
+        },
+        .Characteristics(1, 4) => {
+            let uuid: u16 = if a.service == 0x180d { 0x2a37 } else { 0x2a5b }
+            a.emit(.Characteristic(2, 3, uuid, 0x10))
+            a.emit(.CharacteristicsDone)
+        },
+        .Descriptors(3, 4) => {
+            a.emit(.Descriptor(4, 0x2902))
+            a.emit(.DescriptorsDone)
+        },
+        .Subscribe(4) => a.emit(.Subscribed),
+        .FirstService(vana.sensors.BLE_BATTERY_SERVICE_UUID) => a.respond(.Service(5, 7)),
+        .FirstCharacteristic(5, 7, vana.sensors.BLE_BATTERY_LEVEL_UUID) =>
+            a.respond(.Characteristic(6, 7, vana.sensors.BLE_BATTERY_LEVEL_UUID, 0x02)),
+        .Read(7) => a.respond(.Read(7, 1), [a.percent]),
+        .Close => {
+            a.subscribed = false
+            a.reply = .None
+            a.pending.clear()
+            a.emit(.Closed)
+        },
+        _ => return .Failed,
+    }
+    .Started
+}
+
+priv fn Air.input(mut a: Air, text: str) -> bool {
+    if text.starts_with("PEER BATTERY ") && a.service != 0 {
+        let percent = std.num.parse_u64(text["PEER BATTERY ".len()..]) ?? 256
+        if percent > 255 { return false }
+        a.percent = percent.to_u8()
+        return true
+    }
+    if !a.subscribed || (a.pending.len() >= 16 && text != "PEER DROP") { return false }
+    match text {
+        "PEER DROP" => {
+            a.subscribed = false
+            a.reply = .None
+            a.emit(.Closed)
+        },
+        "PEER LOST" => a.emit(.Dropped(1)),
+        _ => {
+            let prefix = "PEER NOTIFY "
+            if !text.starts_with(prefix) { return false }
+            let hex = text[prefix.len()..]
+            // ATT MTU 23 leaves 20 bytes after the opcode and handle.
+            if hex.is_empty() || hex.len() > 40 { return false }
+            let bytes = std.enc.hex_decode_vec(hex) catch { std.Malformed { .. } => return false }
+            a.emit(.Notification(3, 23, bytes.len()), bytes)
+        },
+    }
+    true
+}
+
+priv layer SensorLab: vana.ble.Radio, vana.ble.Central, Peer {
+    let air: std.sync.Mutex<Air> = std.sync.Mutex.new(Air {})
+
+    fn reset() { air.with { mut a => a = Air {} } }
+    fn input(text: str) -> bool { air.with { mut a => a.input(text) } }
+
+    fn request(generation: u32, op: vana.ble.Request) -> vana.ble.Start {
+        air.with { mut a => a.request(generation, op) }
+    }
+
+    fn receive(mut out: [u8]) -> Option<vana.ble.Callback> {
+        let packet = air.with { mut a =>
+            if a.reply.is_some() { return a.reply.take() }
+            let next = a.pending.pop_front()
+            if next is .Some((callback, _)) && callback.event == .Subscribed { a.subscribed = true }
+            next
+        }
+        let .Some((callback, bytes)) = packet else { return .None }
+        let _ = std.slice.copy_bytes(mut out, bytes)
+        .Some(callback)
+    }
+
+    fn scan(duration_ms: u32) -> vana.ble.Start {
+        air.with { mut a => a.request(0, .Discover(duration_ms)) }
+    }
+    fn next(mut out: [u8]) -> vana.ble.Report {
+        let packet = air.with { mut a => a.pending.pop_front() }
+        let .Some((callback, bytes)) = packet else { return .Empty }
+        let .Advertisement(address, _, length) = callback.event else { return .Failed(-1) }
+        if length > out.len() || length != bytes.len() { return .Failed(-1) }
+        let _ = std.slice.copy_bytes(mut out, bytes)
+        .Data { address, length }
+    }
+    fn drops() -> u32 { 0 }
+    fn stop() -> bool { true }
+}

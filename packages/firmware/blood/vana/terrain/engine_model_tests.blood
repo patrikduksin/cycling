@@ -1,0 +1,74 @@
+namespace vana.terrain
+
+@derive(Copy, Eq, Hash)
+priv enum Signal { Here, Outside, Lost, Poll }
+
+@derive(Copy, Eq, Hash)
+priv struct Fixes {
+    priv steps: [Signal; 4] = [.Poll; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct TrackingModel { priv ignore_loss: bool = false }
+
+impl verify.Model<Fixes, Signal> for TrackingModel {
+    fn init(_m: Self, mut out: Vec<Fixes>) { out.push(.{}) }
+
+    fn actions(_m: Self, s: Fixes, mut out: Vec<Signal>) {
+        if s.count == s.steps.len() { return }
+        out.push(.Here)
+        out.push(.Outside)
+        out.push(.Lost)
+        out.push(.Poll)
+    }
+
+    fn step(_m: Self, s: Fixes, signal: Signal) -> Option<Fixes> {
+        let next = s
+        next.steps[s.count] = signal
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: Fixes, mut broken: Vec<verify.FailureId>) {
+        let (h, bytes) = junction_pack()
+        provide { CacheImage(bytes) } {
+            if !tracks_latest(h, s, m.ignore_loss) {
+                broken.push(verify.FailureId.invariant("road", .Custom("published a stale road")))
+            }
+        }
+    }
+}
+
+priv fn tracks_latest(h: Header, fixes: Fixes, ignore_loss: bool) -> bool needs { Source, CacheReads } {
+    let e = Engine.new(h, 8192)
+    e.fix(position(h, 3000, 1300), 0)
+    if settle(mut e) != .Idle || e.published().is_none() { return false }
+    let reads = CacheReads.count()
+    let last = Signal.Here
+    for i in 0..fixes.count {
+        let at = (i + 1) * 2000
+        let signal = fixes.steps[i]
+        if signal != .Poll { last = signal }
+        match signal {
+            .Here => e.fix(position(h, 3000, 1500 + i.to_u16() * 200), at),
+            .Outside => e.fix(.{ lat: 0, lon: 0 }, at),
+            .Lost => if !ignore_loss { e.lost() },
+            .Poll => {},
+        }
+        let _ = one_step(mut e)
+        if last != .Here && (e.published().is_some() || e.heights().len() != 0) { return false }
+    }
+    let status = settle(mut e)
+    status == (if last == .Outside { .OffMap } else { .Idle })
+        && e.published().is_some() == (last == .Here) && CacheReads.count() == reads
+}
+
+test "a lost fix cancels work and a new fix can reuse the same tile" {
+    let graph = verify.spec<TrackingModel, Fixes, Signal>(TrackingModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 341
+    let broken = verify.spec<TrackingModel, Fixes, Signal>(TrackingModel { ignore_loss: true }).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = broken.verdict
+    assert steps.len() == 1
+}

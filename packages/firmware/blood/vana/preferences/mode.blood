@@ -1,0 +1,61 @@
+namespace vana.preferences
+
+@derive(Copy, Eq, Show, Hash, std.Json)
+pub enum DisplayMode { Normal, Saver }
+
+@derive(Copy, Eq, Show)
+pub enum Numbers { OnArrival, EverySecond }
+
+@derive(Copy, Eq)
+pub struct DisplayPolicy {
+    pub numbers: Numbers,
+    pub ride_frame_ms: u64,
+    pub idle_frame_ms: u64,
+}
+
+priv const NORMAL_POLICY: DisplayPolicy = DisplayPolicy {
+    numbers: .OnArrival,
+    ride_frame_ms: 250,
+    idle_frame_ms: 1000,
+}
+
+priv const SAVER_POLICY: DisplayPolicy = DisplayPolicy {
+    numbers: .EverySecond,
+    ride_frame_ms: 1000,
+    idle_frame_ms: 1000,
+}
+
+pub fn DisplayMode.from_byte(byte: u8) -> Option<DisplayMode> {
+    match byte {
+        0 => .Some(.Normal),
+        1 => .Some(.Saver),
+        _ => .None,
+    }
+}
+
+pub fn DisplayMode.byte(mode: DisplayMode) -> u8 {
+    match mode { .Normal => 0, .Saver => 1 }
+}
+
+pub fn DisplayMode.parse(text: str) -> Option<DisplayMode> {
+    match text {
+        "NORMAL" => .Some(.Normal),
+        "SAVER" => .Some(.Saver),
+        _ => .None,
+    }
+}
+
+pub fn DisplayMode.name(mode: DisplayMode) -> str {
+    match mode { .Normal => "NORMAL", .Saver => "SAVER" }
+}
+
+pub fn DisplayMode.label(mode: DisplayMode) -> str {
+    match mode { .Normal => "normal", .Saver => "saver" }
+}
+
+pub fn DisplayMode.policy(mode: DisplayMode) -> DisplayPolicy {
+    match mode {
+        .Normal => NORMAL_POLICY,
+        .Saver => SAVER_POLICY,
+    }
+}

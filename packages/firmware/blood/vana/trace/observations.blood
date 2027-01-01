@@ -1,0 +1,232 @@
+namespace vana.trace
+
+priv const CAP_ANT: u8 = 1
+priv const OP_ANT_CHANNELS: u8 = 9
+priv const OP_ANT_TAKE_PACKET: u8 = 10
+priv const CAP_INPUT_SOURCE: u8 = 7
+priv const OP_TAKE_EDGE: u8 = 1
+priv const CAP_INPUT_OBSERVATION: u8 = 8
+priv const OP_INPUT_SNAPSHOT: u8 = 0
+priv const CAP_POSITIONING: u8 = 10
+priv const OP_POSITIONING_SNAPSHOT: u8 = 1
+priv const CAP_SENSORS: u8 = 13
+priv const OP_SENSORS_SNAPSHOT: u8 = 2
+priv const OP_SENSORS_LIGHT: u8 = 3
+priv const TAG_NETWORK_TIME: u8 = 16
+
+priv const OBS_UNAVAILABLE: u8 = 0
+priv const OBS_FRESH: u8 = 1
+priv const TIME_FRESH: u8 = 2
+priv const FIX_NO_FIX: u8 = 1
+priv const FIX_FRESH: u8 = 2
+priv const TRANSPORT_RECEIVING: u8 = 1
+priv const POOR_HDOP_TENTHS: u64 = 51
+priv const ANON_ANT_NUMBER: u64 = 1
+priv const ANON_ANT_TX: u8 = 1
+
+/// One touch or physical button edge for v10 InputSource::take_edge (cap 7, op 1).
+@derive(Copy, Eq, Show)
+pub enum Edge {
+    Down(u16, u16),
+    Up,
+    Cancel,
+    Button(u8, u16),
+}
+
+/// One typed positioning observation for v10 Positioning::snapshot (cap 10, op 1).
+@derive(Copy, Eq)
+pub enum Gps {
+    Fix {
+        position: vana.sensors.Position,
+        epoch_ms: u32,
+        good: bool,
+        speed_mm_s: Option<u32>,
+        utc_ms: Option<u64>,
+    },
+    Lost,
+}
+
+pub fn Block.edge(mut b: Block, sequence: u32, at: u64, edge: Edge) -> bool needs { Sink } {
+    let w = Binary.new(b.now)
+    w.varint(sequence.to_u64())
+    w.time(at)
+    match edge {
+        .Down(x, y) => {
+            w.byte(0)
+            w.varint(x.to_u64())
+            w.varint(y.to_u64())
+        },
+        .Up => w.byte(1),
+        .Cancel => w.byte(2),
+        .Button(id, code) => {
+            w.byte(3)
+            w.byte(id)
+            w.varint(code.to_u64())
+        },
+    }
+    b.record(CAP_INPUT_SOURCE, OP_TAKE_EDGE, w)
+}
+
+pub fn Block.clock(mut b: Block, utc_ms: u64) -> bool needs { Sink } {
+    let w = Binary.new(b.now)
+    w.byte(1)
+    w.varint(utc_ms / 1000)
+    w.varint(utc_ms % 1000)
+    w.byte(0) // local_minutes: None
+    w.byte(1)
+    w.byte(0) // age_ms: Some(0)
+    w.byte(TIME_FRESH)
+    b.record(0, TAG_NETWORK_TIME, w)
+}
+
+pub fn Block.battery(mut b: Block, now: u64, report: vana.battery.Report) -> bool needs { Sink } {
+    let w = Binary.new(b.now)
+    w.byte(1) // Some(InputSnapshot)
+    match report {
+        .Level { percent, millivolts } => {
+            w.byte(OBS_FRESH)
+            w.byte(percent)
+            w.varint((millivolts ?? 0).to_u64())
+            w.time(now)
+            w.byte(OBS_UNAVAILABLE)
+        },
+        .Power(status) => {
+            w.byte(OBS_UNAVAILABLE)
+            w.byte(OBS_FRESH)
+            w.byte(status)
+            w.time(now)
+        },
+    }
+    w.bytes([0; 9]) // button_counts[3], touch_available, 5 zero counters
+    b.record(CAP_INPUT_OBSERVATION, OP_INPUT_SNAPSHOT, w)
+}
+
+priv fn write_pressure(mut b: Block, at: u64, pressure: Option<vana.sensors.Pressure>, losses: u32) -> bool needs { Sink } {
+    let w = Binary.new(b.now)
+    match pressure {
+        .Some(p) => {
+            w.byte(OBS_FRESH)
+            w.varint(p.centi_pa.to_u64())
+            w.zigzag(p.temperature_centi_c.to_i64())
+            w.time(at)
+        },
+        .None => w.byte(OBS_UNAVAILABLE),
+    }
+    w.bytes([0; 5]) // motion[2], identity, reports, invalid_reports
+    w.varint(losses.to_u64())
+    b.record(CAP_SENSORS, OP_SENSORS_SNAPSHOT, w)
+}
+
+priv fn write_ambient(mut b: Block, at: u64, ambient: Option<u16>) -> bool needs { Sink } {
+    let w = Binary.new(b.now)
+    match ambient {
+        .Some(light) => {
+            w.byte(OBS_FRESH)
+            w.varint(light.to_u64())
+            w.time(at)
+        },
+        .None => w.byte(OBS_UNAVAILABLE),
+    }
+    b.record(CAP_SENSORS, OP_SENSORS_LIGHT, w)
+}
+
+pub fn Block.sensor(mut b: Block, now: u64, report: vana.sensors.Report) -> bool needs { Sink } {
+    match report {
+        .Pressure(value) => write_pressure(mut b, now, value, 0),
+        .Ambient(value) => write_ambient(mut b, now, value),
+        .Loss => write_pressure(mut b, now, .None, 1) && write_ambient(mut b, now, .None),
+    }
+}
+
+priv fn ant_identity(mut w: Binary, kind: u8) {
+    w.byte(kind)
+    w.varint(ANON_ANT_NUMBER)
+    w.byte(ANON_ANT_TX)
+}
+
+@derive(Copy, Eq)
+pub enum AntLink { Connected, Disconnected }
+
+pub fn Block.ant_link(mut b: Block, channel: u8, kind: u8, link: AntLink, generation: u32) -> bool needs { Sink } {
+    let w = Binary.new(b.now)
+    w.byte(channel)
+    w.byte(1) // Some(ant::Snapshot)
+    w.byte(0) // scanning
+    w.byte(match link { .Connected => 2, .Disconnected => 4 })
+    w.byte(1) // selected
+    ant_identity(mut w, kind)
+    w.varint(generation.to_u64())
+    w.bytes([0; 6]) // five counters and age_ms: None
+    w.byte(1) // stale until the first packet
+    b.record(CAP_ANT, OP_ANT_CHANNELS, w)
+}
+
+pub fn Block.ant(mut b: Block, now: u64, kind: u8, data: [u8; 8], generation: u32) -> bool needs { Sink } {
+    let w = Binary.new(b.now)
+    ant_identity(mut w, kind)
+    w.bytes(data)
+    w.time(now)
+    w.varint(generation.to_u64())
+    w.byte(0) // loss_count
+    b.record(CAP_ANT, OP_ANT_TAKE_PACKET, w)
+}
+
+pub fn Block.gps(mut b: Block, now: u64, snapshot: Gps) -> bool needs { Sink } {
+    let w = Binary.new(b.now)
+    w.byte(1) // Some(positioning::Snapshot)
+    match snapshot {
+        .Fix { position, epoch_ms, good, speed_mm_s, utc_ms } => {
+            w.byte(FIX_FRESH)
+            w.byte(0) // identity: Unknown
+            w.byte(1)
+            w.zigzag(position.lat_e7.to_i64())
+            w.byte(1)
+            w.zigzag(position.lon_e7.to_i64())
+            w.byte(0) // satellites: None
+            if good {
+                w.byte(0)
+            } else {
+                w.byte(1)
+                w.varint(POOR_HDOP_TENTHS)
+            }
+            match speed_mm_s {
+                .Some(speed) => {
+                    w.byte(1)
+                    w.varint(speed.to_u64())
+                },
+                .None => w.byte(0),
+            }
+            w.byte(1)
+            w.varint(epoch_ms.to_u64())
+            w.byte(0) // utc: None
+            match utc_ms {
+                .Some(ms) => {
+                    w.byte(1)
+                    w.varint(ms)
+                },
+                .None => w.byte(0),
+            }
+            if b.now >= now {
+                w.byte(1)
+                w.varint(b.now - now)
+            } else {
+                w.byte(0)
+            }
+            w.bytes([0; 10]) // 10 receiver counters
+            w.byte(TRANSPORT_RECEIVING)
+            w.byte(0) // sequence
+            w.times(.Some(now))
+            w.times(.None) // fault_at_ms
+        },
+        .Lost => {
+            w.byte(FIX_NO_FIX)
+            w.byte(0) // identity: Unknown
+            w.bytes([0; 19]) // 9 None options + 10 zero counters
+            w.byte(TRANSPORT_RECEIVING)
+            w.byte(0) // sequence
+            w.times(.None) // received_at_ms
+            w.times(.None) // fault_at_ms
+        },
+    }
+    b.record(CAP_POSITIONING, OP_POSITIONING_SNAPSHOT, w)
+}

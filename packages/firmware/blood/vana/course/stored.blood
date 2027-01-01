@@ -1,0 +1,143 @@
+namespace vana.course
+
+pub const TURNS_MAX: u64 = 1024
+pub const TURNS_FILE_MAX: u32 = 16 + TURNS_MAX.to_u32() * 12 + 4
+
+priv const VTRN_VERSION: u8 = 2
+priv const VTRN_HEADER: u64 = 16
+priv const VTRN_RECORD: u64 = 12
+priv const VTRN_FULL: u8 = 1
+priv const TURN_TWICE: u8 = 1
+priv const TURN_CORNERED: u8 = 2
+
+@derive(Copy, Eq, Show)
+pub enum TurnKind { Left, Right, SharpLeft, SharpRight, UTurn }
+
+@derive(Copy, Eq, Show)
+pub struct Turn {
+    pub start_mm: u32,
+    pub end_mm: u32,
+    pub kind: Option<TurnKind> = .None,
+    pub twice: bool = false,
+    pub cornered: bool = false,
+    pub sparse: bool = false,
+}
+
+@derive(Eq, Show)
+pub struct Turns {
+    pub list: Vec<Turn> = [],
+    pub full: bool = false,
+}
+
+priv fn decode_kind(code: u8) -> Option<Option<TurnKind>> {
+    match code {
+        0 => .Some(.None),
+        1 => .Some(.Some(.Left)),
+        2 => .Some(.Some(.Right)),
+        3 => .Some(.Some(.SharpLeft)),
+        4 => .Some(.Some(.SharpRight)),
+        5 => .Some(.Some(.UTurn)),
+        _ => .None,
+    }
+}
+
+priv fn encode_kind(kind: Option<TurnKind>) -> u8 {
+    match kind {
+        .None => 0,
+        .Some(.Left) => 1,
+        .Some(.Right) => 2,
+        .Some(.SharpLeft) => 3,
+        .Some(.SharpRight) => 4,
+        .Some(.UTurn) => 5,
+    }
+}
+
+priv fn decode_record(bytes: [u8], at: u64) -> Option<Turn> {
+    let kind = decode_kind(bytes[at + 8])?
+    let flags = bytes[at + 9]
+    .Some(Turn {
+        start_mm: std.bytes.load_u32_le(bytes, at),
+        end_mm: std.bytes.load_u32_le(bytes, at + 4),
+        kind,
+        twice: (flags & TURN_TWICE) != 0,
+        cornered: (flags & TURN_CORNERED) != 0,
+        sparse: false,
+    })
+}
+
+/// Decode and validate a complete VTRN v2 sidecar matching `key` (the VCRS v2 CRC32).
+/// Malformed, mismatched or non-monotonic inputs return `None` without allocating.
+pub fn Turns.decode(key: u32, bytes: [u8]) -> Option<Turns> {
+    let turns = Turns {}
+    if read_turns(mut turns, key, bytes) { .Some(move turns) } else { .None }
+}
+
+priv fn validated_count(key: u32, bytes: [u8]) -> Option<u64> {
+    if bytes.len() < VTRN_HEADER + 4 || bytes.len() > TURNS_FILE_MAX.to_u64() { return .None }
+    if !std.bytes.eq(bytes[..4], b"VTRN")
+        || bytes[4] != VTRN_VERSION
+        || bytes[5].to_u64() != VTRN_HEADER
+        || bytes[6].to_u64() != VTRN_RECORD
+        || bytes[7] > VTRN_FULL
+        || std.bytes.load_u32_le(bytes, 8) != key {
+        return .None
+    }
+    let count = std.bytes.load_u16_le(bytes, 12).to_u64()
+    let end = VTRN_HEADER + count * VTRN_RECORD
+    if count > TURNS_MAX || end + 4 != bytes.len()
+        || std.hash.crc32(bytes[..end]) != std.bytes.load_u32_le(bytes, end) {
+        return .None
+    }
+    let last_start: u32 = 0
+    let last_end: u32 = 0
+    for i in 0u64..count {
+        let turn = decode_record(bytes, VTRN_HEADER + i * VTRN_RECORD)?
+        if turn.start_mm > turn.end_mm || turn.start_mm < last_start || turn.end_mm < last_end {
+            return .None
+        }
+        last_start = turn.start_mm
+        last_end = turn.end_mm
+    }
+    .Some(count)
+}
+
+priv fn read_turns(mut turns: Turns, key: u32, bytes: [u8]) -> bool {
+    let count = validated_count(key, bytes) ?? return false
+    turns.list.clear()
+    turns.list.reserve(count)
+    for i in 0u64..count {
+        let assert .Some(turn) = decode_record(bytes, VTRN_HEADER + i * VTRN_RECORD)
+        turns.list.push(turn)
+    }
+    turns.full = (bytes[7] & VTRN_FULL) != 0
+    true
+}
+
+/// Encode `turns` in VTRN v2 format for the course identified by `key`.
+/// Lists longer than `TURNS_MAX` keep the first `TURNS_MAX` entries and set the full flag.
+pub fn Turns.encode(turns: Turns, key: u32) -> Vec<u8> {
+    let count = std.num.min(turns.list.len(), TURNS_MAX)
+    let flags: u8 = if turns.full || turns.list.len() > TURNS_MAX { VTRN_FULL } else { 0 }
+    let out = std.bytes.Bytes.with_capacity(VTRN_HEADER + count * VTRN_RECORD + 4)
+    out.push_bytes(b"VTRN")
+    out.push_byte(VTRN_VERSION)
+    out.push_byte(VTRN_HEADER.to_u8())
+    out.push_byte(VTRN_RECORD.to_u8())
+    out.push_byte(flags)
+    out.push_u32_le(key)
+    out.push_u16_le(count.to_u16())
+    out.push_u16_le(0)
+    for i in 0u64..count {
+        let turn = turns.list[i]
+        let turn_flags: u8 = (if turn.twice { TURN_TWICE } else { 0 })
+            | (if turn.cornered { TURN_CORNERED } else { 0 })
+        out.push_u32_le(turn.start_mm)
+        out.push_u32_le(turn.end_mm)
+        out.push_byte(encode_kind(turn.kind))
+        out.push_byte(turn_flags)
+        out.push_u16_le(0)
+    }
+    let crc = std.hash.crc32(out)
+    out.push_u32_le(crc)
+    std.bytes.Bytes.into_vec(move out)
+}

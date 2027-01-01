@@ -1,0 +1,299 @@
+namespace vana.ui
+
+pub const PICTURE_WIDTH: u32 = 208
+pub const PICTURE_HEIGHT: u32 = 92
+
+priv const ROUTE_POINTS: u64 = 40
+priv const ROUTE_MIN_M: f32 = 100.0
+priv const STROKE_REACH4: i32 = 12
+priv const STROKE_INNER2: i64 = 64
+priv const STROKE_OUTER2: i64 = 144
+priv const DOT_R4: i32 = 28
+priv const RING_R4: i32 = 40
+priv const ROUTE_INSET: f32 = 10.0
+priv const ROUTE_MIN_X4: i32 = 40
+priv const ROUTE_MAX_X4: i32 = 792
+priv const ROUTE_MIN_Y4: i32 = 40
+priv const ROUTE_MAX_Y4: i32 = 328
+priv const BAR_SEAM: u32 = 2
+priv const BAR_RADIUS: u32 = 2
+priv const BAR_PITCH: u32 = (PICTURE_WIDTH + BAR_SEAM) / 18
+
+@derive(Copy, Eq, Show)
+pub enum PictureKind {
+    None,
+    Route,
+    Power,
+}
+
+/// Saved-ride picture prepared once when a ride finishes and painted into any
+/// `208x92` region on day or night themes with zero heap allocations.
+@derive(Eq)
+pub struct Picture {
+    priv kind: PictureKind = .None,
+    priv count: u8 = 0,
+    priv xs: [i16; 40] = [0; 40],
+    priv ys: [i16; 40] = [0; 40],
+    priv bar_h: [u8; 18] = [0; 18],
+    priv bar_z: [u8; 18] = [0; 18],
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Picture.none() -> Picture { .{} }
+
+@budget(max_heap_allocs: 0)
+pub fn Picture.kind(picture: Picture) -> PictureKind { picture.kind }
+
+@budget(max_heap_allocs: 0)
+pub fn Picture.is_some(picture: Picture) -> bool { picture.kind != .None }
+
+/// Build a route picture when the trail spans at least 100 m, else a power
+/// bar chart when power was recorded, else an empty picture.
+@budget(max_heap_allocs: 0)
+pub fn Picture.new(
+    crumbs: [vana.ride.Crumb],
+    power: vana.ride.PowerTrace,
+    profile: vana.workout.Profile,
+) -> Picture {
+    if route_span(crumbs) is .Some(span) {
+        return build_route(crumbs, span)
+    }
+    if power.powered() {
+        return build_power(power.bars(), profile)
+    }
+    Picture.none()
+}
+
+/// Paint `picture` inside the `208x92` box at `(left, top)` over a full-width
+/// RGB565 display band starting at `y`.
+@budget(max_heap_allocs: 0)
+pub fn Picture.paint(
+    picture: Picture,
+    left: u32,
+    top: u32,
+    light: bool,
+    y: u32,
+    mut pixels: [u16],
+) {
+    if picture.kind == .None || y >= HEIGHT || pixels.len() < WIDTH.to_u64() {
+        return
+    }
+    let rows = std.num.min(pixels.len() / WIDTH.to_u64(), (HEIGHT - y).to_u64())
+    let band = Band { y, rows: rows.to_u32() }
+    let theme = theme_for(light)
+    match picture.kind {
+        .None => {}
+        .Route => paint_route(picture, left, top, theme, band, mut pixels),
+        .Power => paint_power(picture, left, top, light, theme, band, mut pixels),
+    }
+}
+
+@derive(Copy)
+priv struct RouteSpan {
+    west: f32,
+    south: f32,
+    east: f32,
+    north: f32,
+}
+
+priv fn is_finite_f32(v: f32) -> bool {
+    v == v && v > -1.0e30 && v < 1.0e30
+}
+
+priv fn route_span(crumbs: [vana.ride.Crumb]) -> Option<RouteSpan> {
+    if crumbs.len() < 2 { return .None }
+    let first = crumbs[0]
+    if !is_finite_f32(first.east) || !is_finite_f32(first.north) { return .None }
+    let west = first.east
+    let east = first.east
+    let south = first.north
+    let north = first.north
+    for i in 1u64..crumbs.len() {
+        let c = crumbs[i]
+        if !is_finite_f32(c.east) || !is_finite_f32(c.north) { return .None }
+        if c.east < west { west = c.east }
+        if c.east > east { east = c.east }
+        if c.north < south { south = c.north }
+        if c.north > north { north = c.north }
+    }
+    let dx = east - west
+    let dy = north - south
+    let larger = if dx > dy { dx } else { dy }
+    if larger < ROUTE_MIN_M { return .None }
+    .Some(RouteSpan { west, south, east, north })
+}
+
+priv fn store_route_point(
+    mut pic: Picture,
+    at: u64,
+    c: vana.ride.Crumb,
+    span: RouteSpan,
+    ox: f32,
+    oy: f32,
+    scale: f32,
+) {
+    let px = ox + (c.east - span.west) * scale
+    let py = oy - (c.north - span.south) * scale
+    pic.xs[at] = std.num.clamp((px * 4.0 + 0.5).to_i32(), ROUTE_MIN_X4, ROUTE_MAX_X4).to_i16()
+    pic.ys[at] = std.num.clamp((py * 4.0 + 0.5).to_i32(), ROUTE_MIN_Y4, ROUTE_MAX_Y4).to_i16()
+}
+
+priv fn build_route(crumbs: [vana.ride.Crumb], span: RouteSpan) -> Picture {
+    let pic = Picture { kind: .Route }
+    let inner_w: f32 = PICTURE_WIDTH.to_f32() - 2.0 * ROUTE_INSET
+    let inner_h: f32 = PICTURE_HEIGHT.to_f32() - 2.0 * ROUTE_INSET
+    let across = if span.east - span.west > 1.0 { span.east - span.west } else { 1.0 }
+    let up = if span.north - span.south > 1.0 { span.north - span.south } else { 1.0 }
+    let sx = inner_w / across
+    let sy = inner_h / up
+    let scale = if sx < sy { sx } else { sy }
+    let ox = ROUTE_INSET + (inner_w - across * scale) / 2.0
+    let oy = PICTURE_HEIGHT.to_f32() - ROUTE_INSET - (inner_h - up * scale) / 2.0
+
+    let n = crumbs.len()
+    let step = std.num.max((n + ROUTE_POINTS - 2) / (ROUTE_POINTS - 1), 1u64)
+    let out: u64 = 0
+    let idx: u64 = 0
+    let last_sampled: u64 = 0
+    while idx < n && out < ROUTE_POINTS - 1 {
+        store_route_point(mut pic, out, crumbs[idx], span, ox, oy, scale)
+        last_sampled = idx
+        out += 1
+        idx += step
+    }
+    if last_sampled < n - 1 {
+        store_route_point(mut pic, out, crumbs[n - 1], span, ox, oy, scale)
+        out += 1
+    }
+    pic.count = out.to_u8()
+    pic
+}
+
+priv fn build_power(bars: vana.ride.PowerBars, profile: vana.workout.Profile) -> Picture {
+    if bars.len == 0 { return Picture.none() }
+    let most: u16 = 0
+    for i in 0u64..bars.len {
+        if bars.watts[i] > most { most = bars.watts[i] }
+    }
+    if most == 0 { return Picture.none() }
+    let pic = Picture { kind: .Power, count: bars.len.to_u8() }
+    for i in 0u64..bars.len {
+        let w = bars.watts[i]
+        let tall = std.num.max(
+            (PICTURE_HEIGHT.to_u64() * w.to_u64() / most.to_u64()).to_u32(),
+            1u32,
+        )
+        pic.bar_h[i] = std.num.min(tall, PICTURE_HEIGHT).to_u8()
+        pic.bar_z[i] = profile.power_zone(w)
+    }
+    pic
+}
+
+priv fn paint_route(
+    picture: Picture,
+    left: u32,
+    top: u32,
+    theme: Theme,
+    band: Band,
+    mut pixels: [u16],
+) {
+    let count = picture.count.to_u64()
+    if count < 2 { return }
+    let y0 = max_u32(top, band.y)
+    let y1 = min_u32(top + PICTURE_HEIGHT, band_end(band))
+    if y0 >= y1 { return }
+
+    for row in y0..y1 {
+        let py4: i32 = (4 * (row - top) + 2).to_i32()
+        let cov: [u8; 208] = [0; 208]
+        let min_x: u32 = PICTURE_WIDTH
+        let max_x: u32 = 0
+        for i in 0u64..(count - 1) {
+            let ax = picture.xs[i].to_i32()
+            let ay = picture.ys[i].to_i32()
+            let bx = picture.xs[i + 1].to_i32()
+            let by = picture.ys[i + 1].to_i32()
+            let lo_y = if ay < by { ay } else { by }
+            let hi_y = if ay > by { ay } else { by }
+            if py4 < lo_y - STROKE_REACH4 || py4 > hi_y + STROKE_REACH4 { continue }
+            let lo_x = if ax < bx { ax } else { bx }
+            let hi_x = if ax > bx { ax } else { bx }
+            let sx0_i = (lo_x - STROKE_REACH4) / 4
+            let sx1_i = (hi_x + STROKE_REACH4 + 3) / 4
+            let sx0: u32 = if sx0_i < 0 { 0 } else { min_u32(sx0_i.to_u32(), PICTURE_WIDTH) }
+            let sx1: u32 = if sx1_i < 0 { 0 } else { min_u32(sx1_i.to_u32(), PICTURE_WIDTH) }
+            let dx = bx - ax
+            let dy = by - ay
+            let len2: i64 = (dx * dx + dy * dy).to_i64()
+            for lx in sx0..sx1 {
+                let lxu = lx.to_u64()
+                if cov[lxu] == 15 { continue }
+                let px = (4 * lx + 2).to_i32() - ax
+                let py = py4 - ay
+                let d2: i64 = if len2 == 0 {
+                    (px * px + py * py).to_i64()
+                } else {
+                    let dot = px * dx + py * dy
+                    if dot <= 0 {
+                        (px * px + py * py).to_i64()
+                    } else if dot.to_i64() >= len2 {
+                        let ux = px - dx
+                        let uy = py - dy
+                        (ux * ux + uy * uy).to_i64()
+                    } else {
+                        let cross = px.to_i64() * dy.to_i64() - py.to_i64() * dx.to_i64()
+                        (cross * cross) / len2
+                    }
+                }
+                if d2 >= STROKE_OUTER2 { continue }
+                let c: u8 = if d2 <= STROKE_INNER2 {
+                    15
+                } else {
+                    (15 * (STROKE_OUTER2 - d2) / (STROKE_OUTER2 - STROKE_INNER2)).to_u8()
+                }
+                if c > cov[lxu] {
+                    cov[lxu] = c
+                    if lx < min_x { min_x = lx }
+                    if lx + 1 > max_x { max_x = lx + 1 }
+                }
+            }
+        }
+        let end_x = min_u32(max_x, WIDTH.saturating_sub(left))
+        if min_x < end_x {
+            let base: u64 = (row - band.y).to_u64() * WIDTH.to_u64()
+            for lx in min_x..end_x {
+                let c = cov[lx.to_u64()]
+                if c == 0 { continue }
+                let idx = base + (left + lx).to_u64()
+                pixels[idx] = mix565(theme.info, pixels[idx], c)
+            }
+        }
+    }
+
+    let cx4 = (4 * left).to_i32() + picture.xs[0].to_i32()
+    let cy4 = (4 * top).to_i32() + picture.ys[0].to_i32()
+    fill_disc(band, mut pixels, cx4, cy4, RING_R4, theme.bg)
+    fill_disc(band, mut pixels, cx4, cy4, DOT_R4, theme.good)
+}
+
+priv fn paint_power(
+    picture: Picture,
+    left: u32,
+    top: u32,
+    light: bool,
+    theme: Theme,
+    band: Band,
+    mut pixels: [u16],
+) {
+    let count = picture.count.to_u64()
+    if count == 0 { return }
+    if top >= band_end(band) || top + PICTURE_HEIGHT <= band.y { return }
+    let bar_w = BAR_PITCH - BAR_SEAM
+    let bottom = top + PICTURE_HEIGHT
+    for i in 0u64..count {
+        let tall = picture.bar_h[i].to_u32()
+        let bl = left + i.to_u32() * BAR_PITCH
+        let col = zone_color(picture.bar_z[i], theme, light)
+        fill_rounded(band, mut pixels, bl, bottom - tall, bl + bar_w, bottom, BAR_RADIUS, col)
+    }
+}

@@ -1,0 +1,160 @@
+namespace vana.app
+
+/// Relative 256-byte slots in Data. Program only the body or commit word.
+/// A failed program may have reached flash.
+pub service Internal {
+    fn capacity() -> u32;
+    fn read(index: u32, mut slot: [u8]) fails { MediaError };
+    fn program(index: u32, offset: u32, bytes: [u8]) fails { MediaError };
+}
+
+pub layer InternalSlots: Slots needs { Internal } {
+    fn capacity() -> u32 { Internal.capacity() }
+    fn read(index: u32, mut slot: [u8]) fails { MediaError } { Internal.read(index, mut slot)? }
+    fn program(index: u32, offset: u32, bytes: [u8]) fails { MediaError } {
+        Internal.program(index, offset, bytes)?
+    }
+}
+
+priv layer WithInternal: Storage needs { Storage, Internal } {
+    fn save_workout(record: vana.workout.Record, today: Option<vana.card.FileVersion>)
+        fails { vana.workout.HistoryError } { Storage.save_workout(record, today)? }
+    fn capacity(j: Journal) -> u32 {
+        if on_nor(j) { Internal.capacity() } else { Storage.capacity(j) }
+    }
+    fn entry(j: Journal, index: u32) -> Option<vana.record.Entry> {
+        if !on_nor(j) { return Storage.entry(j, index) }
+        if index >= j.used() { return .None }
+        let .Ok(entry) = provide { InternalSlots } { try recorded(index) } else { return .None }
+        .Some(entry)
+    }
+    fn persist(mut j: Journal, entry: vana.record.Entry) fails { MediaError } {
+        if on_nor(j) {
+            provide { InternalSlots } { program(j.cursor, entry)? }
+        } else { Storage.persist(mut j, entry)? }
+    }
+}
+
+pub layer Backed = { Drives, WithInternal }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct InternalStatus {
+    pub used: u32 = 0,
+    pub rides: u32 = 0,
+    pub open: bool = false,
+    pub invalid: u32 = 0,
+    pub recovered: Option<u32> = .None,
+    pub issue: Option<MediaError> = .None,
+}
+
+priv const START_SLOTS: u32 = 4
+
+@derive(Copy)
+priv enum Nor { Off, Pending, Inspected(InternalStatus, u32), Active(Option<u32>) }
+
+priv fn on_nor(j: Journal) -> bool { j.nor is .Active(_) }
+pub fn App.on_internal(app: App) -> bool { on_nor(app.journal) }
+
+pub fn App.internal(app: App) -> Option<InternalStatus> {
+    match app.journal.nor {
+        .Off | .Pending => .None,
+        .Inspected(status, _) => .Some(status),
+        .Active(recovered) => .Some(.{
+            used: app.used(), rides: app.rides(), open: app.journal.writer.reserve() > 0,
+            invalid: app.gaps(), recovered, issue: app.error(),
+        }),
+    }
+}
+
+/// Inspect even with a healthy card. Never replace the active recorder
+/// until the entire reservation and any recovery write have been verified.
+@inline(never)
+pub fn App.prepare_internal(mut app: App, writable: bool) needs { Internal } fails { MediaError } {
+    if !(app.journal.nor is .Pending) { fail .Busy }
+    let status = InternalStatus {}
+    let (next, first) = provide { InternalSlots } {
+        inspect_internal(mut status, writable && app.intent() == .Clear) catch {
+            error => {
+                status.issue = .Some(error)
+                (0u32, 0u32)
+            }
+        }
+    }
+    app.journal.nor = .Inspected(status, next)
+    if !app.on_card() {
+        admit(mut app.journal)
+        if app.on_internal() && status.recovered.is_some() { app.journal.recovered_from = .Some(first) }
+    }
+}
+
+priv fn admit(mut j: Journal) {
+    if j.nor is .Pending { j.nor = .Off }
+    let .Inspected(status, next) = j.nor else { return }
+    if status.issue.is_some() { return }
+    if j.card is .Some(log) && log.capacity() - log.slots() >= START_SLOTS { return }
+    j.card = .None
+    j.nor = .Active(status.recovered)
+    j.next_id = next
+    j.cursor = status.used
+    j.closed = status.rides
+    j.invalid = status.invalid
+}
+
+pub fn InternalStatus.shareable(status: InternalStatus) -> bool {
+    !status.open && (status.issue is .None | .Some(.ReadOnly | .Full))
+}
+
+pub fn inspect_read_only() -> InternalStatus needs { Internal } {
+    let status = InternalStatus {}
+    provide { InternalSlots } {
+        let _ = inspect_internal(mut status, false) catch {
+            e => { status.issue = .Some(e); (0u32, 0u32) }
+        }
+    }
+    status
+}
+
+@inline(never)
+priv fn inspect_internal(mut status: InternalStatus, writable: bool) -> (u32, u32) needs { Slots } fails { MediaError } {
+    let capacity = Slots.capacity()
+    let scan = vana.record.Scanner.new()
+    let first = 0u32
+    let slot: [u8; 256] = [255; 256]
+    for i in 0..capacity.to_u64() {
+        let index = i.to_u32()
+        Slots.read(index, mut slot)?
+        if erased(slot) { continue }
+        if index != status.used { status.issue = .Some(.Invalid) }
+        status.used = index + 1
+        let .Some(entry) = vana.record.decode(slot) else {
+            status.invalid += 1
+            if !vana.record.torn(slot) {
+                let _ = scan.accept(slot)
+                status.issue = if scan.foreign() { .Some(.Foreign) } else { .Some(.Invalid) }
+            }
+            continue
+        }
+        let bad_start = entry.kind == .Start && (status.open || entry.ride_id == 0 || entry.sequence != 0
+            || entry.active_ms != 0 || (status.rides != 0 && entry.ride_id != scan.next_ride_id()))
+        if bad_start || !scan.accept_entry(entry) {
+            status.invalid += 1
+            if status.issue.is_none() { status.issue = .Some(.Invalid) }
+            continue
+        }
+        if entry.kind == .Start { first = index }
+        if status.open && scan.open().is_none() { status.rides += 1 }
+        status.open = scan.open().is_some()
+    }
+    if status.issue is .Some(error) { fail error }
+    if !writable { fail .ReadOnly }
+    if scan.open() is .Some(open) {
+        if status.used == capacity { fail .Full }
+        program(status.used, open.terminal())?
+        status.used += 1
+        status.rides += 1
+        status.open = false
+        status.recovered = .Some(open.ride_id)
+    }
+    if capacity - status.used < START_SLOTS { fail .Full }
+    (scan.next_ride_id(), first)
+}

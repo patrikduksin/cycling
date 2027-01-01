@@ -1,0 +1,57 @@
+namespace vana.course
+
+test "only the stored turns for the current route can replace the scan" {
+    let course = Course.new()
+    assert course.turns().is_none()
+    assert course.load(VCRS)
+    assert !course.use_turns(RUST_ALL_KINDS)
+    let damaged = RUST_EMPTY_VCRS
+    damaged[19] ^= 1
+    assert !course.use_turns(damaged)
+    let assert .Some(before) = course.turns()
+    assert before.source == .Scan && before.count == 0 && !before.complete
+    find_turns(mut course, 1000)
+    let assert .Some(found) = course.turns()
+    assert found.source == .Scan && found.count == 1 && found.complete
+    assert course.use_turns(RUST_EMPTY_VCRS)
+    find_turns(mut course, 1000)
+    let assert .Some(authoritative) = course.turns()
+    assert authoritative.source == .Stored && authoritative.count == 0 && authoritative.complete
+    assert course.load(DEMO_FILE)
+    assert !course.use_turns(RUST_EMPTY_VCRS)
+    assert course.use_turns(RUST_ALL_KINDS)
+    let assert .Some(replaced) = course.turns()
+    assert replaced.source == .Stored && replaced.count == 6 && replaced.complete
+}
+
+test "a stored prefix resumes beyond the last span on a later pass" {
+    let course = Course.new()
+    assert course.load(VCRS) && course.use_turns(RUST_FULL_VCRS)
+    find_turns(mut course, 1)
+    let assert .Some(pending) = course.turns()
+    assert pending.source == .Prefix && pending.count == 1 && !pending.complete
+    find_turns(mut course, 1000)
+    let assert .Some(done) = course.turns()
+    assert done.source == .Prefix && done.count == 2 && done.complete
+    let list = course.directions.view().turns.list.view_of()
+    assert list[0].start_mm == 55000 && list[1].start_mm > list[0].end_mm
+    assert course.load(VCRS)
+    let assert .Some(reloaded) = course.turns()
+    assert reloaded.source == .Scan && reloaded.count == 0 && !reloaded.complete
+}
+
+test "a long course cannot monopolise a pass and the scan has fixed space" {
+    let before = std.perf.heap_bytes()
+    let course = Course.new()
+    assert std.perf.heap_bytes() - before <= 14 * 1024
+    let bytes = course_file(2048, 900)
+    assert course.load(bytes)
+    let started = std.perf.heap_bytes()
+    course.step(10, .None)
+    let assert .Some(initial) = course.turns()
+    assert !initial.complete && initial.count == 0
+    for i in 1u64..100 { course.step(10 + i, .None) }
+    let assert .Some(complete) = course.turns()
+    assert complete.complete && complete.count == 1
+    assert std.perf.heap_bytes() == started
+}

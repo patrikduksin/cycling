@@ -1,0 +1,199 @@
+namespace vana.workout
+
+priv const HISTORY_VERSION: u8 = 2
+priv const KEEP: u64 = 32
+priv const FINISHED: u8 = 1
+priv const DATED: u8 = 2
+priv const MEASURED: u8 = 4
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum HistoryError { Files(vana.card.FileError), Foreign, Damaged }
+
+@derive(Eq)
+pub struct Record {
+    pub journal: u8, pub ride_id: u32, pub started_utc_ms: Option<u64>,
+    pub name: Name, pub test_kind: Option<TestKind>, pub stats: Stats, pub ftp: Option<u16> = .None,
+}
+
+/// Take before the ride returns Home and resets playback.
+pub fn Workout.snapshot(w: Workout, journal: u8, ride_id: u32, started_utc_ms: Option<u64>) -> Option<Record> {
+    if w.status == .Empty || w.status == .Ready || (journal != 'i' && journal != 'b') { return .None }
+    .Some(Record {
+        journal, ride_id, started_utc_ms, name: w.plan.name, test_kind: w.plan.test_kind, stats: w.stats, ftp: w.ftp(),
+    })
+}
+
+// Rust Name::from_bytes clips to "WARMUP TEMPO WORKOUT" in both Caption faces.
+// Advances for ASCII space through tilde, from firmware_shell::rendering::font.
+priv const CAPTION: [u8; 95] = [
+    5, 5, 8, 9, 9, 14, 11, 5, 6, 6, 7, 9, 5, 7, 5, 6, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 5, 5, 9, 9, 9, 8,
+    14, 12, 11, 11, 12, 9, 9, 11, 12, 5, 6, 11, 9, 13, 12, 12, 10, 12, 11, 10, 10, 11, 11, 17, 11, 10, 10, 6, 6, 6, 9, 7,
+    5, 12, 11, 11, 12, 9, 9, 11, 12, 5, 6, 11, 9, 13, 12, 12, 10, 12, 11, 10, 10, 11, 11, 17, 11, 10, 10, 5, 5, 5, 5,
+]
+priv const SMALL_CAPTION: [u8; 95] = [
+    3, 3, 6, 6, 6, 10, 8, 3, 4, 4, 5, 6, 3, 5, 3, 4, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 3, 3, 6, 6, 6, 6,
+    10, 9, 8, 8, 9, 6, 6, 8, 9, 3, 4, 8, 6, 9, 9, 9, 7, 9, 8, 7, 7, 8, 8, 12, 8, 7, 7, 4, 4, 4, 6, 5,
+    3, 9, 8, 8, 9, 6, 6, 8, 9, 3, 4, 8, 6, 9, 9, 9, 7, 9, 8, 7, 7, 8, 8, 12, 8, 7, 7, 3, 3, 3, 3,
+]
+
+priv fn history_name(bytes: [u8]) -> Name {
+    let name = Name {}
+    let (width, small): (u16, u16) = (0, 0)
+    for i in 0..bytes.len() {
+        let c = if bytes[i] >= 32 && bytes[i] <= 126 { std.text.ascii_upper(bytes[i]) } else { ' ' }
+        let glyph = c.to_u64() - 32
+        width += CAPTION[glyph].to_u16()
+        small += SMALL_CAPTION[glyph].to_u16()
+        if width > 222 || small > 158 { break }
+        name.bytes[i] = c
+        if c != ' ' { name.len = (i + 1).to_u8() }
+    }
+    name
+}
+
+priv fn millis(ms: u64) -> u32 { std.num.min(ms, std.u32.MAX.to_u64()).to_u32() }
+
+priv fn Record.encode(r: Record) -> [u8; 70] fails { HistoryError } {
+    if r.name.len.to_u64() > NAME_BYTES { fail .Damaged }
+    let name = history_name(r.name.bytes[..r.name.len.to_u64()])
+    let b: [u8; 70] = [0; 70]
+    let _ = std.slice.copy_bytes(mut b[..4], b"VWKO")
+    b[4] = HISTORY_VERSION
+    b[6] = r.journal
+    if r.stats.finished { b[7] |= FINISHED }
+    if r.started_utc_ms is .Some(utc) {
+        b[7] |= DATED
+        std.bytes.store_u64_le_slice(mut b, 12, utc)
+    }
+    std.bytes.store_u32_le_slice(mut b, 8, r.ride_id)
+    b[20] = name.len
+    let _ = std.slice.copy_bytes(mut b[21..41], name.bytes[..name.len.to_u64()])
+    b[41] = match r.test_kind { .None => 0, .Some(.Twenty) => 1, .Some(.Ramp) => 2 }
+    std.bytes.store_u16_le_slice(mut b, 42, r.stats.steps_done)
+    std.bytes.store_u16_le_slice(mut b, 44, r.stats.steps)
+    std.bytes.store_u16_le_slice(mut b, 46, r.stats.skipped)
+    std.bytes.store_u32_le_slice(mut b, 48, millis(r.stats.targeted_ms))
+    std.bytes.store_u32_le_slice(mut b, 52, millis(r.stats.in_ms))
+    std.bytes.store_u32_le_slice(mut b, 56, millis(r.stats.under_ms))
+    std.bytes.store_u32_le_slice(mut b, 60, millis(r.stats.over_ms))
+    if r.ftp is .Some(watts) {
+        b[7] |= MEASURED
+        std.bytes.store_u16_le_slice(mut b, 64, watts)
+    }
+    let crc = std.hash.crc32(b[..66])
+    std.bytes.store_u32_le_slice(mut b, 66, crc)
+    b
+}
+
+priv fn foreign(b: [u8]) -> bool { b.len() >= 5 && b[..4] == b"VWKO" && b[4] != HISTORY_VERSION }
+
+priv fn Record.decode(b: [u8]) -> Record fails { HistoryError } {
+    if foreign(b) { fail .Foreign }
+    if b.len() != 70 || b[..4] != b"VWKO" || b[5] != 0 || b[20].to_u64() > NAME_BYTES ||
+        std.hash.crc32(b[..66]) != std.bytes.load_u32_le(b, 66) { fail .Damaged }
+    let kind: Option<TestKind> = match b[41] { 0 => .None, 1 => .Some(.Twenty), 2 => .Some(.Ramp), _ => fail .Damaged }
+    Record {
+        journal: b[6], ride_id: std.bytes.load_u32_le(b, 8),
+        started_utc_ms: if b[7] & DATED != 0 { .Some(std.bytes.load_u64_le(b, 12)) } else { .None },
+        name: history_name(b[21..21 + b[20].to_u64()]), test_kind: kind,
+        stats: Stats {
+            steps_done: std.bytes.load_u16_le(b, 42), steps: std.bytes.load_u16_le(b, 44),
+            skipped: std.bytes.load_u16_le(b, 46), finished: b[7] & FINISHED != 0,
+            targeted_ms: std.bytes.load_u32_le(b, 48).to_u64(), in_ms: std.bytes.load_u32_le(b, 52).to_u64(),
+            under_ms: std.bytes.load_u32_le(b, 56).to_u64(), over_ms: std.bytes.load_u32_le(b, 60).to_u64(),
+        },
+        ftp: if b[7] & MEASURED != 0 { .Some(std.bytes.load_u16_le(b, 64)) } else { .None },
+    }
+}
+
+priv fn history_path(journal: u8, ride_id: u32) -> std.bytes.Bytes fails { HistoryError } {
+    if journal != 'i' && journal != 'b' { fail .Files(.Name) }
+    let path = std.bytes.Bytes.new()
+    path.push_bytes(b"rides/")
+    path.push_byte(journal)
+    path.push_u64(ride_id.to_u64())
+    path.push_bytes(b".workout")
+    path
+}
+
+pub fn Record.load(journal: u8, ride_id: u32) -> Option<Record> needs { vana.card.Blocks } fails { HistoryError } {
+    let path = history_path(journal, ride_id)?
+    // Read one byte past the record to reject oversized files without a second directory scan.
+    let b: [u8; 71] = [0; 71]
+    let (n, _) = vana.card.file_read(path, 0, mut b) catch {
+        vana.card.FileError.NotFound => return .None,
+        e => fail .Files(e),
+    }
+    let record = Record.decode(b[..n])?
+    if record.journal != journal || record.ride_id != ride_id { fail .Damaged }
+    .Some(record)
+}
+
+priv fn path_of(entry: vana.card.FileEntry) -> [u8] from { entry } {
+    entry.name[..std.slice.find_index(entry.name, { c => c == 0 }).unwrap_or(40)]
+}
+
+priv fn displaced(path: [u8]) -> Option<vana.card.FileEntry> needs { vana.card.Blocks } fails { HistoryError } {
+    let dir = vana.card.file_directory() catch { e => fail .Files(e) }
+    let oldest: Option<vana.card.FileEntry> = .None
+    let count: u64 = 0
+    for entry in dir.entries {
+        let name = path_of(entry)
+        if name == path { return .Some(entry) }
+        if !std.bytes.starts_with(name, b"rides/") || !std.bytes.ends_with(name, b".workout") { continue }
+        count += 1
+        if oldest is .Some(other) && other.revision <= entry.revision { continue }
+        oldest = .Some(entry)
+    }
+    if count >= KEEP { oldest } else { .None }
+}
+
+@inline(never)
+pub fn Record.save(r: Record, today: Option<vana.card.FileVersion> = .None)
+    needs { vana.card.Blocks, vana.card.Write } fails { HistoryError } {
+    let path = history_path(r.journal, r.ride_id)?
+    let bytes = r.encode()?
+    if displaced(path)? is .Some(entry) {
+        let old = path_of(entry)
+        let head: [u8; 5] = [0; 5]
+        let (n, _) = vana.card.file_read(old, 0, mut head) catch { e => fail .Files(e) }
+        if foreign(head[..n]) { fail .Foreign }
+        if old != path.view_of() { vana.card.file_delete(old) catch { e => fail .Files(e) } }
+    }
+    let writer = vana.card.file_begin(path, bytes.len().to_u32()) catch { e => fail .Files(e) }
+    writer.write(bytes) catch { e => fail .Files(e) }
+    let _ = vana.card.FileWriter.commit(move writer, std.hash.crc32(bytes), today) catch { e => fail .Files(e) }
+}
+
+priv fn foreign_record(name: [u8]) -> bool needs { vana.card.Blocks } fails { vana.card.FileError } {
+    let head: [u8; 5] = [0; 5]
+    let (n, _) = vana.card.file_read(name, 0, mut head)?
+    foreign(head[..n])
+}
+
+pub fn foreign_history() -> bool needs { vana.card.Blocks } fails { vana.card.FileError } {
+    let dir = vana.card.file_directory()?
+    for entry in dir.entries {
+        let name = path_of(entry)
+        if std.bytes.starts_with(name, b"rides/") && std.bytes.ends_with(name, b".workout")
+            && foreign_record(name)? { return true }
+    }
+    false
+}
+
+/// Rust checks a batch for foreign records before deleting any in it.
+pub fn forget_internal() needs { vana.card.Blocks, vana.card.Write } fails { vana.card.FileError } {
+    for _ in 0..(vana.card.FILE_CAPACITY / 16) {
+        let dir = vana.card.file_directory()?
+        let batch: Vec<vana.card.FileEntry> = []
+        for entry in dir.entries {
+            let name = path_of(entry)
+            if !std.bytes.starts_with(name, b"rides/i") || !std.bytes.ends_with(name, b".workout") { continue }
+            if foreign_record(name)? { fail .Foreign }
+            batch.push(entry)
+            if batch.len() == 16 { break }
+        }
+        for entry in batch { vana.card.file_delete(path_of(entry))? }
+        if batch.len() < 16 { return }
+    }
+}

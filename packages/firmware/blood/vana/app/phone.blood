@@ -1,0 +1,38 @@
+namespace vana.app
+
+pub fn App.phone_snapshot(app: App, used: u32, capacity: u32) -> vana.phone.Snapshot {
+    .{ battery: app.battery(), profile: app.training.profile(), rider: app.rider, used, capacity }
+}
+
+pub fn App.sync_phone_time(mut app: App, mut session: vana.phone.Session) {
+    let now = app.last_ms
+    if session.take_clock() is .Some(ms) { set_clock(mut app, now, ms) }
+}
+
+/// Boot-local receipt bits follow the sixteen starts allowed on volatile
+/// media. A terminal record alone says nothing about delivery to the phone.
+pub fn App.unsaved(app: App) -> u8 {
+    if app.on_card() || app.on_internal() || app.used() == 0 { return 0 }
+    let remaining = app.rides()
+    for i in 0..16 {
+        if app.journal.saved & (1u16 << i.to_u16()) != 0 { remaining = remaining.saturating_sub(1) }
+    }
+    if app.journal.writer.reserve() > 0 || app.journal.blocked() || app.rides() == 0 {
+        remaining = remaining.saturating_add(1)
+    }
+    std.num.min(remaining, 255).to_u8()
+}
+
+pub fn App.holds_unsynced(app: App) -> bool { app.unsaved() != 0 }
+
+priv fn last_saved(app: App) -> bool {
+    let n = app.rides()
+    n > 0 && n <= 16 && (app.journal.saved & (1u16 << (n - 1).to_u16())) != 0
+}
+
+priv fn delivered(mut app: App) {
+    let n = app.rides()
+    if n == 0 || n > 16 || app.on_card() || app.on_internal() || app.journal.writer.reserve() > 0 || last_saved(app) { return }
+    app.journal.saved |= 1u16 << (n - 1).to_u16()
+    app.request_redraw()
+}

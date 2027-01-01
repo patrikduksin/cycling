@@ -1,0 +1,492 @@
+namespace vana.workout
+
+priv fn effort_rec(active_ms: u64, distance_mm: u64) -> vana.ride.Summary {
+    vana.ride.Summary { phase: .Recording, active_ms, distance_mm }
+}
+
+priv fn effort_ride_secs(mut w: Workout, mut active_ms: u64, mut dist_mm: u64, secs: u32, power_w: Option<u16>) -> Vec<Event> {
+    let out: Vec<Event> = []
+    for _ in 0u32..secs {
+        active_ms += 1000
+        dist_mm += 8000
+        if w.step_with(effort_rec(active_ms, dist_mm), .Some(.Sample), Reading { power_w }) is .Some(ev) {
+            out.push(ev)
+        }
+    }
+    out
+}
+
+/// Exact Rust `vana-domain/src/workout/fixtures.rs::FTP_TWENTY` plan.
+priv fn ftp_twenty_plan() -> Plan {
+    let assert .Ok(plan) = try Plan.build("FTP TEST 20 MIN", [
+        Step { intensity: .Warmup, length: .Time(600), target: .Ftp { low: 50, high: 65 } },
+        Step { intensity: .Work, length: .Time(60), target: .Ftp { low: 100, high: 110 }, note: Name.from_str("FAST SPIN") },
+        Step { intensity: .Recovery, length: .Time(60), target: .Ftp { low: 45, high: 55 } },
+        Step { intensity: .Warmup, length: .Time(180), target: .Ftp { low: 50, high: 60 } },
+        Step { intensity: .Work, length: .Time(300), target: .Ftp { low: 100, high: 110 }, note: Name.from_str("BLOW OUT") },
+        Step { intensity: .Recovery, length: .Time(300), target: .Ftp { low: 45, high: 55 } },
+        Step { intensity: .Test, length: .Time(1200), target: .Free, note: Name.from_str("ALL OUT, EVEN PACE") },
+        Step { intensity: .Cooldown, length: .Time(600), target: .Ftp { low: 40, high: 55 } },
+    ], [Block { first: 1, len: 2, count: 3 }], .Some(.Twenty))
+    plan
+}
+
+priv fn skip_to_test(mut w: Workout) {
+    while !w.done() && w.view().intensity != .Test {
+        let _ = w.skip()
+    }
+    assert w.view().intensity == .Test
+}
+
+test "FTP_TWENTY offers 95 percent of 20-minute mean, matches Rust player.rs" {
+    let w = Workout.new()
+    let assert .Ok(_) = try w.load(ftp_twenty_plan())
+    assert w.ftp().is_none()
+    let _ = w.step(effort_rec(0, 0), .Some(.Start))
+    skip_to_test(mut w)
+    assert w.ftp().is_none()
+
+    let (ms, mm): (u64, u64) = (0, 0)
+    let _ = effort_ride_secs(mut w, mut ms, mut mm, 10 * 60, .Some(250))
+    assert w.ftp().is_none()
+    let _ = effort_ride_secs(mut w, mut ms, mut mm, 10 * 60 - 1, .Some(270))
+    assert w.ftp().is_none() && w.view().intensity == .Test
+
+    let evs = effort_ride_secs(mut w, mut ms, mut mm, 1, .Some(270))
+    assert evs.len() == 1 && evs[0] == .Started(11)
+    assert w.view().intensity == .Cooldown && !w.done()
+    assert w.ftp() == .Some(247)
+
+    let _ = effort_ride_secs(mut w, mut ms, mut mm, 10 * 60, .Some(100))
+    assert w.done() && w.ftp() == .Some(247)
+    let _ = effort_ride_secs(mut w, mut ms, mut mm, 5, .Some(400))
+    assert w.view().reading == .Some(400) && w.ftp() == .Some(247)
+}
+
+test "cut-short, skipped, extended and non-timed Twenty tests match Rust" {
+    let w = Workout.new()
+    let assert .Ok(_) = try w.load(ftp_twenty_plan())
+    skip_to_test(mut w)
+    let (ms, mm): (u64, u64) = (0, 0)
+    let _ = effort_ride_secs(mut w, mut ms, mut mm, 600, .Some(300))
+    let _ = w.skip()
+    assert w.ftp().is_none()
+
+    let w2 = Workout.new()
+    let assert .Ok(_) = try w2.load(ftp_twenty_plan())
+    let _ = w2.step(effort_rec(0, 0), .Some(.Start))
+    skip_to_test(mut w2)
+    let (ms2, mm2): (u64, u64) = (0, 0)
+    let _ = effort_ride_secs(mut w2, mut ms2, mut mm2, 1199, .Some(280))
+    assert w2.step(effort_rec(ms2, mm2), .Some(.Lap)) == .Some(.Started(11))
+    assert w2.ftp().is_none()
+
+    let w3 = Workout.new()
+    let assert .Ok(_) = try w3.load(ftp_twenty_plan())
+    let _ = w3.step(effort_rec(0, 0), .Some(.Start))
+    skip_to_test(mut w3)
+    let (ms3, mm3): (u64, u64) = (0, 0)
+    let _ = effort_ride_secs(mut w3, mut ms3, mut mm3, 1199, .Some(260))
+    ms3 += 1000
+    mm3 += 8000
+    assert w3.step_with(effort_rec(ms3, mm3), .Some(.Lap), Reading { power_w: .Some(260) }) == .Some(.Started(11))
+    assert w3.view().intensity == .Cooldown && w3.ftp() == .Some(247)
+
+    let w4 = Workout.new()
+    let assert .Ok(_) = try w4.load(ftp_twenty_plan())
+    skip_to_test(mut w4)
+    assert w4.extend()
+    let (ms4, mm4): (u64, u64) = (0, 0)
+    let _ = effort_ride_secs(mut w4, mut ms4, mut mm4, 1200, .Some(260))
+    assert w4.view().intensity == .Test && w4.ftp().is_none()
+    let _ = effort_ride_secs(mut w4, mut ms4, mut mm4, 60, .Some(260))
+    assert w4.view().intensity == .Cooldown && w4.ftp() == .Some(247)
+
+    let w5 = Workout.new()
+    let assert .Ok(_) = try w5.load(ftp_twenty_plan())
+    skip_to_test(mut w5)
+    assert w5.extend()
+    let (ms5, mm5): (u64, u64) = (0, 0)
+    let _ = effort_ride_secs(mut w5, mut ms5, mut mm5, 1230, .Some(260))
+    let _ = w5.skip()
+    assert w5.ftp().is_none()
+
+    let assert .Ok(open_twenty) = try Plan.build("OPEN 20", [
+        Step { intensity: .Test, length: .Open, target: .Free },
+    ], [], .Some(.Twenty))
+    let wo = Workout.new()
+    let assert .Ok(_) = try wo.load(open_twenty)
+    let (mso, mmo): (u64, u64) = (0, 0)
+    let _ = effort_ride_secs(mut wo, mut mso, mut mmo, 1200, .Some(260))
+    let _ = wo.skip()
+    assert wo.ftp().is_none()
+
+    let assert .Ok(dist_twenty) = try Plan.build("DIST 20", [
+        Step { intensity: .Test, length: .Distance(100), target: .Free },
+    ], [], .Some(.Twenty))
+    let wd = Workout.new()
+    let assert .Ok(_) = try wd.load(dist_twenty)
+    let _ = wd.step_with(effort_rec(10_000, 100_000), .Some(.Sample), Reading { power_w: .Some(260) })
+    assert wd.done() && wd.ftp().is_none()
+}
+
+test "Twenty rounding, FTP bounds, raw-vs-3s power, dropouts and multi-step splits match Rust" {
+    // Two-step rounding: 1s @ 249W + 1s @ 250W -> avg = round_half_up(249.5) = 250 -> 95% = round_half_up(237.5) = 238
+    // (one-step 249.5 * 0.95 = 237.025 would have produced 237).
+    let assert .Ok(short2) = try Plan.build("TWO", [
+        Step { intensity: .Test, length: .Time(2), target: .Free },
+    ], [], .Some(.Twenty))
+    let w = Workout.new()
+    let assert .Ok(_) = try w.load(short2)
+    let _ = w.step_with(effort_rec(1000, 8000), .Some(.Sample), Reading { power_w: .Some(249) })
+    let _ = w.step_with(effort_rec(2000, 16000), .Some(.Sample), Reading { power_w: .Some(250) })
+    assert w.done() && w.ftp() == .Some(238)
+
+    // Raw instantaneous power (not 3s average): 1s @ 200W + 1s @ 400W -> raw avg 300 -> 285
+    // (3s smoothed would have averaged 200 and 300 -> 250 -> 238).
+    let wr = Workout.new()
+    let assert .Ok(_) = try wr.load(short2)
+    let _ = wr.step_with(effort_rec(1000, 8000), .Some(.Sample), Reading { power_w: .Some(200) })
+    let _ = wr.step_with(effort_rec(2000, 16000), .Some(.Sample), Reading { power_w: .Some(400) })
+    assert wr.done() && wr.ftp() == .Some(285)
+
+    let bounds: [(u16, Option<u16>); 4] = [(52, .None), (53, .Some(50)), (632, .Some(600)), (633, .None)]
+    for (watts, want) in bounds {
+        let wb = Workout.new()
+        let assert .Ok(_) = try wb.load(short2)
+        let (ms, mm): (u64, u64) = (0, 0)
+        let _ = effort_ride_secs(mut wb, mut ms, mut mm, 2, .Some(watts))
+        assert wb.ftp() == want
+    }
+
+    let wdrop = Workout.new()
+    let assert .Ok(_) = try wdrop.load(short2)
+    let _ = wdrop.step_with(effort_rec(1000, 8000), .Some(.Sample), Reading { power_w: .Some(300) })
+    let _ = wdrop.step_with(effort_rec(2000, 16000), .Some(.Sample), Reading { power_w: .None })
+    assert wdrop.done() && wdrop.ftp() == .Some(143)
+
+    let wzero = Workout.new()
+    let assert .Ok(_) = try wzero.load(short2)
+    let _ = wzero.step(effort_rec(1000, 8000), .Some(.Sample))
+    let _ = wzero.step(effort_rec(2000, 16000), .Some(.Sample))
+    assert wzero.done() && wzero.ftp().is_none()
+
+    let assert .Ok(tri) = try Plan.build("SPLIT", [
+        Step { intensity: .Warmup, length: .Time(2), target: .Free },
+        Step { intensity: .Test, length: .Time(4), target: .Free },
+        Step { intensity: .Cooldown, length: .Time(2), target: .Free },
+    ], [], .Some(.Twenty))
+    let ws = Workout.new()
+    let assert .Ok(_) = try ws.load(tri)
+    let _ = ws.step_with(effort_rec(1000, 8000), .Some(.Sample), Reading { power_w: .Some(100) })
+    let _ = ws.step_with(effort_rec(4000, 32000), .Some(.Sample), Reading { power_w: .Some(200) })
+    assert ws.view().intensity == .Test && ws.ftp().is_none()
+    let _ = ws.step_with(effort_rec(7000, 56000), .Some(.Sample), Reading { power_w: .Some(300) })
+    assert ws.view().intensity == .Cooldown && ws.ftp() == .Some(238)
+}
+
+test "FTP_RAMP failure, rider skip, ridden-time window and power dropouts match Rust" {
+    let ramp = Workout.from_preset(.FtpRamp)
+    assert ramp.set_profile(Profile { ftp_watts: 250, lthr_bpm: 170 })
+    let _ = ramp.skip()
+    let (ms, mm): (u64, u64) = (0, 0)
+    for stage in 0u16..8 {
+        assert effort_ride_secs(mut ramp, mut ms, mut mm, 60, .Some(125 + 15 * stage)).is_empty()
+    }
+    assert ramp.ftp().is_none()
+    let ended = false
+    for _ in 0u32..20 {
+        let evs = effort_ride_secs(mut ramp, mut ms, mut mm, 1, .Some(200))
+        if evs.len() > 0 && evs[0] == .Finished { ended = true; break }
+    }
+    assert ended && ramp.done() && ramp.ftp() == .Some(173)
+
+    // Rust: a_ramp_stopped_by_the_rider_still_counts
+    let short_ramp = Workout.from_preset(.FtpRamp)
+    let _ = short_ramp.skip()
+    let (ms2, mm2): (u64, u64) = (0, 0)
+    let _ = effort_ride_secs(mut short_ramp, mut ms2, mut mm2, 59, .Some(200))
+    assert short_ramp.skip() == .Some(.Finished)
+    assert short_ramp.ftp().is_none()
+
+    let long_ramp = Workout.from_preset(.FtpRamp)
+    assert long_ramp.set_profile(Profile { ftp_watts: 250, lthr_bpm: 170 })
+    let _ = long_ramp.skip()
+    let (ms3, mm3): (u64, u64) = (0, 0)
+    for stage in 0u16..10 {
+        let _ = effort_ride_secs(mut long_ramp, mut ms3, mut mm3, 60, .Some(125 + 15 * stage))
+    }
+    assert long_ramp.skip() == .Some(.Finished)
+    assert long_ramp.ftp() == .Some(195)
+
+    // Rust: the_ramp_minute_follows_ridden_time_not_updates
+    let coarse = Workout.from_preset(.FtpRamp)
+    let _ = coarse.skip()
+    let (ms4, mm4): (u64, u64) = (0, 0)
+    for _ in 0u32..20 {
+        ms4 += 3000
+        mm4 += 24_000
+        let _ = coarse.step_with(effort_rec(ms4, mm4), .Some(.Sample), Reading { power_w: .Some(110) })
+    }
+    assert coarse.skip() == .Some(.Finished)
+    assert coarse.ftp() == .Some(83)
+
+    let fine = Workout.from_preset(.FtpRamp)
+    let _ = fine.skip()
+    let (ms5, mm5): (u64, u64) = (0, 0)
+    for _ in 0u32..239 {
+        ms5 += 250
+        mm5 += 2000
+        let _ = fine.step_with(effort_rec(ms5, mm5), .Some(.Sample), Reading { power_w: .Some(200) })
+    }
+    let fine_early = fine.clone()
+    let _ = fine_early.skip()
+    assert fine_early.ftp().is_none()
+    ms5 += 250
+    mm5 += 2000
+    let _ = fine.step_with(effort_rec(ms5, mm5), .Some(.Sample), Reading { power_w: .Some(200) })
+    let _ = fine.skip()
+    assert fine.ftp() == .Some(150)
+
+    // Rust: a_power_dropout_does_not_end_the_ramp (and preserves prior best_minute).
+    let drop = Workout.from_preset(.FtpRamp)
+    let _ = drop.skip()
+    let (ms6, mm6): (u64, u64) = (0, 0)
+    let _ = effort_ride_secs(mut drop, mut ms6, mut mm6, 90, .Some(150))
+    assert effort_ride_secs(mut drop, mut ms6, mut mm6, 30, .None).is_empty()
+    assert !drop.done() && drop.view().position == 1 && drop.ftp().is_none()
+    assert drop.skip() == .Some(.Finished)
+    assert drop.ftp() == .Some(113)
+}
+
+test "Ramp dropout freezes ramp_low_ms after 3s window drains, recovery resets it, and bounds apply" {
+    // 60s at 200W (stage 0=108W, stage 1=121W at default FTP 215W), then 5s at 50W:
+    // 1st low second has 3s mean (200+200+50)/3=150W >= 90% of 121W -> ramp_low_ms=0;
+    // next 4 seconds are under 90% -> ramp_low_ms=4s.
+    // Then 20s dropout: 2 more seconds retain 50W in Power3s -> ramp_low_ms=6s, then Power3s is None so ramp_low_ms freezes.
+    // Then 3s low -> 9s (still running), 4th low second -> 10s (fails with best_minute 200 -> 150).
+    let w = Workout.from_preset(.FtpRamp)
+    let _ = w.skip()
+    let (ms, mm): (u64, u64) = (0, 0)
+    let _ = effort_ride_secs(mut w, mut ms, mut mm, 60, .Some(200))
+    assert effort_ride_secs(mut w, mut ms, mut mm, 5, .Some(50)).is_empty()
+    assert effort_ride_secs(mut w, mut ms, mut mm, 20, .None).is_empty()
+    assert !w.done()
+    assert effort_ride_secs(mut w, mut ms, mut mm, 3, .Some(50)).is_empty()
+    assert !w.done()
+    let evs = effort_ride_secs(mut w, mut ms, mut mm, 1, .Some(50))
+    assert evs.len() == 1 && evs[0] == .Finished && w.done() && w.ftp() == .Some(150)
+
+    let rec = Workout.from_preset(.FtpRamp)
+    let _ = rec.skip()
+    let (ms2, mm2): (u64, u64) = (0, 0)
+    let _ = effort_ride_secs(mut rec, mut ms2, mut mm2, 60, .Some(200))
+    assert effort_ride_secs(mut rec, mut ms2, mut mm2, 9, .Some(50)).is_empty()
+    assert effort_ride_secs(mut rec, mut ms2, mut mm2, 3, .Some(200)).is_empty()
+    assert effort_ride_secs(mut rec, mut ms2, mut mm2, 9, .Some(50)).is_empty()
+    assert !rec.done()
+
+    // Ramp minute uses raw instantaneous power (not 3s average): 59s @ 200W + 1s @ 500W
+    // -> raw sum 12300 -> mean 205 -> 75% = 154 (3s smoothed on sec 60 would give 300 -> sum 12100 -> 202 -> 152).
+    let raw_ramp = Workout.from_preset(.FtpRamp)
+    let _ = raw_ramp.skip()
+    let (msr, mmr): (u64, u64) = (0, 0)
+    let _ = effort_ride_secs(mut raw_ramp, mut msr, mut mmr, 59, .Some(200))
+    let _ = effort_ride_secs(mut raw_ramp, mut msr, mut mmr, 1, .Some(500))
+    let _ = raw_ramp.step_with(effort_rec(msr, mmr), .Some(.Sample), Reading { power_w: .Some(900) })
+    assert raw_ramp.skip() == .Some(.Finished)
+    assert raw_ramp.ftp() == .Some(154)
+
+    let assert .Ok(ramp_cd) = try Plan.build("RAMP CD", [
+        Step { intensity: .Test, length: .Open, target: .Ramp { start: 100, step: 20, every: 60 } },
+        Step { intensity: .Cooldown, length: .Time(300), target: .Free },
+    ], [], .Some(.Ramp))
+    let wrc = Workout.new()
+    let assert .Ok(_) = try wrc.load(ramp_cd)
+    let (msrc, mmrc): (u64, u64) = (0, 0)
+    let _ = effort_ride_secs(mut wrc, mut msrc, mut mmrc, 60, .Some(200))
+    assert wrc.ftp().is_none()
+    assert wrc.skip() == .Some(.Started(1))
+    assert wrc.view().intensity == .Cooldown && wrc.ftp() == .Some(150)
+    let _ = effort_ride_secs(mut wrc, mut msrc, mut mmrc, 60, .Some(400))
+    let _ = wrc.step(vana.ride.Summary { phase: .Paused, active_ms: msrc, distance_mm: mmrc }, .Some(.Pause))
+    let _ = wrc.step(vana.ride.Summary { phase: .Done, active_ms: msrc, distance_mm: mmrc }, .Some(.Finish))
+    assert !wrc.stats().finished && wrc.ftp() == .Some(150)
+
+    let assert .Ok(abs_ramp) = try Plan.build("ABS RAMP", [
+        Step { intensity: .Test, length: .Open, target: .Ramp { start: 100, step: 20, every: 60 } },
+    ], [], .Some(.Ramp))
+    let bounds: [(u16, Option<u16>); 4] = [(65, .None), (66, .Some(50)), (800, .Some(600)), (801, .None)]
+    for (watts, want) in bounds {
+        let wb = Workout.new()
+        let assert .Ok(_) = try wb.load(abs_ramp)
+        let (msb, mmb): (u64, u64) = (0, 0)
+        msb += 60_000
+        mmb += 480_000
+        let _ = wb.step_with(effort_rec(msb, mmb), .Some(.Sample), Reading { power_w: .Some(watts) })
+        if !wb.done() { let _ = wb.skip() }
+        assert wb.ftp() == want
+    }
+}
+
+test "regular workouts never produce FTP and non-test Ramp steps never auto-fail" {
+    let presets: [Preset; 3] = [.Vo2Max, .Threshold, .Endurance]
+    for preset in presets {
+        let w = Workout.from_preset(preset)
+        let (ms, mm): (u64, u64) = (0, 0)
+        while !w.done() {
+            let _ = effort_ride_secs(mut w, mut ms, mut mm, 60, .Some(250))
+            assert w.ftp().is_none()
+        }
+        assert w.ftp().is_none()
+    }
+
+    let assert .Ok(reg_ramp) = try Plan.build("REG RAMP", [
+        Step { intensity: .Test, length: .Open, target: .Ramp { start: 200, step: 20, every: 60 } },
+        Step { intensity: .Test, length: .Time(60), target: .Free },
+    ], [], .None)
+    let w = Workout.new()
+    let assert .Ok(_) = try w.load(reg_ramp)
+    let (ms, mm): (u64, u64) = (0, 0)
+    let _ = effort_ride_secs(mut w, mut ms, mut mm, 90, .Some(50))
+    assert !w.done() && w.view().position == 0 && w.ftp().is_none()
+    let _ = w.skip()
+    let _ = effort_ride_secs(mut w, mut ms, mut mm, 60, .Some(250))
+    assert w.done() && w.ftp().is_none()
+}
+
+test "live Ride integration: simulator 10ms ticks, pauses, early endings and restarts" {
+    let w = Workout.from_preset(.FtpRamp)
+    assert w.set_profile(Profile { ftp_watts: 250, lthr_bpm: 170 })
+    let ride = vana.ride.Ride.new()
+    let speed = vana.ride.Motion.Measured(.Wheel, 8000)
+
+    let m0 = ride.step(0, .Act, speed, false)
+    let _ = w.step(ride.summary(), m0)
+    let _ = w.skip()
+
+    let now: u64 = 0
+    for _ in 0u32..6000 {
+        now += 10
+        let mk = ride.step(now, .Tick, speed, false)
+        if mk == .Some(.Sample) { w.sample(Reading { power_w: .Some(240) }) }
+        let _ = w.step(ride.summary(), mk)
+    }
+    assert w.ftp().is_none() && !w.done()
+
+    let pm = ride.step(now, .Act, speed, false)
+    let _ = w.step(ride.summary(), pm)
+    assert w.view().status == .Paused && w.ftp().is_none()
+    for _ in 0u32..20 {
+        now += 1000
+        let mk = ride.step(now, .Tick, speed, false)
+        let _ = w.step(ride.summary(), mk)
+    }
+    assert w.view().status == .Paused && w.ftp().is_none()
+
+    let w_early = w.clone()
+    let ride_early = ride.clone()
+    let _ = ride_early.step(now + 100, .Back, speed, false)
+    let _ = w_early.step(ride_early.summary(), .None)
+    let fin_early = ride_early.step(now + 200, .Act, speed, false)
+    let _ = w_early.step(ride_early.summary(), fin_early)
+    assert ride_early.summary().phase == .Done && w_early.ftp().is_none()
+
+    let rm = ride.step(now, .Act, speed, false)
+    let _ = w.step(ride.summary(), rm)
+    now += 4000
+    let lap_mk = ride.step(now, .Back, speed, false)
+    assert lap_mk == .Some(.Lap)
+    let _ = w.step(ride.summary(), lap_mk)
+    assert w.done() && w.ftp() == .Some(180)
+
+    let _ = w.step(ride.summary(), ride.step(now + 100, .Act, speed, false))
+    let _ = w.step(ride.summary(), ride.step(now + 200, .Back, speed, false))
+    let fin_mk = ride.step(now + 300, .Act, speed, false)
+    let _ = w.step(ride.summary(), fin_mk)
+    assert ride.summary().phase == .Done && w.ftp() == .Some(180)
+
+    let _ = ride.step(now + 400, .Act, speed, false)
+    assert ride.summary().phase == .Home
+    let _ = w.step(ride.summary(), .None)
+    assert w.view().status == .Ready && w.ftp().is_none()
+
+    let m2 = ride.step(now + 1000, .Act, speed, false)
+    let _ = w.step(ride.summary(), m2)
+    let _ = w.skip()
+    let t2 = now + 1000
+    for _ in 0u32..60 {
+        t2 += 1000
+        let mk = ride.step(t2, .Tick, speed, false)
+        let _ = w.step_with(ride.summary(), mk, Reading { power_w: .Some(160) })
+    }
+    let _ = w.skip()
+    assert w.ftp() == .Some(120)
+
+    let _ = w.step(effort_rec(0, 0), .Some(.Start))
+    assert w.ftp().is_none() && w.view().position == 0
+
+    let wt = Workout.new()
+    let assert .Ok(_) = try wt.load(ftp_twenty_plan())
+    let rt = vana.ride.Ride.new()
+    let _ = wt.step(rt.summary(), rt.step(0, .Act, speed, false))
+    skip_to_test(mut wt)
+    let tt: u64 = 0
+    for _ in 0u32..1200 {
+        tt += 1000
+        let mk = rt.step(tt, .Tick, speed, false)
+        let _ = wt.step_with(rt.summary(), mk, Reading { power_w: .Some(260) })
+    }
+    assert wt.view().intensity == .Cooldown && wt.ftp() == .Some(247)
+    let _ = wt.step(rt.summary(), rt.step(tt + 100, .Act, speed, false))
+    let _ = wt.step(rt.summary(), rt.step(tt + 200, .Back, speed, false))
+    let _ = wt.step(rt.summary(), rt.step(tt + 300, .Act, speed, false))
+    assert rt.summary().phase == .Done && !wt.stats().finished && wt.ftp() == .Some(247)
+
+    let wc = wt.clone()
+    wc.clear()
+    assert wc.ftp().is_none()
+    let ws2 = wt.clone()
+    ws2.select(.Vo2Max)
+    assert ws2.ftp().is_none()
+
+    let wb = Workout.from_preset(.FtpRamp)
+    let _ = wb.step(effort_rec(0, 0), .Some(.Start))
+    let _ = wb.skip()
+    let _ = wb.step_with(effort_rec(30_000, 240_000), .Some(.Sample), Reading { power_w: .Some(200) })
+    let _ = wb.step_with(effort_rec(10_000, 80_000), .Some(.Sample), Reading { power_w: .Some(200) })
+    let _ = wb.step_with(effort_rec(40_000, 320_000), .Some(.Sample), Reading { power_w: .Some(200) })
+    let _ = wb.skip()
+    assert wb.ftp() == .Some(150)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn effort_hot_path_zero_alloc(mut w: Workout, twenty: Plan) -> (Option<u16>, Option<u16>) {
+    w.select(.FtpRamp)
+    let _ = w.step(effort_rec(0, 0), .Some(.Start))
+    let _ = w.skip()
+    let ms: u64 = 0
+    for _ in 0u32..60 {
+        ms += 1000
+        let _ = w.step_with(effort_rec(ms, ms * 8), .Some(.Sample), Reading { power_w: .Some(220) })
+    }
+    let _ = w.skip()
+    let ramp_ftp = w.ftp()
+
+    let _ = try w.load(twenty)
+    let _ = w.step(effort_rec(0, 0), .Some(.Start))
+    let _ = w.step_with(effort_rec(1000, 8000), .Some(.Sample), Reading { power_w: .Some(260) })
+    let _ = w.step_with(effort_rec(2000, 16000), .Some(.Sample), Reading { power_w: .Some(260) })
+    let twenty_ftp = w.ftp()
+    let _ = w.step(vana.ride.Summary { phase: .Home }, .None)
+    (ramp_ftp, twenty_ftp)
+}
+
+test "FTP effort measurement and estimation allocate zero heap memory" {
+    let assert .Ok(short_twenty) = try Plan.build("T2", [
+        Step { intensity: .Test, length: .Time(2), target: .Free },
+    ], [], .Some(.Twenty))
+    let w = Workout.new()
+    let (ramp_ftp, twenty_ftp) = effort_hot_path_zero_alloc(mut w, short_twenty)
+    assert ramp_ftp == .Some(165) && twenty_ftp == .Some(247) && w.ftp().is_none()
+}

@@ -1,0 +1,94 @@
+namespace vana.app
+
+test "reject off-panel or multi-contact reports and wait for lift before acting" {
+    let touch = Touch.new()
+    let down: [u8; 7] = [6, 10, 16, 0, 0, 1, 0xab]
+    let up: [u8; 7] = [0, 0, 0, 0, 0, 0, 0xab]
+    assert contact(down) == .Down { x: 160, y: 256 }
+    assert touch.push(0, contact(down), .Home).is_none()
+    assert touch.push(30, contact(down), .Home).is_none()
+    assert touch.push(60, contact(up), .Home) == .Some(.Button(.Act))
+    assert touch.push(90, contact(up), .Home).is_none()
+    down[5] = 2
+    assert contact(down) == .Invalid
+    down[5] = 1
+    down[1] = 15
+    assert contact(down) == .Invalid
+    assert contact(down[..6]) == .Invalid
+}
+
+test "only the right confirmation target can end a ride" {
+    for x in 0..240 {
+        let touch = Touch.new()
+        assert touch.push(0, .Down { x: x.to_u16(), y: 270 }, .Confirm).is_none()
+        let event = touch.push(50, .Up, .Confirm)
+        assert (event == .Some(.Button(.Act))) == (x >= 123 && x < 234)
+    }
+}
+
+test "ride actions share their visible buttons and the two C606 key cues" {
+    for (x, y) in [(6u16, 262u16), (116, 306), (22, 319), (81, 307)] {
+        assert vana.ui.pause_at(x, y) == .Some(.Move)
+    }
+    for (x, y) in [(123u16, 262u16), (233, 306), (157, 307), (216, 319)] {
+        assert vana.ui.pause_at(x, y) == .Some(.Act)
+    }
+    for (x, y) in [(5u16, 280u16), (234, 280), (117, 300), (122, 300), (140, 261),
+                   (156, 307), (217, 307), (190, 320), (21, 319), (82, 319)] {
+        assert vana.ui.pause_at(x, y).is_none()
+    }
+}
+
+test "a lift after a button changed the screen cannot confirm a ride" {
+    let touch = Touch.new()
+    let down = Contact.Down { x: 130, y: 270 }
+    assert touch.push(0, down, .Paused).is_none()
+    assert touch.push(30, down, .Confirm).is_none()
+    assert touch.push(60, .Up, .Confirm).is_none()
+    assert touch.push(90, down, .Confirm).is_none()
+    assert touch.push(120, .Down { x: 119, y: 270 }, .Confirm).is_none()
+    assert touch.push(150, .Up, .Confirm).is_none()
+}
+
+test "a repeated D000 acknowledgement is neither a tap nor an I2C error" {
+    let ack: [u8; 7] = [0xab, 10, 16, 0, 0, 1, 0xab]
+    let touch = Touch.new()
+    let down = Contact.Down { x: 160, y: 256 }
+    assert contact(ack) == .Idle
+    assert touch.push(0, down, .Home).is_none()
+    assert touch.push(30, contact(ack), .Home).is_none()
+    assert touch.push(60, .Up, .Home) == .Some(.Button(.Act))
+    for interrupted in [Contact.Idle, Contact.Invalid] {
+        assert touch.push(100, down, .Home).is_none()
+        assert touch.push(351, interrupted, .Home).is_none()
+        assert touch.push(380, .Up, .Home).is_none()
+    }
+}
+
+test "a claimed drag cannot become a workout tap or a map hold on returning" {
+    for surface in [Surface.Step(0, false), .Ride(.Map)] {
+        let touch = Touch.new()
+        let origin = Contact.Down { x: 65, y: 170 }
+        let age: u64 = if surface == .Ride(.Map) { 1000 } else { 600 }
+        for point in [origin, .Down { x: 75, y: 170 }, .Down { x: 65, y: 186 }] {
+            assert push_contact(mut touch, 0, origin, .Recording, surface).is_none()
+            assert push_contact(mut touch, 30, point, .Recording, surface).is_none()
+            assert push_contact(mut touch, 60, origin, .Recording, surface).is_none()
+            let result = push_contact(mut touch, age, .Up, .Recording, surface)
+            if point != origin { assert result.is_none() }
+            else if surface == .Ride(.Map) { assert result == .Some(.CourseOff) }
+            else { assert result == .Some(.Extend(0)) }
+        }
+    }
+}
+
+test "vertical travel spends a ride contact and a late swipe cannot turn a page" {
+    for (y, age) in [(176u16, 100u64), (160, 1001), (175, 1000)] {
+        let touch = Touch.new()
+        let _ = push_contact(mut touch, 0, .Down { x: 160, y: 160 }, .Recording, .Ride(.Main))
+        let _ = push_contact(mut touch, 20, .Down { x: 160, y }, .Recording, .Ride(.Main))
+        let _ = push_contact(mut touch, 50, .Down { x: 40, y: 160 }, .Recording, .Ride(.Main))
+        let result = push_contact(mut touch, age, .Up, .Recording, .Ride(.Main))
+        if y == 175 { assert result == .Some(.Swipe(.Next)) } else { assert result.is_none() }
+    }
+}

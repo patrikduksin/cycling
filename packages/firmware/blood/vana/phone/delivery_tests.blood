@@ -1,0 +1,94 @@
+namespace vana.phone
+
+@derive(Eq, Hash)
+priv struct State {
+    priv session: Session,
+    priv attempts: u32 = 0,
+    priv expected: Option<u32> = .None,
+    priv saved: bool = false,
+    priv broken: bool = false,
+}
+
+@derive(Copy, Eq, Show)
+priv enum Action { Get(Fault), Ack(u32), BadCrc, Denied }
+
+@derive(Copy)
+priv struct Model { priv false_finish: bool = false }
+
+impl verify.Named<Action> for Model {
+    fn action_name(_m: Self, action: Action) -> str { "$action" }
+}
+
+impl verify.Model<State, Action> for Model {
+    fn init(_m: Self, mut out: Vec<State>) {
+        provide { Journal } {
+            let assert .Ok(session) = try Session.latest(.Internal, 15, 7)
+            out.push(.{ session })
+        }
+    }
+
+    fn actions(_m: Self, state: State, mut out: Vec<Action>) {
+        if state.attempts < 2 && !state.saved {
+            out.push(.Get(.None))
+            out.push(.Get(.Cut))
+            out.push(.Get(.Busy))
+            out.push(.Get(.Lost))
+        }
+        out.push(.Ack(7))
+        out.push(.Ack(8))
+        if state.expected.is_some() { out.push(.BadCrc) }
+        out.push(.Denied)
+    }
+
+    fn step(m: Self, state: State, action: Action) -> Option<State> {
+        let next = state.clone()
+        match action {
+            .Get(fault) => {
+                let lie = m.false_finish && fault == .Lost
+                provide { Journal, Phone(if lie { .None } else { fault }) } {
+                    let status = request(mut next.session, .Authorized, .Get, PATH, START)
+                    let complete = fault == .None
+                    if complete { next.expected = Capture.header() }
+                    next.broken = (status == 200) != (complete || lie)
+                        || (complete && next.expected != .Some(7 + state.attempts))
+                }
+                next.attempts += 1
+            },
+            .Ack(_) | .BadCrc | .Denied => {
+                let receipt = if action is .Ack(number) { number } else { state.expected ?? 7 }
+                let access: Access = if action == .Denied { .Denied } else { .Paired }
+                let crc: u16 = if action == .BadCrc { 0 } else { 47828 }
+                let query = "activity=i12-3&receipt=$receipt&crc=$crc"
+                let accepted = action is .Ack(_) && state.expected == .Some(receipt)
+                provide { Journal, Phone(.None) } {
+                    let status = request(mut next.session, access, .Post, "/api/synced", query)
+                    next.broken = (status == 204) != accepted || (action == .BadCrc && status != 409)
+                }
+                if accepted {
+                    next.saved = true
+                    next.expected = .None
+                }
+            },
+        }
+        .Some(next)
+    }
+
+    fn check(_m: Self, state: State, mut broken: Vec<verify.FailureId>) {
+        if state.broken || state.session.unsaved() == state.saved {
+            broken.push(verify.FailureId.invariant("delivery", .Custom("wrong confirmation")))
+        }
+    }
+}
+
+test "only the latest completed transfer can save the ride" {
+    let graph = verify.spec<Model, State, Action>(Model {}).try_explore(.{ deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 8
+}
+
+test "claiming a lost response was delivered admits a two-request counterexample" {
+    let model = Model { false_finish: true }
+    let graph = verify.spec<Model, State, Action>(model).try_explore(.{ deadlock: true })
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert steps.len() == 2 && steps[0] == .Get(.Lost) && steps[1] == .Ack(7)
+}

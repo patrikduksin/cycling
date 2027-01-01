@@ -1,0 +1,51 @@
+namespace vana.harness
+
+priv const ROW_BYTES: u64 = 480
+
+/// A snapshot contains only complete, accepted rows. Readers can split a
+/// pixel over two calls and can never see a mix of two frames.
+pub struct Mirror {
+    priv rows: Vec<std.cell.Cell<[u8; 480]>>,
+    priv height: std.cell.Cell<u32> = std.cell.Cell.new(0u32),
+}
+
+pub fn Mirror.new(enabled: bool) -> Mirror {
+    let count = if enabled { vana.ui.HEIGHT.to_u64() } else { 0 }
+    let rows = Vec.with_capacity<std.cell.Cell<[u8; 480]>>(count)
+    for _ in 0..count { rows.push(std.cell.Cell.new([0u8; 480])) }
+    Mirror { rows }
+}
+
+pub fn Mirror.begin(m: Mirror) { m.height.set(0) }
+
+pub fn Mirror.submit(m: Mirror, y: u32, pixels: [u16]) -> bool {
+    let width = vana.ui.WIDTH.to_u64()
+    let count = pixels.len() / width
+    if y != m.height.get() || count == 0 || count * width != pixels.len()
+        || y.to_u64() + count > m.rows.len() { return false }
+    let row: [u8; 480] = [0; 480]
+    for i in 0..count {
+        for x in 0..width {
+            let word = pixels[i * width + x]
+            row[x * 2] = (word & 255).to_u8()
+            row[x * 2 + 1] = (word >> 8).to_u8()
+        }
+        m.rows[y.to_u64() + i].set(row)
+    }
+    m.height.set(y + count.to_u32())
+    true
+}
+
+pub fn Mirror.read(m: Mirror, offset: u32, mut out: [u8]) -> bool {
+    if m.height.get() != vana.ui.HEIGHT || offset >= SIZE || out.len() > (SIZE - offset).to_u64() { return false }
+    let done: u64 = 0
+    while done < out.len() {
+        let start = offset.to_u64() + done
+        let row = m.rows[start / ROW_BYTES].get()
+        let first = start % ROW_BYTES
+        let n = std.num.min(out.len() - done, ROW_BYTES - first)
+        for i in 0..n { out[done + i] = row[first + i] }
+        done += n
+    }
+    true
+}

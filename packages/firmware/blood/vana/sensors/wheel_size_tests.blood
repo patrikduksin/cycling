@@ -1,0 +1,84 @@
+namespace vana.sensors
+
+priv fn point(second: u64, step: u64, turns: u64, speed: Option<u32>) -> Observation {
+    .{ at: second * 1000, turns, speed,
+        position: .{ lat_e7: (second * step * 1000000 / 11131949).to_i32(), lon_e7: 0 } }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn reference(mm: u64, step: u64, speed: Option<u32>, third: u16, fourth: u16) {
+    let l = Learner {}
+    for i in 0..=1200 {
+        learn(mut l, point(i, step, i * 8333 / mm, speed), 2136)
+        if i == 350 { assert l.result.windows == 2 && l.result.estimate_mm.is_none() }
+        if i == 410 { assert l.result.windows == 3 && l.result.estimate_mm == .Some(third) }
+        if i == 600 { assert l.result.windows == 4 && l.result.estimate_mm == .Some(fourth) }
+    }
+    assert l.result.windows == 8 && l.result.estimate_mm == .Some(mm.to_u16())
+    assert l.result.pending_mm.is_some() == (mm != 2136)
+}
+
+test "Rust circumference vectors with Doppler, missing speed and a rolling eight-window median" {
+    reference(1900, 8333, .Some(8333), 1901, 1901)
+    reference(2105, 8333, .None, 2106, 2106)
+    reference(2136, 8333, .Some(8333), 2137, 2137)
+    reference(2200, 8333, .Some(8333), 2200, 2201)
+    reference(2330, 8333, .None, 2331, 2331)
+    reference(2105, 8200, .Some(8333), 2106, 2106)
+}
+
+test "a plausible agreeing majority and more than half a percent change are required" {
+    assert estimate([21360, 21359, 25000, 21362, 17000, 21361, 21360, 0], 7) == .Some(2136)
+    assert estimate([20000, 21000, 22000, 23000, 0, 0, 0, 0], 4).is_none()
+    assert estimate([20000, 20000, 20000, 22000, 23000, 24000, 0, 0], 6).is_none()
+    assert estimate([14000; 8], 8).is_none() && estimate([26000; 8], 8).is_none()
+    assert !worth_applying(2000, 2010) && worth_applying(2000, 2011)
+    assert !worth_applying(2136, 2127) && worth_applying(2136, 2105)
+}
+
+test "one slip is dropped with its distance but four discard the window" {
+    for slips in 1..=4 {
+        let l = Learner {}
+        for i in 0..=140 {
+            let extra = std.num.min(i.saturating_sub(40), slips * 10)
+            learn(mut l, point(i, 10000, i * 5 + extra, .Some(10000)), 2136)
+        }
+        assert l.result.windows == (if slips < 4 { 1 } else { 0 })
+    }
+}
+
+test "slow, stationary, turning, teleporting and contradictory fixes cannot teach a size" {
+    let slow = Learner {}
+    let trainer = Learner {}
+    let corners = Learner {}
+    let jumps = Learner {}
+    let conflict = Learner {}
+    for i in 0..=400 {
+        learn(mut slow, point(i, 4000, i * 2, .None), 2136)
+        learn(mut trainer, point(i, 0, i * 5, .None), 2136)
+        learn(mut conflict, point(i, 10000, i * 5, .Some(5000)), 2136)
+        let sample = point(i, 10000, i * 5, .None)
+        if i % 20 == 0 { sample.position.lat_e7 = 900000000 }
+        learn(mut jumps, sample, 2136)
+        sample.position.lat_e7 = if i % 20 == 0 { 0 } else { 8983 }
+        learn(mut corners, sample, 2136)
+    }
+    assert slow.result.windows == 0 && trainer.result.windows == 0
+    assert corners.result.windows == 0 && jumps.result.windows == 0 && conflict.result.windows == 0
+    for i in 401..=750 {
+        learn(mut jumps, point(i, 10000, i * 5, .Some(10000)), 2136)
+    }
+    assert jumps.result.estimate_mm == .Some(2000)
+}
+
+test "dropout and restarted counts discard an incomplete kilometre and recover" {
+    let lost = Learner {}
+    let reset = Learner {}
+    for i in 0..=400 {
+        if i < 80 || i >= 83 { learn(mut lost, point(i, 10000, i * 5, .Some(10000)), 2136) }
+        let count = if i < 80 { i } else { i - 80 }
+        learn(mut reset, point(i, 10000, count * 5, .Some(10000)), 2136)
+        if i == 160 { assert lost.result.windows == 0 && reset.result.windows == 0 }
+    }
+    assert lost.result.windows == 3 && reset.result.windows == 3
+}

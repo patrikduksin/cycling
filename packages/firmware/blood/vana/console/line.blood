@@ -1,0 +1,43 @@
+namespace vana.console
+
+pub struct Lines {
+    priv bytes: [u8; 256] = [0; 256],
+    priv count: u32 = 0,
+}
+
+pub enum Line {
+    Overlong,
+    Invalid,
+    Command { id: u32, text: str },
+}
+
+pub fn Lines.new() -> Lines { Lines {} }
+
+pub fn Lines.push(mut lines: Lines, byte: u8) -> Option<Line> {
+    if byte == 13 { return .None }
+    let count = lines.count.to_u64()
+    if byte != 10 {
+        if count < lines.bytes.len() { lines.bytes[count] = byte }
+        if count <= lines.bytes.len() { lines.count += 1 }
+        return .None
+    }
+    lines.count = 0
+    if count > lines.bytes.len() { return .Some(.Overlong) }
+    if count == 0 { return .None }
+    .Some(parse(lines.bytes[0..count]))
+}
+
+priv fn parse(bytes: [u8]) -> Line {
+    if bytes.len() < 7 || bytes[0..4] != b"CMD " { return .Invalid }
+    let at: u64 = 4
+    let id = std.bytes.parse_u64(bytes, 10, mut at) catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .Invalid
+    }
+    if id == 0 || id > std.u32.MAX.to_u64() || at + 1 >= bytes.len() || bytes[at] != 32 {
+        return .Invalid
+    }
+    let text = std.text.from_utf8_slice(bytes[at + 1..bytes.len()]) catch {
+        std.Malformed { .. } => return .Invalid
+    }
+    .Command { id: id.to_u32(), text }
+}

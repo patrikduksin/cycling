@@ -1,0 +1,88 @@
+namespace vana.card
+
+@derive(Copy, Eq, Hash)
+priv enum TraceAction { Pass, Transfer, Sleep, Format }
+
+@derive(Copy, Eq, Hash)
+priv struct TraceHistory {
+    priv actions: [TraceAction; 3] = [.Pass; 3],
+    priv len: u64 = 0,
+}
+
+@derive(Copy)
+priv struct TraceModel { priv ignore_transfer: bool = false }
+
+priv fn trace_history_ok(history: TraceHistory, ignore_transfer: bool) -> bool
+    needs { vana.trace.Sink, vana.trace.Spool, vana.trace.Memory, vana.trace.Retained, Blocks, Write, PackDiskCtl } {
+    let r = vana.app.TraceRecorder.new()
+    let app = vana.app.App.empty()
+    r.boot(0x1af, 0, mut app)
+    let formatted = false
+    let asleep = false
+    let size: u64 = 0
+    for i in 0..history.len {
+        let now = (i + 1) * 5000
+        let action = history.actions[i]
+        let writes = PackDiskCtl.writes()
+        if action == .Format {
+            r.formatted(mut app)
+            formatted = true
+        }
+        let mode: vana.app.TraceMode = match action {
+            .Transfer if !ignore_transfer => .Transfer,
+            .Sleep => .Sync,
+            _ => .Normal,
+        }
+        if !asleep || action == .Pass { app.observe_trace(now, .Tick) }
+        if mode == .Transfer { let _ = r.service(now, mut app, mode) }
+        else { settle_trace(mut r, mut app, now, mode) }
+        if r.busy() || r.saving() { return false }
+        let cursor = vana.trace.Retained.cursor()
+        if formatted {
+            if PackDiskCtl.writes() != writes || app.tracing() || !(r.source() is .Off)
+                || cursor != (vana.trace.Cursor {}) { return false }
+            continue
+        }
+        if action == .Transfer || (action == .Sleep && asleep) {
+            if PackDiskCtl.writes() != writes || cursor.written != size { return false }
+            continue
+        }
+        asleep = action == .Sleep
+        let .Open(name, written) = r.source() else { return false }
+        if name[..28] != NEW_TRACE || written <= size || written != saved_trace().len()
+            || cursor.written != written || cursor.end != written { return false }
+        size = written
+    }
+    true
+}
+
+impl verify.Model<TraceHistory, TraceAction> for TraceModel {
+    fn init(_m: Self, mut out: Vec<TraceHistory>) { out.push(TraceHistory {}) }
+    fn actions(_m: Self, s: TraceHistory, mut out: Vec<TraceAction>) {
+        if s.len == s.actions.len() { return }
+        for action in [TraceAction.Pass, .Transfer, .Sleep, .Format] { out.push(action) }
+    }
+    fn step(_m: Self, s: TraceHistory, action: TraceAction) -> Option<TraceHistory> {
+        if s.len == s.actions.len() { return .None }
+        let next = s
+        next.actions[s.len] = action
+        next.len += 1
+        .Some(next)
+    }
+    fn check(m: Self, s: TraceHistory, mut broken: Vec<verify.FailureId>) {
+        provide { PackMem(trace_disk(false)), vana.trace.Buffer(0, false), vana.trace.Ram(8192), vana.trace.Spooling } {
+            if !trace_history_ok(s, m.ignore_transfer) {
+                broken.push(verify.FailureId.invariant("trace", .Custom("STORE ownership")))
+            }
+        }
+    }
+}
+
+test "automatic trace writes only while admitted and reports each durable frontier" {
+    let good = verify.spec<TraceModel, TraceHistory, TraceAction>(TraceModel {}).try_explore(.{})
+    good.verdict.assert_proved()
+    assert good.space.is_exhausted() && good.space.states_len() == 85
+    let bad = verify.spec<TraceModel, TraceHistory, TraceAction>(TraceModel { ignore_transfer: true }).try_explore(.{})
+    verify.breaks("write during transfer", bad.verdict,
+        op: .Some("trace"), kind: .Some(.Custom("STORE ownership"))).assert_caught()
+}

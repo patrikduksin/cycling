@@ -1,0 +1,181 @@
+namespace vana.terrain
+
+pub const PAGE_BYTES: u64 = 8192
+pub const MAX_SPAN: u64 = MAX_TILE_BYTES / PAGE_BYTES
+pub const CHUNK: u64 = 2048
+priv const MAX_PAGES: u64 = 96
+priv const MISSING: u64 = 64
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum CacheError { Read, Corrupt }
+
+pub service Source {
+    /// Fill the entire slice from this byte offset in the mounted pack or fail.
+    fn read(offset: u64, mut out: [u8]) fails { CacheError }
+}
+
+@derive(Copy, Eq)
+pub enum Lookup { Absent, Missing, Ready(Tile, u64) }
+
+@derive(Copy)
+priv enum Page { Empty, Head(Tile, u64, u32), Part(u64) }
+
+@derive(Copy)
+priv struct Loading {
+    priv key: TileKey,
+    priv page: u64,
+    priv location: Location,
+    priv done: u64 = 0,
+}
+
+pub struct Cache {
+    priv arena: Vec<u8>,
+    priv slots: Vec<Page>,
+    priv missing: Vec<TileKey> = Vec.with_capacity<TileKey>(MISSING),
+    priv next_missing: u64 = 0,
+    priv loading: Option<Loading> = .None,
+    priv clock: u32 = 0,
+    priv loaded: u64 = 0,
+}
+
+pub fn Cache.new(bytes: u32) -> Cache {
+    let count = std.num.min(bytes.to_u64() / PAGE_BYTES, MAX_PAGES)
+    .{ arena: Vec.filled<u8>(count * PAGE_BYTES, 0), slots: Vec.filled<Page>(count, .Empty) }
+}
+
+pub fn Cache.capacity(cache: Cache) -> u64 { cache.slots.len() }
+pub fn Cache.loads(cache: Cache) -> u32 { cache.loaded.to_u32() }
+
+/// Call on pack change. The load counter survives so old positions stay invalid.
+pub fn Cache.clear(mut cache: Cache) {
+    std.slice.fill(mut cache.slots.view_of_mut(), .Empty)
+    cache.missing.clear()
+    cache.next_missing = 0
+    cache.loading = .None
+}
+
+priv fn span(length: u64) -> u64 { (length + PAGE_BYTES - 1) / PAGE_BYTES }
+
+priv fn Cache.peek(cache: Cache, key: TileKey) -> Lookup {
+    if cache.missing.contains(key) { return .Missing }
+    for slot in cache.slots {
+        if slot is .Head(tile, position, _) && tile.id.key == key { return .Ready(tile, position) }
+    }
+    .Absent
+}
+
+pub fn Cache.pages(cache: Cache, key: TileKey) -> u64 {
+    if cache.peek(key) is .Ready(tile, _) { return span(tile.length()) }
+    1
+}
+
+pub fn Cache.absent(cache: Cache, key: TileKey) -> bool {
+    cache.peek(key) is .Absent
+}
+
+priv fn Cache.touch(mut cache: Cache, tile: Tile, position: u64) {
+    cache.clock = cache.clock.wrapping_add(1)
+    cache.slots[position & 255] = .Head(tile, position, cache.clock)
+}
+
+pub fn Cache.get(mut cache: Cache, key: TileKey) -> Lookup {
+    let result = cache.peek(key)
+    if result is .Ready(tile, position) { cache.touch(tile, position) }
+    result
+}
+
+/// A position pairs a load generation with its first page in the low byte.
+/// Only a still-resident tile with the exact requested length grants a view.
+pub fn Cache.bytes(cache: Cache, position: u64, length: u64) -> [u8] from { cache } {
+    let page = position & 255
+    if page < cache.capacity() && cache.slots[page] is .Head(tile, current, _)
+        && position == current && length == tile.length() {
+        let start = page * PAGE_BYTES
+        return cache.arena[start..start + length]
+    }
+    cache.arena[..0]
+}
+
+priv fn Cache.remember_missing(mut cache: Cache, key: TileKey) -> bool {
+    if cache.missing.len() < MISSING {
+        cache.missing.push(key)
+    } else {
+        cache.missing[cache.next_missing] = key
+        cache.next_missing = (cache.next_missing + 1) % MISSING
+    }
+    true
+}
+
+/// Read one directory entry or one chunk. True means ready or known missing.
+/// The in-flight pages stay empty until the last byte passes validation.
+pub fn Cache.load(mut cache: Cache, h: Header, key: TileKey) -> bool needs { Source } fails { CacheError } {
+    if !(cache.get(key) is .Absent) { return true }
+    if cache.capacity() == 0 { return cache.remember_missing(key) }
+
+    if cache.loading.take() is .Some(load) && load.key == key {
+        return cache.chunk(h, load)?
+    }
+    let .Some(at) = h.entry(key) else { fail .Corrupt }
+    let entry: [u8; 8] = [0; 8]
+    Source.read(at, mut entry)?
+    let location = h.locate(entry) catch { _ => fail .Corrupt }
+    let .Some(loc) = location else { return cache.remember_missing(key) }
+    let pages = span(loc.length.to_u64())
+    if pages > MAX_SPAN || pages > cache.capacity() { return cache.remember_missing(key) }
+    let page = cache.victim(pages)
+    cache.evict(page, pages)
+    cache.loading = .Some(Loading { key, page, location: loc })
+    false
+}
+
+priv fn Cache.chunk(mut cache: Cache, h: Header, load: Loading) -> bool needs { Source } fails { CacheError } {
+    let start = load.page * PAGE_BYTES
+    let length = load.location.length.to_u64()
+    let end = std.num.min(length, load.done + CHUNK)
+    Source.read(load.location.offset.to_u64() + load.done,
+                mut cache.arena.items.slice_mut(start + load.done, start + end))?
+    if end < length {
+        cache.loading = .Some(Loading { done: end, ..load })
+        return false
+    }
+    let tile = Tile.parse(cache.arena[start..start + length], load.key, h.tile) catch {
+        CodecError.Corrupt | CodecError.Unsupported => return cache.remember_missing(load.key)
+    }
+    cache.loaded = cache.loaded.wrapping_add(1)
+    cache.touch(tile, (cache.loaded << 8) | load.page)
+    for i in load.page + 1..load.page + span(length) { cache.slots[i] = .Part(load.page) }
+    true
+}
+
+priv fn Cache.head(cache: Cache, page: u64) -> u64 {
+    if cache.slots[page] is .Part(first) { return first }
+    page
+}
+
+priv fn Cache.victim(cache: Cache, pages: u64) -> u64 {
+    let best: u64 = 0
+    let oldest: u32 = 0
+    for start in 0..cache.capacity() - pages + 1 {
+        let age = std.u32.MAX
+        for i in start..start + pages {
+            if cache.slots[cache.head(i)] is .Head(_, _, used) {
+                age = std.num.min(age, cache.clock.wrapping_sub(used))
+            }
+        }
+        if age == std.u32.MAX { return start }
+        if age > oldest {
+            oldest = age
+            best = start
+        }
+    }
+    best
+}
+
+priv fn Cache.evict(mut cache: Cache, page: u64, pages: u64) {
+    for i in page..page + pages {
+        let first = cache.head(i)
+        if cache.slots[first] is .Head(tile, _, _) {
+            for j in first..first + span(tile.length()) { cache.slots[j] = .Empty }
+        }
+    }
+}

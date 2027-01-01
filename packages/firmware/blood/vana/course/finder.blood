@@ -1,0 +1,340 @@
+namespace vana.course
+
+priv const GIVEN: u64 = 2048
+priv const RING: u64 = 512
+priv const LEAD_M: f32 = 20.0
+priv const SCAN_BUDGET: u32 = 8192
+priv const RAW: u64 = 48
+priv const SMOOTH_M: f32 = 6.0
+priv const NOISE_SPAN: u64 = 24
+
+@derive(Copy)
+priv struct Taken {
+    priv at: Point = .{},
+    priv m: f32 = 0.0,
+    priv spurs_m: f32 = 0.0,
+    priv jitter: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Cut {
+    priv first: u64 = 0,
+    priv from_mm: u32 = 0,
+    priv spur_mm: u32 = 0,
+}
+
+priv struct Finder {
+    priv given: Vec<Vertex>,
+    priv count: u64 = 0,
+    priv passed: u64 = 0,
+    priv spurs: Spurs = .{},
+    priv last_given_m: f32 = 0.0,
+    priv last_track_m: f32 = 0.0,
+    priv spur_m: f32 = 0.0,
+    priv raw: Vec<Taken>,
+    priv taken: u64 = 0,
+    priv smoothed: u64 = 0,
+    priv jitter: Jitter = .{},
+    priv ring: Vec<Vertex>,
+    priv ring_m: f32 = 0.0,
+    priv spurs_m: f32 = 0.0,
+    priv cuts: [Cut; 8] = [Cut {}; 8],
+    priv cut_count: u64 = 0,
+    priv passed_mm: u32 = 0,
+    priv scan: TurnScan = .{},
+    priv turns: Turns,
+    priv kept_given: Vec<u32>,
+    priv kept_mm: Vec<u32>,
+    priv lost: bool = false,
+}
+
+@inline(never)
+priv fn new_finder() -> Box<Finder> {
+    Box.new(Finder {
+        given: Vec.filled(GIVEN, Vertex {}),
+        raw: Vec.filled(RAW, Taken {}),
+        ring: Vec.filled(RING, Vertex {}),
+        turns: .{ list: Vec.with_capacity<Turn>(TURNS_MAX) },
+        kept_given: Vec.with_capacity<u32>(MAX_POINTS),
+        kept_mm: Vec.filled(MAX_POINTS, 0),
+    })
+}
+
+priv fn restart_finder(mut f: Finder) {
+    f.count = 0
+    f.passed = 0
+    f.spurs = .{}
+    f.last_given_m = 0.0
+    f.last_track_m = 0.0
+    f.spur_m = 0.0
+    f.taken = 0
+    f.smoothed = 0
+    f.jitter = .{}
+    f.ring_m = 0.0
+    f.spurs_m = 0.0
+    f.cut_count = 0
+    f.passed_mm = 0
+    f.scan = .{}
+    f.turns.list.clear()
+    f.turns.full = false
+    f.kept_given.clear()
+    f.lost = false
+}
+
+priv fn give_point(mut f: Finder, at: Point) {
+    if f.lost { return }
+    let k = f.count
+    let oldest = f.passed
+    if f.spurs.phase != .Done {
+        let next = std.num.min(f.spurs.chord.behind.next, f.spurs.held.next)
+        oldest = std.num.min(oldest, next.saturating_sub(1))
+    }
+    if k.saturating_sub(oldest) >= GIVEN {
+        f.lost = true
+        return
+    }
+    let along: f32 = 0.0
+    if k > 0 {
+        let prev = f.given[(k - 1) % GIVEN]
+        along = prev.along + distance(prev.at, at)
+        // VTRN distances must fit in u32 millimetres.
+        if along * 1000.0 >= 4294967296.0 {
+            f.lost = true
+            return
+        }
+    }
+    f.given[k % GIVEN] = .{ at, along }
+    f.count += 1
+    f.unspur(false)
+}
+
+priv fn has_lead(line: ScanLine, next: u64) -> bool {
+    next < line.count && scan_vertex(line, line.count - 1).along - scan_vertex(line, next).along > LEAD_M
+}
+
+priv fn Finder.unspur(mut f: Finder, end: bool) {
+    let line = ScanLine { vertices: f.given.view_of(), count: f.count }
+    let budget = SCAN_BUDGET
+    while f.spurs.phase != .Done {
+        if !end && f.spurs.phase == .Advance && !has_lead(line, f.spurs.chord.ahead.next) { break }
+        if budget == 0 {
+            f.lost = true
+            return
+        }
+        budget = budget.saturating_sub(spur_work(f.spurs))
+        scan_spurs(mut f.spurs, line)
+    }
+    let settled = if f.spurs.phase == .Done { f.count } else { f.spurs.held.next }
+    while !f.lost && f.passed < settled {
+        f.pass_point()
+        f.passed += 1
+        pass_spurs(mut f.spurs, f.passed)
+    }
+}
+
+priv fn Finder.pass_point(mut f: Finder) {
+    let k = f.passed
+    let given = f.given[k % GIVEN]
+    let jitter = f.jitter.observe(given.at)
+    let line = ScanLine { vertices: f.given.view_of(), count: f.count }
+    let here = scan_point(line, cuts_of(f.spurs), k)
+    let skipped = false
+    for skip in cuts_of(f.spurs) {
+        if k >= skip.first && k < skip.last {
+            skipped = true
+            if k == back_from(skip) { f.spur_m += skip.cut_m }
+            break
+        }
+    }
+    let step = std.f32.INFINITY
+    let m: f32 = 0.0
+    let spurs_m: f32 = 0.0
+    if f.taken > 0 {
+        let last = f.raw[(f.taken - 1) % RAW]
+        step = distance(last.at, here)
+        m = last.m + step
+        spurs_m = last.spurs_m + f.spur_m
+    }
+    let track_m = m + spurs_m
+    if skipped {
+        track_m = f.last_track_m + given.along - f.last_given_m
+    } else {
+        f.last_given_m = given.along
+        f.last_track_m = track_m
+    }
+    if step >= 1.0 {
+        f.spur_m = 0.0
+        f.raw[f.taken % RAW] = .{ at: here, m, spurs_m, jitter }
+        f.taken += 1
+        f.smooth(false)
+    }
+    let index = f.kept_given.binary_search(k.to_u32()) ?? return
+    let along = if f.smoothed == 0 { track_m }
+        else { f.ring_m + track_m - f.raw[(f.smoothed - 1) % RAW].m }
+    f.kept_mm[index] = (along * 1000.0).to_u32_sat()
+}
+
+priv struct Jitter {
+    priv a: Point = .{},
+    priv b: Point = .{},
+    priv count: u64 = 0,
+    priv side: f32 = 0.0,
+    priv swung: [bool; 48] = [false; 48],
+}
+
+priv fn Jitter.observe(mut j: Jitter, p: Point) -> u64 {
+    let k = j.count
+    if k > 0 && distance(j.b, p) < 1.0 { return k - 1 }
+    if k >= 2 {
+        let d = delta(j.a, p)
+        let v = delta(j.a, j.b)
+        let side = (d.x * v.y - d.y * v.x) / distance(j.a, p).max(0.01)
+        j.swung[(k - 1) % RAW] = k >= 3 && (side - j.side).abs() >= 1.0
+        j.side = side
+    }
+    j.a = j.b
+    j.b = p
+    j.count += 1
+    k
+}
+
+priv fn Jitter.noisy(j: Jitter, i: u64, last: u64) -> bool {
+    let from = std.num.max(last.saturating_sub(RAW), i.saturating_sub(NOISE_SPAN)) + 2
+    let to = last - 1
+    let swung = 0u64
+    for k in from..to { if j.swung[k % RAW] { swung += 1 } }
+    to > from && swung * 2 > to - from
+}
+
+priv fn Finder.smooth(mut f: Finder, end: bool) {
+    while !f.lost && f.smoothed < f.taken {
+        let p = f.raw[f.smoothed % RAW]
+        let last = f.raw[(f.taken - 1) % RAW]
+        if !end && last.m - p.m < SMOOTH_M { return }
+        let here = p.at
+        if f.jitter.noisy(p.jitter, last.jitter + 1) {
+            let sum = Point {}
+            let n: f32 = 0.0
+            for k in f.taken.saturating_sub(RAW)..f.taken {
+                let other = f.raw[k % RAW]
+                if (other.m - p.m).abs() <= SMOOTH_M {
+                    sum.x += other.at.x
+                    sum.y += other.at.y
+                    n += 1.0
+                }
+            }
+            here = .{ x: sum.x / n, y: sum.y / n }
+        }
+        f.take_point(here, p.spurs_m)
+    }
+}
+
+priv fn Finder.take_point(mut f: Finder, at: Point, spurs_m: f32) {
+    let k = f.smoothed
+    if !f.scan.done && k.saturating_sub(scan_oldest(f.scan)) >= RING {
+        f.lost = true
+        return
+    }
+    if !f.scan.done && spurs_m > f.spurs_m {
+        if f.cut_count == f.cuts.len() {
+            f.lost = true
+            return
+        }
+        f.cuts[f.cut_count] = .{
+            first: k, from_mm: (f.ring_m * 1000.0).to_u32_sat(),
+            spur_mm: (spurs_m * 1000.0).to_u32_sat() - (f.spurs_m * 1000.0).to_u32_sat(),
+        }
+        f.cut_count += 1
+        f.spurs_m = spurs_m
+    }
+    if k > 0 { f.ring_m += distance(f.ring[(k - 1) % RING].at, at) }
+    f.ring[k % RING] = .{ at, along: f.ring_m }
+    f.smoothed += 1
+    f.step(false)
+}
+
+priv fn Finder.onto_track(f: Finder, mm: u32) -> u32 {
+    let along = mm.saturating_add(f.passed_mm)
+    for i in 0..f.cut_count {
+        if mm > f.cuts[i].from_mm { along = along.saturating_add(f.cuts[i].spur_mm) }
+    }
+    along
+}
+
+priv fn Finder.step(mut f: Finder, end: bool) {
+    let line = ScanLine { vertices: f.ring.view_of(), count: f.smoothed }
+    let budget = SCAN_BUDGET
+    while !f.scan.done && (end || has_lead(line, f.scan.chord.ahead.next)) {
+        if budget == 0 {
+            f.lost = true
+            return
+        }
+        budget -= 1
+        let listed = f.turns.list.len()
+        if listed == TURNS_MAX {
+            f.scan.waiting = true
+        } else {
+            let _ = read_chord(mut f.scan, line, mut f.turns)
+        }
+        if f.scan.waiting {
+            f.turns.full = true
+            f.scan.done = true
+            return
+        }
+        let oldest = scan_oldest(f.scan)
+        for i in listed..f.turns.list.len() {
+            let turn = f.turns.list[i]
+            let step = (STEP_M * 1000.0).to_u32_sat()
+            let near = f.onto_track(turn.start_mm.saturating_sub(step)).saturating_add(step)
+            turn.start_mm = std.num.min(f.onto_track(turn.start_mm), near)
+            turn.end_mm = f.onto_track(turn.end_mm)
+            f.turns.list[i] = turn
+        }
+        let n = 0u64
+        while n < f.cut_count && f.cuts[n].first <= oldest {
+            f.passed_mm = f.passed_mm.saturating_add(f.cuts[n].spur_mm)
+            n += 1
+        }
+        if n > 0 {
+            f.cut_count -= n
+            for i in 0..f.cut_count { f.cuts[i] = f.cuts[i + n] }
+        }
+    }
+}
+
+priv fn finish_finder(mut f: Finder, bytes: [u8], scale: f32) -> Option<Turns> {
+    if f.lost { return .None }
+    f.unspur(true)
+    f.smooth(true)
+    if f.lost { return .None }
+    f.step(true)
+    if f.lost { return .None }
+    let starts = Onto {}
+    let ends = Onto {}
+    let mm = f.kept_mm[..f.kept_given.len()]
+    for turn in mut f.turns.list {
+        turn.start_mm = starts.at(bytes, scale, mm, turn.start_mm)
+        turn.end_mm = ends.at(bytes, scale, mm, turn.end_mm)
+    }
+    .Some(std.mem.replace(mut f.turns, Turns {}))
+}
+
+@derive(Copy)
+priv struct Onto { priv index: u64 = 0, priv along: f32 = 0.0 }
+
+priv fn Onto.at(mut o: Onto, bytes: [u8], scale: f32, mm: [u32], full_mm: u32) -> u32 {
+    if mm[o.index] > full_mm { o = .{} }
+    while o.index + 1 < mm.len() {
+        let i = o.index
+        let d = metres(position(bytes, i), position(bytes, i + 1), scale)
+        let segment = dot(d, d).sqrt()
+        if mm[i + 1] > full_mm {
+            let span = mm[i + 1].saturating_sub(mm[i])
+            let t = if span == 0 { 0.0 } else { full_mm.saturating_sub(mm[i]).to_f32() / span.to_f32() }
+            return ((o.along + t * segment) * 1000.0).to_u32_sat()
+        }
+        o.along += segment
+        o.index += 1
+    }
+    (o.along * 1000.0).to_u32_sat()
+}

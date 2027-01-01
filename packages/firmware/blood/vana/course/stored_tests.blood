@@ -1,0 +1,267 @@
+namespace vana.course
+
+priv const RUST_ALL_KINDS: [u8; 92] = [
+    86, 84, 82, 78, 2, 16, 12, 0, 28, 154, 174, 105, 6, 0, 0, 0,
+    192, 212, 1, 0, 224, 34, 2, 0, 0, 2, 0, 0,
+    64, 13, 3, 0, 216, 71, 3, 0, 2, 2, 0, 0,
+    64, 13, 3, 0, 216, 71, 3, 0, 1, 1, 0, 0,
+    48, 87, 5, 0, 144, 65, 6, 0, 3, 3, 0, 0,
+    128, 26, 6, 0, 208, 221, 6, 0, 4, 0, 0, 0,
+    192, 39, 9, 0, 192, 39, 9, 0, 5, 2, 0, 0,
+    40, 16, 142, 91,
+]
+
+priv const RUST_EMPTY_VCRS: [u8; 20] = [
+    86, 84, 82, 78, 2, 16, 12, 0, 5, 196, 113, 102, 0, 0, 0, 0, 0, 170, 215, 12,
+]
+
+priv const RUST_FULL_VCRS: [u8; 32] = [
+    86, 84, 82, 78, 2, 16, 12, 1, 5, 196, 113, 102, 1, 0, 0, 0,
+    216, 214, 0, 0, 112, 17, 1, 0, 1, 2, 0, 0, 38, 86, 139, 162,
+]
+
+priv fn vcrs_key(bytes: [u8]) -> u32 {
+    let end = bytes.len() - 4
+    let crc = std.hash.crc32(bytes[..end])
+    assert crc == std.bytes.load_u32_le(bytes, end)
+    crc
+}
+
+priv fn reseal(mut bytes: Vec<u8>) {
+    let end = bytes.len() - 4
+    let crc = std.hash.crc32(bytes[..end])
+    std.bytes.store_u32_le_slice(mut bytes, end, crc)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn reject_stored(key: u32, bytes: [u8]) {
+    assert Turns.decode(key, bytes).is_none()
+}
+
+test "stored turns types and bounds match Rust VTRN v2" {
+    assert TURNS_MAX == 1024
+    assert TURNS_FILE_MAX == 12308
+    assert std.mem.size_of<Turn>() <= 24
+    assert std.mem.size_of<Turns>() <= 64
+}
+
+test "known Rust VTRN v2 fixtures decode and re-encode byte for byte" {
+    let demo_key = vcrs_key(DEMO_FILE)
+    assert demo_key == 0x69ae9a1c
+    let assert .Some(decoded) = Turns.decode(demo_key, RUST_ALL_KINDS)
+    let expected = Turns {
+        list: [
+            Turn { start_mm: 120_000, end_mm: 140_000, cornered: true },
+            Turn { start_mm: 200_000, end_mm: 215_000, kind: .Some(.Right), cornered: true },
+            Turn { start_mm: 200_000, end_mm: 215_000, kind: .Some(.Left), twice: true },
+            Turn { start_mm: 350_000, end_mm: 410_000, kind: .Some(.SharpLeft), twice: true, cornered: true },
+            Turn { start_mm: 400_000, end_mm: 450_000, kind: .Some(.SharpRight) },
+            Turn { start_mm: 600_000, end_mm: 600_000, kind: .Some(.UTurn), cornered: true },
+        ],
+        full: false,
+    }
+    assert decoded == expected
+    assert std.bytes.eq(Turns.encode(decoded, demo_key), RUST_ALL_KINDS)
+
+    let sparse_turns = Turns {
+        list: [Turn { start_mm: 55_000, end_mm: 70_000, kind: .Some(.Left), cornered: true, sparse: true }],
+        full: true,
+    }
+    let vcrs = vcrs_key(VCRS)
+    assert vcrs == 0x6671c405
+    assert std.bytes.eq(Turns.encode(sparse_turns, vcrs), RUST_FULL_VCRS)
+    let assert .Some(back) = Turns.decode(vcrs, RUST_FULL_VCRS)
+    assert back.full && back.list.len() == 1 && !back.list[0].sparse
+    assert back.list[0] == Turn { start_mm: 55_000, end_mm: 70_000, kind: .Some(.Left), cornered: true }
+
+    let assert .Some(empty) = Turns.decode(vcrs, RUST_EMPTY_VCRS)
+    assert empty.list.is_empty() && !empty.full
+    assert std.bytes.eq(Turns.encode(Turns {}, vcrs), RUST_EMPTY_VCRS)
+}
+
+test "wrong course key, bit flips, truncation and extra bytes fail without allocating" {
+    let demo_key = vcrs_key(DEMO_FILE)
+    let other_key = vcrs_key(VCRS)
+    reject_stored(other_key, RUST_ALL_KINDS)
+    reject_stored(demo_key ^ 1, RUST_ALL_KINDS)
+    reject_stored(demo_key, RUST_EMPTY_VCRS)
+    reject_stored(demo_key, RUST_FULL_VCRS)
+
+    for i in 0u64..RUST_ALL_KINDS.len() {
+        reject_stored(demo_key, RUST_ALL_KINDS[..i])
+        let flipped = RUST_ALL_KINDS
+        flipped[i] ^= 0x10
+        reject_stored(demo_key, flipped)
+    }
+
+    let longer = RUST_ALL_KINDS.to_vec()
+    longer.push(0)
+    reject_stored(demo_key, longer)
+    reseal(mut longer)
+    reject_stored(demo_key, longer)
+}
+
+test "bad header fields with valid CRC are rejected without allocating" {
+    let demo_key = vcrs_key(DEMO_FILE)
+    let cases: [(u64, u8); 12] = [
+        (0, 'X'),
+        (3, 'M'),
+        (4, 1),
+        (4, 3),
+        (5, 15),
+        (5, 17),
+        (6, 11),
+        (6, 13),
+        (7, 2),
+        (7, 3),
+        (7, 255),
+        (12, 5),
+    ]
+    for (at, value) in cases {
+        let bad = RUST_ALL_KINDS.to_vec()
+        bad[at] = value
+        reseal(mut bad)
+        reject_stored(demo_key, bad)
+    }
+}
+
+test "invalid kind and non-monotonic records leave no valid prefix and do not allocate" {
+    let demo_key = vcrs_key(DEMO_FILE)
+    let last_rec: u64 = 16 + 5 * 12
+
+    for (at, code) in [(16u64 + 8, 6u8), (last_rec + 8, 6u8), (last_rec + 8, 255u8)] {
+        let bad = RUST_ALL_KINDS.to_vec()
+        bad[at] = code
+        reseal(mut bad)
+        reject_stored(demo_key, bad)
+    }
+
+    let inverted = RUST_ALL_KINDS.to_vec()
+    std.bytes.store_u32_le_slice(mut inverted, last_rec, 600_001)
+    reseal(mut inverted)
+    reject_stored(demo_key, inverted)
+
+    let back_start = RUST_ALL_KINDS.to_vec()
+    std.bytes.store_u32_le_slice(mut back_start, last_rec, 399_999)
+    std.bytes.store_u32_le_slice(mut back_start, last_rec + 4, 700_000)
+    reseal(mut back_start)
+    reject_stored(demo_key, back_start)
+
+    let back_end = RUST_ALL_KINDS.to_vec()
+    std.bytes.store_u32_le_slice(mut back_end, last_rec, 410_000)
+    std.bytes.store_u32_le_slice(mut back_end, last_rec + 4, 449_999)
+    reseal(mut back_end)
+    reject_stored(demo_key, back_end)
+}
+
+test "forward-tolerant record bits and u32 distance limits match Rust" {
+    let key = vcrs_key(VCRS)
+    let turns = Turns {
+        list: [
+            Turn { start_mm: 0, end_mm: 0, kind: .None },
+            Turn { start_mm: std.u32.MAX, end_mm: std.u32.MAX, kind: .Some(.UTurn), twice: true, cornered: true },
+        ],
+        full: false,
+    }
+    let bytes = Turns.encode(turns, key)
+    bytes[14] = 0x12
+    bytes[15] = 0x34
+    bytes[16 + 9] = 0xfc
+    bytes[16 + 10] = 0xaa
+    bytes[16 + 11] = 0x55
+    reseal(mut bytes)
+    let assert .Some(back) = Turns.decode(key, bytes)
+    assert back == turns
+}
+
+test "TURNS_MAX capacity, over-capacity encode truncation and over-max decode rejection" {
+    let key = vcrs_key(DEMO_FILE)
+    let list = Vec.with_capacity<Turn>(TURNS_MAX)
+    for i in 0u64..TURNS_MAX {
+        let base = i.to_u32() * 1000
+        let kind: Option<TurnKind> = if (i & 1) == 0 { .Some(.Right) } else { .Some(.Left) }
+        list.push(Turn { start_mm: base, end_mm: base + 500, kind, cornered: true })
+    }
+    let exact = Turns { list, full: false }
+    let encoded = Turns.encode(exact, key)
+    assert encoded.len() == TURNS_FILE_MAX.to_u64()
+    let assert .Some(decoded) = Turns.decode(key, encoded)
+    assert decoded.list.len() == TURNS_MAX && !decoded.full
+    assert decoded.list[0] == exact.list[0]
+    assert decoded.list[TURNS_MAX - 1] == exact.list[TURNS_MAX - 1]
+
+    let overflow = Turns { list: exact.list.clone(), full: false }
+    for extra in 0u32..5 {
+        let base = (TURNS_MAX.to_u32() + extra) * 1000
+        overflow.list.push(Turn { start_mm: base, end_mm: base + 500, kind: .Some(.UTurn) })
+    }
+    let clamped = Turns.encode(overflow, key)
+    assert clamped.len() == TURNS_FILE_MAX.to_u64()
+    let assert .Some(clamped_back) = Turns.decode(key, clamped)
+    assert clamped_back.list.len() == TURNS_MAX && clamped_back.full
+    assert clamped_back.list[TURNS_MAX - 1] == exact.list[TURNS_MAX - 1]
+
+    let too_many = std.bytes.Bytes.with_capacity(16 + (TURNS_MAX + 1) * 12 + 4)
+    too_many.push_bytes(b"VTRN")
+    too_many.push_byte(2)
+    too_many.push_byte(16)
+    too_many.push_byte(12)
+    too_many.push_byte(1)
+    too_many.push_u32_le(key)
+    too_many.push_u16_le((TURNS_MAX + 1).to_u16())
+    too_many.push_u16_le(0)
+    for i in 0u64..(TURNS_MAX + 1) {
+        let base = i.to_u32() * 1000
+        too_many.push_u32_le(base)
+        too_many.push_u32_le(base + 500)
+        too_many.push_byte(1)
+        too_many.push_byte(0)
+        too_many.push_u16_le(0)
+    }
+    let crc = std.hash.crc32(too_many)
+    too_many.push_u32_le(crc)
+    reject_stored(key, too_many)
+}
+
+test "mutated hostile inputs never trap and decoded lists stay monotonic" {
+    let key = vcrs_key(DEMO_FILE)
+    let rng = std.rand.seeded(297)
+    for case in 0u64..1000 {
+        let bytes: Vec<u8> = if case % 3 == 0 {
+            let n = rng.below(80)
+            let v = Vec.with_capacity<u8>(n)
+            for _ in 0u64..n { v.push(rng.below(256).to_u8()) }
+            v
+        } else {
+            RUST_ALL_KINDS.to_vec()
+        }
+        let edits = rng.range_u64(1, 6)
+        for _ in 0u64..edits {
+            if bytes.is_empty() { break }
+            let at = rng.below(bytes.len())
+            let op = rng.below(4)
+            let val = rng.below(256).to_u8()
+            if op == 0 {
+                bytes[at] = val
+            } else if op == 1 {
+                bytes.truncate(at)
+            } else if op == 2 {
+                bytes.push(val)
+            } else {
+                bytes[std.num.min(at, 15)] = val
+            }
+        }
+        if case % 2 == 0 && bytes.len() >= 4 { reseal(mut bytes) }
+        if Turns.decode(key, bytes) is .Some(got) {
+            assert got.list.len() <= TURNS_MAX
+            for i in 0u64..got.list.len() {
+                let t = got.list[i]
+                assert t.start_mm <= t.end_mm && !t.sparse
+                if i > 0 {
+                    assert t.start_mm >= got.list[i - 1].start_mm
+                    assert t.end_mm >= got.list[i - 1].end_mm
+                }
+            }
+        }
+    }
+}

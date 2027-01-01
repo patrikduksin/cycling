@@ -1,0 +1,97 @@
+namespace sim
+
+priv fn training_card() -> Vec<u8> {
+    let assert .Ok(plan) = try vana.workout.Plan.build("TEST SET", [
+        .{ length: .Time(10) }, .{ length: .Distance(1000) }, .{ length: .Open },
+    ], [], .None)
+    let bytes: [u8; 512] = [0; 512]
+    let assert .Some(len) = vana.workout.encode(plan, mut bytes)
+    fixtures.card(bytes[..len])
+}
+
+priv fn ride_boot(mut app: vana.app.App, move wipe: Option<vana.erase.Format> = .None)
+    needs { vana.card.Blocks, vana.card.Write, vana.app.Internal, vana.preferences.Reader } fails { vana.app.MediaError } {
+    app.prepare_ride(vana.card.Blocks.sectors() > 0)?
+    if vana.app.Internal.capacity() > 0 { app.prepare_internal(true)? }
+    if wipe.is_some() {
+        let journal = vana.preferences.Journal.new()
+        app.check_storage(move wipe, vana.card.Blocks.sectors() > 0, journal.open().status)
+    }
+}
+
+priv const MAX_CARD_BYTES: u64 = 128 * 1024 * 1024
+
+priv fn read_image(path: str, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, limit) catch {
+        std.sys.IoError { kind: .Invalid, .. } => fail Bad {
+            reason: "$path: expected a regular file up to $limit bytes",
+        },
+        error => fail error,
+    }
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+priv service Image {
+    fn swap(mut bytes: Vec<u8>);
+    fn load(bytes: [u8]) -> bool;
+    fn dump() -> Vec<u8>;
+}
+
+priv layer CardImage: vana.card.Blocks, vana.card.Write, vana.card.Access, vana.card.TableWriter, Image {
+    let data: std.sync.Mutex<Vec<u8>> = std.sync.Mutex.new<Vec<u8>>([])
+
+    fn swap(mut bytes: Vec<u8>) {
+        data.with { mut disk => std.mem.swap(mut disk, mut bytes) }
+    }
+
+    fn load(bytes: [u8]) -> bool {
+        if bytes.len() % 512 != 0 || bytes.len() > MAX_CARD_BYTES { return false }
+        data.with { mut disk => disk = bytes.to_vec() }
+        true
+    }
+
+    fn dump() -> Vec<u8> { data.with { mut disk => disk.clone() } }
+
+    fn sectors() -> u32 { data.with { mut disk => (disk.len() / 512).to_u32() } }
+    fn writable() -> bool { data.with { mut disk => disk.len() >= 1024 } }
+    fn replace(copy: u32, bytes: [u8]) fails { vana.card.Error } {
+        if copy > 1 || bytes.len() != 512 { fail .Range }
+        let ok = data.with { mut disk =>
+            if disk.len() < 1024 { return false }
+            for i in 0..512 { disk[copy.to_u64() * 512 + i] = bytes[i] }
+            true
+        }
+        if !ok { fail .Io }
+    }
+
+    fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
+        let at = sector.to_u64() * 512
+        let ok = data.with { mut disk =>
+            if out.len() != 512 || at + 512 > disk.len() { return false }
+            for i in 0..512 { out[i] = disk[at + i] }
+            true
+        }
+        if !ok { fail .Io }
+    }
+
+    fn write(sector: u32, bytes: [u8]) fails { vana.card.Error } {
+        let at = sector.to_u64() * 512
+        let ok = data.with { mut disk =>
+            if sector < 2 || bytes.len() != 512 || at + 512 > disk.len() { return false }
+            for i in 0..512 { disk[at + i] = bytes[i] }
+            true
+        }
+        if !ok { fail .Io }
+    }
+}
+
+priv fn read_card() needs { vana.card.Blocks, Media } fails { Bad } {
+    let c = vana.card.inspect() catch { e => fail Bad { reason: "card mount: $e" } }
+    let bytes = std.bytes.Bytes.with_capacity(c.slots.to_u64() * 256)
+    let slot: [u8; 256] = [0; 256]
+    for i in 0..c.slots.to_u64() {
+        c.read(i.to_u32(), mut slot) catch { e => fail Bad { reason: "card slot $i: $e" } }
+        bytes.push_bytes(slot)
+    }
+    if !Media.load(bytes.view_of()) { fail Bad { reason: "card log exceeds replay capacity" } }
+}

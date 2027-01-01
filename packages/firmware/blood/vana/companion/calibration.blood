@@ -1,0 +1,107 @@
+namespace vana.companion
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Calibration { Idle, Requested, Waiting, Done(i16), Failed(ZeroFailure) }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ZeroFailure { NotConnected, NotSent, Rejected, TimedOut }
+
+priv const MANUAL_ZERO: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 11, 1, 0xaa, 255, 255, 255, 255, 255, 255, 0x8c, 0x34]
+
+@derive(Copy)
+priv struct Zero {
+    priv since: u64 = 0,
+    priv submitted_at: u64 = 0,
+    priv phase: Calibration = .Idle,
+    priv wire: Tx = .Idle,
+}
+
+pub fn Link.calibration(link: Link) -> Calibration { link.rx.zero.phase }
+
+pub fn Link.zero_blocked(link: Link) -> bool { link.rx.zero.wire is .Uncertain }
+
+/// Admission requires fresh data from the preferred saved meter.
+pub fn Link.zero_power(mut link: Link, now: u64) -> bool {
+    if !link.transition.status.ready { return false }
+    expire(mut link.rx, now)
+    if link.rx.zero.busy() { return false }
+    let assert .Some(i) = index_of(11)
+    if !live_meter(link.rx.channels[i], now) || link.rx.channels[i].peer != link.rx.saved.active(11) {
+        link.rx.zero.set(.Failed(.NotConnected), now)
+    } else if !(link.rx.zero.wire is .Idle) {
+        link.rx.zero.set(.Failed(.NotSent), now)
+    } else {
+        link.rx.zero.set(.Requested, now)
+        return true
+    }
+    false
+}
+
+pub fn Link.cancel_zero(mut link: Link) {
+    if link.rx.zero.phase is .Requested && link.rx.zero.wire is .Idle { link.rx.zero.phase = .Idle }
+}
+
+priv fn live_meter(c: Channel, now: u64) -> bool {
+    c.owns(11) && c.attempts == 0 && now.saturating_sub(c.quiet_since) < 3000
+}
+
+priv fn Zero.busy(z: Zero) -> bool { z.phase is .Requested || z.phase is .Waiting }
+
+priv fn Zero.set(mut z: Zero, phase: Calibration, now: u64) {
+    z.phase = phase
+    z.since = now
+}
+
+// Pages carry only a profile. End the operation on the ownership edge,
+// before even a reconnect to the same meter can admit another page.
+priv fn channel_changed(mut rx: Receiver, now: u64) {
+    rx.changed = true
+    expire_zero(mut rx, now)
+}
+
+priv fn expire_zero(mut rx: Receiver, now: u64) {
+    if rx.zero.wire is .Sent && now.saturating_sub(rx.zero.submitted_at) >= 2000 { rx.zero.wire = .Uncertain }
+    if rx.zero.busy() {
+        let assert .Some(i) = index_of(11)
+        if !live_meter(rx.channels[i], now) {
+            if rx.zero.wire is .Sent { rx.zero.wire = .Uncertain }
+            rx.zero.set(.Failed(.NotConnected), now)
+            return
+        }
+    }
+    let age = now.saturating_sub(rx.zero.since)
+    match rx.zero.phase {
+        .Requested if age >= 20000 => rx.zero.set(.Failed(.NotSent), now),
+        .Waiting if age >= 10000 => rx.zero.set(.Failed(.TimedOut), now),
+        .Done(_) | .Failed(_) if age >= 10000 => rx.zero.set(.Idle, now),
+        _ => {},
+    }
+}
+
+priv fn zero_submitted(mut z: Zero, now: u64, ok: bool) {
+    if !ok || !(z.phase is .Requested) {
+        z.wire = .Uncertain
+        if z.phase is .Requested { z.set(.Failed(.NotSent), now) }
+        return
+    }
+    z.wire = .Sent
+    z.submitted_at = now
+    z.set(.Waiting, now)
+}
+
+// The wrapper echoes only the first two bytes. Never reuse an uncertain
+// key. Acceptance releases it but says nothing about the meter's answer.
+priv fn zero_wrapper(mut z: Zero, p: [u8], now: u64) {
+    if !(z.wire is .Sent) || p[0] != 1 || p[1] != 0xaa || p[2] > 1 { return }
+    z.wire = .Idle
+    if p[2] == 0 && z.phase is .Waiting { z.set(.Failed(.NotSent), now) }
+}
+
+priv fn zero_answer(mut z: Zero, p: [u8], now: u64) {
+    if !(z.phase is .Waiting) { return }
+    match p[1] {
+        0xac => z.set(.Done(std.bytes.load_i16_le(p, 6)), now),
+        0xaf => z.set(.Failed(.Rejected), now),
+        _ => {},
+    }
+}

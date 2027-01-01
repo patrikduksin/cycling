@@ -1,0 +1,86 @@
+namespace vana.app
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum TimeResult { None, Synced, Cancelled, Failed(vana.ntp.Failure) }
+
+@derive(Copy, Eq, std.Json)
+pub struct TimeStatus {
+    pub phase: vana.ntp.Phase,
+    pub result: TimeResult,
+    pub stratum: u8,
+    pub rtt_ms: u32,
+}
+
+priv struct NetworkTime {
+    client: vana.ntp.Client = vana.ntp.Client.new(),
+    result: TimeResult = .None,
+    retry: u64 = 0,
+    stratum: u8 = 0,
+    rtt_ms: u32 = 0,
+}
+
+pub fn App.time_status(app: App) -> TimeStatus {
+    .{ phase: app.network_time.client.phase(), result: app.network_time.result,
+       stratum: app.network_time.stratum, rtt_ms: app.network_time.rtt_ms }
+}
+
+priv fn cancel(mut time: NetworkTime) needs { vana.ntp.Udp } {
+    if time.client.active() {
+        time.client.cancel()
+        time.result = .Cancelled
+    }
+}
+
+pub fn App.network_clock(mut app: App, now: u64, text: str, online: bool, nonce: u32) -> vana.console.Reply
+    needs { vana.ntp.Udp } {
+    if text == "TIME SYNC" {
+        if !online || app.network_time.client.active() || now < app.network_time.retry {
+            return .{ status: "BUSY", data: "network time unavailable" }
+        }
+        let _ = app.network_time.client.start(now, nonce, 10000)
+        app.network_time.result = .None
+        app.network_time.stratum = 0
+        app.network_time.rtt_ms = 0
+    } else if text == "TIME CANCEL" {
+        cancel(mut app.network_time)
+    } else if text != "TIME STATUS" {
+        let reply = app.time_command(now, text)
+        if text != "TIME" && reply.status == "OK" { cancel(mut app.network_time) }
+        return reply
+    }
+    let status = app.time_status()
+    let source = if app.time_source() is .Some(clock) { "$clock" } else { "none" }
+    let result = match status.result {
+        .Failed(.Invalid(reason)) => "invalid error=$reason",
+        .Failed(failure) => "failed error=$failure",
+        .None => "none",
+        .Cancelled => "cancelled",
+        .Synced => "synced",
+    }
+    .{ data: "phase=${status.phase} result=$result stratum=${status.stratum} rtt_ms=${status.rtt_ms} source=$source" }
+}
+
+/// A reply from the previous Wi-Fi lease must not set the clock.
+pub fn App.poll_time(mut app: App, now: u64, online: bool) needs { vana.ntp.Udp } {
+    if !online {
+        cancel(mut app.network_time)
+        return
+    }
+    match app.network_time.client.poll(now) {
+        .Idle | .Pending => {},
+        .Sample(sample) => {
+            app.network_time.result = .Synced
+            app.network_time.stratum = sample.stratum
+            app.network_time.rtt_ms = sample.rtt_ms
+            set_clock(mut app, now, sample.utc_ms, .Sntp)
+        },
+        .Failed(failure) => {
+            app.network_time.result = .Failed(failure)
+            app.network_time.retry = match failure {
+                .Denied => std.u64.MAX,
+                .RateLimited => now.saturating_add(15 * 60 * 1000),
+                _ => now,
+            }
+        },
+    }
+}

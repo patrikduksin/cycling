@@ -1,0 +1,120 @@
+namespace vana.ride
+
+@derive(Eq, std.Json)
+pub struct MetricsSnapshot {
+    pub moving_ms: u64,
+    pub avg_speed_mm_s: Option<u32>,
+    pub max_speed_mm_s: Option<u32>,
+    pub power_ms: u64,
+    pub avg_power: Option<u16>,
+    pub max_power: Option<u16>,
+    pub normalized_power: Option<u16>,
+    pub intensity_hundredths: Option<u16>,
+    pub stress_score: Option<u32>,
+    pub work_kj: Option<u32>,
+    pub avg_heart_bpm: Option<u16>,
+    pub max_heart_bpm: Option<u16>,
+    pub avg_cadence_rpm: Option<u16>,
+    pub zones: ZoneTime,
+}
+
+@derive(Copy)
+priv struct Mean {
+    priv sum: u64 = 0,
+    priv count: u32 = 0,
+}
+
+priv fn Mean.add(mut m: Mean, value: u16) {
+    m.sum = m.sum.saturating_add(value.to_u64())
+    m.count = m.count.saturating_add(1)
+}
+
+priv fn Mean.value(m: Mean) -> Option<u64> {
+    let n = m.count.to_u64()
+    if n == 0 { return .None }
+    .Some(m.sum.saturating_add(n / 2) / n)
+}
+
+pub struct Metrics {
+    priv moving_ms: u64 = 0,
+    priv max_speed_mm_s: Option<u32> = .None,
+    priv energy_mj: u64 = 0,
+    priv max_power: Option<u16> = .None,
+    priv load: PowerLoad = .{},
+    priv heart: Mean = .{},
+    priv heart_unpowered: Mean = .{},
+    priv max_heart_bpm: Option<u16> = .None,
+    priv cadence: Mean = .{},
+    priv zones: ZoneTime = .{},
+}
+
+pub fn Metrics.new() -> Metrics { .{} }
+
+@budget(max_heap_allocs: 0)
+pub fn Metrics.reset(mut m: Metrics) { m = Metrics.new() }
+
+/// Account one committed interval. Time weights power, work and zones.
+/// Heart and pedalling cadence each count once per reading.
+@budget(max_heap_allocs: 0)
+pub fn Metrics.advance(mut m: Metrics, elapsed_ms: u64, sample: vana.record.Sample, profile: vana.workout.Profile) {
+    if sample.speed_mm_s is .Some(speed) {
+        if speed >= 500 { m.moving_ms = m.moving_ms.saturating_add(elapsed_ms) }
+        m.max_speed_mm_s = .Some(std.num.max(m.max_speed_mm_s ?? 0, speed))
+    }
+    if sample.power_watts is .Some(watts) {
+        m.energy_mj = m.energy_mj.saturating_add(elapsed_ms.saturating_mul(watts.to_u64()))
+        m.max_power = .Some(std.num.max(m.max_power ?? 0, watts))
+        add_power(mut m.load, elapsed_ms, watts)
+        let i = profile.power_zone(watts).to_u64() - 1
+        m.zones.power_ms[i] = m.zones.power_ms[i].saturating_add(elapsed_ms)
+    }
+    if sample.heart_bpm is .Some(bpm) {
+        m.heart.add(bpm)
+        if sample.power_watts.is_none() { m.heart_unpowered.add(bpm) }
+        m.max_heart_bpm = .Some(std.num.max(m.max_heart_bpm ?? 0, bpm))
+        let i = profile.heart_zone(bpm).to_u64() - 1
+        m.zones.heart_ms[i] = m.zones.heart_ms[i].saturating_add(elapsed_ms)
+    }
+    if sample.cadence_tenths is .Some(c) && c > 0 { m.cadence.add(c) }
+}
+
+priv fn Metrics.work_kj(m: Metrics) -> Option<u32> {
+    if m.load.power_ms == 0 { return .None }
+    .Some(std.num.min(m.energy_mj.saturating_add(500_000) / 1_000_000, std.u32.MAX.to_u64()).to_u32())
+}
+
+/// Count work as kcal and add one second per heart reading without power.
+@budget(max_heap_allocs: 0)
+pub fn Metrics.kcal_for(m: Metrics, rider: Rider) -> Option<u32> {
+    let power = m.work_kj()
+    let heart = m.heart_unpowered
+    if heart.count == 0 { return power }
+    let .Some(kcal) = heart_rate_kcal(rider, heart.sum, heart.count) else { return power }
+    .Some((power ?? 0).saturating_add(kcal))
+}
+
+/// Distance belongs to Ride. A profile edit changes intensity and stress
+/// immediately, but leaves past seconds in their original zones.
+@budget(max_heap_allocs: 0)
+pub fn Metrics.snapshot(m: Metrics, distance_mm: u64, ftp_watts: u16) -> MetricsSnapshot {
+    let power_ms = m.load.power_ms
+    let np = m.load.normalized
+    .{
+        moving_ms: m.moving_ms,
+        avg_speed_mm_s: if m.moving_ms > 0 { .Some(scaled_u32(distance_mm, 1000, m.moving_ms, false)) } else { .None },
+        max_speed_mm_s: m.max_speed_mm_s,
+        power_ms,
+        avg_power: if power_ms > 0 {
+            .Some(std.num.min(m.energy_mj.saturating_add(power_ms / 2) / power_ms, std.u16.MAX.to_u64()).to_u16())
+        } else { .None },
+        max_power: m.max_power,
+        normalized_power: np,
+        intensity_hundredths: if np is .Some(watts) { intensity(watts, ftp_watts) } else { .None },
+        stress_score: if np is .Some(watts) { stress(watts, power_ms, ftp_watts) } else { .None },
+        work_kj: m.work_kj(),
+        avg_heart_bpm: m.heart.value().map { move bpm => bpm.to_u16() },
+        max_heart_bpm: m.max_heart_bpm,
+        avg_cadence_rpm: m.cadence.value().map { move tenths => ((tenths + 5) / 10).to_u16() },
+        zones: m.zones.clone(),
+    }
+}

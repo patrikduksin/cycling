@@ -1,0 +1,176 @@
+/// RIDE v2. A slot becomes visible only after its last, separately programmed word.
+namespace vana.record
+
+@derive(Copy, Eq)
+pub enum Kind { Start, Samples, Pause, Resume, Finish, Recovered, Full }
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Lap { Ride, Manual, Distance, Step, DistanceStep, Position }
+
+@derive(Eq)
+pub struct Sample {
+    pub active_ms: u64 = 0,
+    pub utc_ms: Option<u64> = .None,
+    pub location_e7: Option<(i32, i32)> = .None,
+    pub heart_bpm: Option<u16> = .None,
+    pub cadence_tenths: Option<u16> = .None,
+    pub battery_percent: Option<u8> = .None,
+    pub speed_mm_s: Option<u32> = .None,
+    pub power_watts: Option<u16> = .None,
+    pub gradient_tenths: Option<i16> = .None,
+    /// FIT altitude code, (metres + 500) * 5. 65535 is reserved for None.
+    pub altitude: Option<u16> = .None,
+    pub lap: Option<Lap> = .None,
+}
+
+@derive(Eq)
+pub struct Entry {
+    pub kind: Kind,
+    pub ride_id: u32,
+    pub sequence: u32,
+    pub active_ms: u64,
+    pub count: u8 = 0,
+    pub samples: [Sample; 4] = [.{}, .{}, .{}, .{}],
+}
+
+priv const KINDS: [Kind; 7] = [.Start, .Samples, .Pause, .Resume, .Finish, .Recovered, .Full]
+priv const LAPS: [Lap; 6] = [.Ride, .Manual, .Distance, .Step, .DistanceStep, .Position]
+priv const COMMITTED: u32 = 0x434f4d54
+
+priv fn valid(sample: Sample) -> bool {
+    (sample.battery_percent ?? 0) <= 100 && sample.altitude != .Some(65535)
+}
+
+priv fn checksum(slot: [u8]) -> u32 {
+    let zero: [u8; 4] = [0; 4]
+    let header = std.hash.crc32_from(std.hash.crc32(slot[0..28]), zero)
+    std.hash.crc32_from(header, slot[32..252])
+}
+
+/// Prepare the body with an erased commit word. Failure leaves the buffer intact.
+pub fn encode(entry: Entry, mut slot: [u8]) -> bool {
+    let n = entry.count.to_u64()
+    if slot.len() != 256 || n > 4 || (entry.kind == .Samples) != (n != 0) { return false }
+    if n > 0 && entry.samples[n - 1].active_ms != entry.active_ms { return false }
+    for i in 0..n { if !valid(entry.samples[i]) { return false } }
+
+    for i in 0..256 { slot[i] = 255 }
+    for i in 0..4 { slot[i] = b"RIDE"[i] }
+    slot[4] = 2
+    for i in 0..KINDS.len() {
+        if entry.kind == KINDS[i] { slot[5] = (i + 1).to_u8() }
+    }
+    slot[6] = entry.count
+    slot[7] = 2
+    std.bytes.store_u32_le_slice(mut slot, 8, entry.ride_id)
+    std.bytes.store_u32_le_slice(mut slot, 12, entry.sequence)
+    std.bytes.store_u64_le_slice(mut slot, 16, entry.active_ms)
+    std.bytes.store_u32_le_slice(mut slot, 24, entry.count.to_u32() * 48)
+    for i in 0..n { pack(mut slot, 32 + 48 * i, entry.samples[i]) }
+    let crc = checksum(slot)
+    std.bytes.store_u32_le_slice(mut slot, 28, crc)
+    true
+}
+
+/// Complete a valid body, including a partial NOR commit that needs only bit clears.
+pub fn commit(mut slot: [u8]) -> bool {
+    if slot.len() != 256 || (std.bytes.load_u32_le(slot, 252) & COMMITTED) != COMMITTED {
+        return false
+    }
+    if body(slot) is .None { return false }
+    std.bytes.store_u32_le_slice(mut slot, 252, COMMITTED)
+    true
+}
+
+pub fn decode(slot: [u8]) -> Option<Entry> {
+    if slot.len() != 256 || std.bytes.load_u32_le(slot, 252) != COMMITTED { return .None }
+    body(slot)
+}
+
+priv fn body(slot: [u8]) -> Option<Entry> {
+    let n = slot[6].to_u64()
+    let tag = slot[5].to_u64()
+    if slot[0..4] != b"RIDE" || slot[4] != 2 || slot[7] != 2 || tag == 0 || tag > KINDS.len()
+        || n > 4 || std.bytes.load_u32_le(slot, 24) != slot[6].to_u32() * 48
+        || std.bytes.load_u32_le(slot, 28) != checksum(slot) { return .None }
+    let kind = KINDS[tag - 1]
+    if (kind == .Samples) != (n != 0) { return .None }
+    let entry = Entry {
+        kind, ride_id: std.bytes.load_u32_le(slot, 8), sequence: std.bytes.load_u32_le(slot, 12),
+        active_ms: std.bytes.load_u64_le(slot, 16), count: slot[6],
+    }
+    for i in 0..n {
+        let start = 32 + 48 * i
+        let .Some(s) = unpack(slot[start..start + 48]) else { return .None }
+        entry.samples[i] = s
+    }
+    if n > 0 && entry.samples[n - 1].active_ms != entry.active_ms { return .None }
+    .Some(entry)
+}
+
+priv fn pack(mut slot: [u8], at: u64, s: Sample) {
+    std.bytes.store_u64_le_slice(mut slot, at, s.active_ms)
+    let flags: u32 = 0
+    if s.utc_ms is .Some(utc) {
+        flags |= 1
+        std.bytes.store_u64_le_slice(mut slot, at + 8, utc)
+    }
+    if s.location_e7 is .Some(point) {
+        flags |= 2
+        let (lat, lon) = point
+        std.bytes.store_u32_le_slice(mut slot, at + 20, lat.to_u32())
+        std.bytes.store_u32_le_slice(mut slot, at + 24, lon.to_u32())
+    }
+    if s.heart_bpm is .Some(heart) {
+        flags |= 8
+        std.bytes.store_u16_le_slice(mut slot, at + 32, heart)
+    }
+    if s.cadence_tenths is .Some(cadence) {
+        flags |= 16
+        std.bytes.store_u16_le_slice(mut slot, at + 34, cadence)
+    }
+    if s.battery_percent is .Some(battery) {
+        flags |= 32
+        slot[at + 36] = battery
+    }
+    if s.speed_mm_s is .Some(speed) {
+        flags |= 64
+        std.bytes.store_u32_le_slice(mut slot, at + 40, speed)
+    }
+    if s.power_watts is .Some(power) {
+        flags |= 128
+        std.bytes.store_u16_le_slice(mut slot, at + 38, power)
+    }
+    if s.gradient_tenths is .Some(grade) {
+        flags |= 256
+        std.bytes.store_u16_le_slice(mut slot, at + 44, grade.to_u16())
+    }
+    if s.altitude is .Some(height) { std.bytes.store_u16_le_slice(mut slot, at + 46, height) }
+    if s.lap is .Some(lap) {
+        for i in 0..LAPS.len() {
+            if lap == LAPS[i] { slot[at + 37] = i.to_u8() }
+        }
+    }
+    std.bytes.store_u32_le_slice(mut slot, at + 16, flags)
+}
+
+priv fn unpack(b: [u8]) -> Option<Sample> {
+    let flags = std.bytes.load_u32_le(b, 16)
+    if (flags & 0x1fb) != flags { return .None }
+    let sample = Sample { active_ms: std.bytes.load_u64_le(b, 0) }
+    if flags & 1 != 0 { sample.utc_ms = .Some(std.bytes.load_u64_le(b, 8)) }
+    if flags & 2 != 0 {
+        sample.location_e7 = .Some((std.bytes.load_i32_le(b, 20), std.bytes.load_i32_le(b, 24)))
+    }
+    if flags & 8 != 0 { sample.heart_bpm = .Some(std.bytes.load_u16_le(b, 32)) }
+    if flags & 16 != 0 { sample.cadence_tenths = .Some(std.bytes.load_u16_le(b, 34)) }
+    if flags & 32 != 0 { sample.battery_percent = .Some(b[36]) }
+    if flags & 64 != 0 { sample.speed_mm_s = .Some(std.bytes.load_u32_le(b, 40)) }
+    if flags & 128 != 0 { sample.power_watts = .Some(std.bytes.load_u16_le(b, 38)) }
+    if flags & 256 != 0 { sample.gradient_tenths = .Some(std.bytes.load_i16_le(b, 44)) }
+    let altitude = std.bytes.load_u16_le(b, 46)
+    if altitude != 65535 { sample.altitude = .Some(altitude) }
+    if b[37].to_u64() < LAPS.len() { sample.lap = .Some(LAPS[b[37].to_u64()]) }
+    if !valid(sample) { return .None }
+    .Some(sample)
+}

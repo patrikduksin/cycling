@@ -1,0 +1,62 @@
+namespace vana.card
+
+@derive(Copy, Eq)
+priv struct Average {
+    priv count: u32 = 0,
+    priv sum: u64 = 0,
+}
+
+priv fn accumulate(mut a: Average, reading: Option<u16>) {
+    if reading is .Some(value) {
+        a.sum = a.sum.saturating_add(value.to_u64())
+        a.count = a.count.saturating_add(1)
+    }
+}
+
+priv fn encode_summary(ride: Summary, totals: Totals, active_ms: u64, terminal: bool, mut b: [u8]) {
+    std.slice.fill(mut b, 0)
+    std.bytes.store_u32_le_slice(mut b, 0, ride.ride_id)
+    b[4] = 2
+    std.bytes.store_u64_le_slice(mut b, 8, active_ms)
+    if totals.first_utc_ms is .Some(utc) {
+        b[5] |= 1
+        std.bytes.store_u64_le_slice(mut b, 16, utc)
+    }
+    if ride.distance_mm is .Some(mm) {
+        b[5] |= 2
+        std.bytes.store_u64_le_slice(mut b, 24, mm)
+    }
+    if ride.recovered { b[5] |= 32 }
+    if ride.full { b[5] |= 64 }
+    if ride.gap { b[5] |= 128 }
+    std.bytes.store_u32_le_slice(mut b, 40, totals.gps)
+    let averages = [totals.heart, totals.cadence]
+    for i in 0..2 {
+        let a = averages[i]
+        std.bytes.store_u32_le_slice(mut b, 44 + 4 * i, a.count)
+        std.bytes.store_u64_le_slice(mut b, 56 + 8 * i, a.sum)
+        if terminal && a.count != 0 {
+            b[5] |= 4 << i.to_u8()
+            let mean = std.num.min(a.sum / a.count.to_u64(), 65535)
+            std.bytes.store_u16_le_slice(mut b, 32 + 2 * i, mean.to_u16())
+        }
+    }
+}
+
+priv fn encode_catalog(scan: Replay, mut b: [u8]) {
+    let c = scan.catalog
+    b[2] = std.num.min(c.rides, 4).to_u8()
+    std.bytes.store_u64_le_slice(mut b, 4, c.slots.to_u64())
+    std.bytes.store_u32_le_slice(mut b, 12, scan.next_id)
+    std.bytes.store_u16_le_slice(mut b, 16, c.rides.to_u16())
+    std.bytes.store_u16_le_slice(mut b, 20, std.num.min(c.slots, 65535).to_u16())
+    if c.open is .Some(ride) {
+        b[1] = 1
+        b[3] = 2
+        std.bytes.store_u32_le_slice(mut b, 24, ride.ride_id)
+        std.bytes.store_u32_le_slice(mut b, 28, scan.sequence)
+        std.bytes.store_u64_le_slice(mut b, 32, ride.active_ms)
+        encode_summary(ride, scan.totals, scan.sampled_ms, false, mut b[40..112])
+    }
+    let _ = std.slice.copy_bytes(mut b[112..400], scan.history)
+}

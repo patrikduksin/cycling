@@ -1,0 +1,105 @@
+namespace vana.companion
+
+@derive(Copy, Eq, Hash)
+priv enum Arrival { Found, End, Invalid, Short, Corrupt, Loss }
+
+@derive(Copy, Eq, Hash)
+priv struct Deliveries {
+    priv frames: [Arrival; 4] = [.End; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct DiscoveryModel { priv hide_loss: bool }
+
+impl verify.Model<Deliveries, Arrival> for DiscoveryModel {
+    fn init(_m: Self, mut out: Vec<Deliveries>) { out.push(Deliveries {}) }
+
+    fn actions(_m: Self, s: Deliveries, mut out: Vec<Arrival>) {
+        if s.count == 4 { return }
+        out.push(.Found)
+        out.push(.End)
+        out.push(.Invalid)
+        out.push(.Short)
+        out.push(.Corrupt)
+        out.push(.Loss)
+    }
+
+    fn step(_m: Self, s: Deliveries, a: Arrival) -> Option<Deliveries> {
+        if s.count == 4 { return .None }
+        let next = s
+        next.frames[s.count] = a
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: Deliveries, mut broken: Vec<verify.FailureId>) {
+        if !window_agrees(s, m.hide_loss) {
+            broken.push(verify.FailureId.invariant("discovery", .Custom("wrong window")))
+        }
+    }
+}
+
+priv fn deliver(mut link: Link, at: u64, a: Arrival, hide_loss: bool) {
+    if a is .Loss {
+        if !hide_loss { link.loss(at) }
+        return
+    }
+    if a is .Short {
+        let short: [u8; 10] = [0xa5, 6, 0x6f, 0xf1, 4, 16, 0xf3, 3, 0, 0]
+        seal(mut short, 8)
+        let _ = feed(mut link, at, short)
+        return
+    }
+    let status: u8 = if a is .End { 0 } else if a is .Invalid { 16 } else { 1 }
+    let bytes = frame(16, [0xf3, 3, 120, 0x34, 0x12, 5, 200, status])
+    if a is .Corrupt { bytes[15] ^= 1 }
+    let _ = feed(mut link, at - 1, bytes[0..15])
+    let _ = feed(mut link, at, bytes[15..])
+}
+
+priv fn window_agrees(s: Deliveries, hide_loss: bool) -> bool {
+    let link = running()
+    let _ = link.ant_command("ANT SCAN", 3000)
+    let assert .Some(bytes) = link.poll(3100)
+    if bytes != SCAN { return false }
+    link.submitted(3100, true)
+    let saved = Saved.new()
+    saved.remember(0, OTHER_HEART)
+    saved.remember(1, HEART)
+    let background = ride_link(saved)
+    let _ = transmit(mut background, 3000)
+    assert transmit(mut background, 33000) == SCAN
+    let offsets: [u64; 4] = [4999, 5000, 7999, 8000]
+    let lost = false
+    let done = false
+    for i in 0..s.count {
+        let now = 3100 + offsets[i]
+        let arrival = s.frames[i]
+        deliver(mut link, now, arrival, hide_loss)
+        deliver(mut background, 33000 + offsets[i], arrival, hide_loss)
+        if link.poll(now) is .Some(_) { return false }
+        if i < 3 && arrival is .Loss { lost = true }
+        if i == 2 && !lost && arrival is .End { done = true }
+        let phase = if lost { "uncertain" } else if done { "done" }
+            else if i == 3 { "expired" } else if i == 0 { "listening" } else { "draining" }
+        let count: u32 = if s.frames[0] is .Found { 1 } else { 0 }
+        let promoted = done && count == 1
+        let expected = if promoted { HEART } else { OTHER_HEART }
+        if background.saved().active(120) != .Some(expected) { return false }
+        let edit: SavedChange = if promoted && i == 2 { .Edited } else { .Unchanged }
+        if background.take_saved_change() != edit { return false }
+        let reply = link.ant_command("ANT STATUS", now)
+        if !reply.data.starts_with("passive=$phase reports=$count ") { return false }
+    }
+    true
+}
+
+test "only timely discoveries and timer ends affect the scan, including after malformed frames" {
+    let sound = verify.spec<DiscoveryModel, Deliveries, Arrival>(DiscoveryModel { hide_loss: false }).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.states_len() == 1555
+    let broken = verify.spec<DiscoveryModel, Deliveries, Arrival>(DiscoveryModel { hide_loss: true }).try_explore(.{})
+    verify.breaks("hidden discovery loss", broken.verdict,
+        op: .Some("discovery"), kind: .Some(.Custom("wrong window"))).assert_caught()
+}

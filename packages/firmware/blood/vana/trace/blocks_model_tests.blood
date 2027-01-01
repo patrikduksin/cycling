@@ -1,0 +1,123 @@
+namespace vana.trace
+
+@derive(Copy, Eq, Hash)
+priv enum Action { Call, Pass, Flush, Refuse }
+
+@derive(Copy, Eq, Hash)
+priv struct History {
+    priv actions: [Action; 4] = [.Flush; 4],
+    priv len: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Model { priv hide_loss: bool }
+
+@derive(Copy)
+priv struct Observer {
+    priv blocks: u64 = 0,
+    priv refused: bool = false,
+    priv reject: bool = false,
+    priv now: u8 = 0,
+    priv events: u64 = 0,
+}
+
+priv service Watch {
+    fn refuse()
+    fn read() -> Observer
+}
+
+priv layer Audit(hide_loss: bool): Sink, Watch {
+    let state: std.sync.Mutex<Observer> = std.sync.Mutex.new(Observer {})
+    fn refuse() { state.with({ mut s => s.reject = true }) }
+    fn read() -> Observer { state.with({ mut s => s }) }
+
+    fn block(mut _tape: std.bytes.Bytes, bytes: [u8], _final: bool) -> Offer {
+        state.with { mut s =>
+            let end = bytes.len() - 4
+            assert bytes.len() <= 4096 && std.bytes.load_u16_le(bytes, 0).to_u64() == end - 2
+            assert std.bytes.load_u32_le(bytes, end) == std.hash.crc32(bytes[2..end])
+            assert !s.refused
+            s.blocks += 1
+            if s.blocks == 2 {
+                assert bytes.len() == 4096
+                assert bytes[2..20] == [0, 0, 1, 0, 0, 44, 2, 7, 1, 0, 1, 2, 216, 4, 3, 2, 232, 31]
+                for byte in bytes[20..end] { assert byte == 42 }
+            } else if s.blocks > 2 {
+                assert bytes[2..7] == [0, 0, 2, 172 + s.now, 2] && end > 7
+                let pos: u64 = 7
+                while pos < end {
+                    if bytes[pos] == 129 {
+                        s.now += 1
+                        s.events = s.events * 10 + 1
+                        pos += 1
+                    } else {
+                        assert pos + 4 <= end && bytes[pos..pos + 4] == [3, 2, 1, s.now]
+                        s.events = s.events * 10 + 2
+                        pos += 4
+                    }
+                }
+            }
+            s.refused = s.reject
+            if !s.refused || hide_loss { Offer.Accepted } else { Offer.Closed }
+        }
+    }
+}
+
+priv const FILL: [u8; 4072] = [42; 4072]
+
+// The first pass and call exactly fill the first data block. Every first
+// action must seal it, including a call before the next pass.
+priv fn agrees(h: History) -> bool needs { Sink, Watch } {
+    let b = Block.new()
+    assert b.begin(1) && b.pass(300) && b.event(3, 2, FILL)
+    assert Watch.read().blocks == 1
+    let now: u8 = 0
+    let events: u64 = 0
+    for i in 0..h.len {
+        let ok = match h.actions[i] {
+            .Call => { events = events * 10 + 2; b.event(3, 2, [now]) },
+            .Pass => { events = events * 10 + 1; now += 1; b.pass(300 + now.to_u64()) },
+            .Flush => b.flush(),
+            .Refuse => { Watch.refuse(); b.flush() },
+        }
+        if Watch.read().refused {
+            return !ok && b.failed() && !b.pass(1) && !b.event(3, 2, b"") && !b.flush()
+        }
+        if !ok || b.failed() { return false }
+    }
+    let ok = b.flush()
+    let seen = Watch.read()
+    ok != seen.refused && b.failed() == seen.refused && seen.events == events
+}
+
+impl verify.Model<History, Action> for Model {
+    fn init(_m: Self, mut out: Vec<History>) { out.push(History {}) }
+    fn actions(_m: Self, h: History, mut out: Vec<Action>) {
+        if h.len == h.actions.len() { return }
+        out.push(.Call)
+        out.push(.Pass)
+        out.push(.Flush)
+        out.push(.Refuse)
+    }
+    fn step(_m: Self, h: History, action: Action) -> Option<History> {
+        if h.len == h.actions.len() { return .None }
+        let next = h
+        next.actions[h.len] = action
+        next.len += 1
+        .Some(next)
+    }
+    fn check(m: Self, h: History, mut broken: Vec<verify.FailureId>) {
+        provide { Audit(m.hide_loss) } {
+            if !agrees(h) { broken.push(verify.FailureId.invariant("trace", .Custom("lost block"))) }
+        }
+    }
+}
+
+test "rollover preserves calls and clocks and the first rejected block stops the writer" {
+    let good = verify.spec<Model, History, Action>(Model { hide_loss: false }).try_explore(.{})
+    good.verdict.assert_proved()
+    assert good.space.is_exhausted() && good.space.states_len() == 341
+    let bad = verify.spec<Model, History, Action>(Model { hide_loss: true }).try_explore(.{})
+    verify.breaks("hidden refusal", bad.verdict,
+        op: .Some("trace"), kind: .Some(.Custom("lost block"))).assert_caught()
+}

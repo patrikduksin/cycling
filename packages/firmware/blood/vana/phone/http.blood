@@ -1,0 +1,194 @@
+namespace vana.phone
+
+/// Bind only to this session's interface. Stop also closes the accepted peer.
+pub service TcpListener {
+    fn listen(address: [u8; 4]) -> bool
+    fn stop()
+}
+
+/// A nonblocking listener with one peer. Zero means would block, negative
+/// means EOF or failure. close releases only the accepted peer.
+pub service Tcp {
+    fn accept() -> bool
+    fn read(mut bytes: [u8]) -> i32
+    fn write(bytes: [u8]) -> i32
+    fn close()
+}
+
+@derive(Copy)
+pub struct HttpEvent {
+    pub request: bool = false,
+    pub download: bool = false,
+    pub close: bool = false,
+    pub clock: Option<u64> = .None,
+}
+
+/// The app checks the listed slot bound and owns rider confirmation and
+/// the recorder. Only a volatile journal can reach Request.
+@derive(Copy, Eq)
+pub enum ClearOp { Request(u32, bool), Status }
+
+@derive(Copy, Eq)
+pub enum Clear { Asking, Clearing, Cleared, Kept, Failed, Busy, State }
+
+/// Session and index survive TCP disconnects. Drop this object and shut
+/// down the listener and any peer together when leaving browser sync.
+pub struct Http {
+    priv session: Session,
+    priv token: std.Redacted<str>,
+    priv access_point: bool,
+    priv closed: bool,
+    priv peer: Option<std.Box<Peer>> = .None,
+    priv pending: Option<std.Box<Index>> = .None,
+    priv listed: Option<u32> = .None,
+    priv clearing: bool = false,
+    priv traces: Option<std.Box<TraceIndex>> = .None,
+    priv source: TraceSource = .Off,
+}
+
+pub fn Http.new(session: Session, token: str, access_point: bool) -> Http {
+    let invalid = token.len() != 16
+    for i in 0..token.len() {
+        let c = token.byte(i)
+        if !std.text.is_ascii_hexdigit(c) || std.text.is_ascii_upper(c) { invalid = true }
+    }
+    .{ session, token: std.Redacted.new(token.clone()), access_point, closed: invalid }
+}
+
+priv fn saved_ram(s: Session) -> bool {
+    s.medium == .Internal && s.offer is .Ride(_) && !s.unsaved()
+}
+
+/// Restore the saved flag only for this same RAM ride on a fresh session.
+pub fn Session.mark_saved(mut s: Session) {
+    if s.delivery == .Unsaved { s.delivery = .Saved }
+}
+
+/// Only a live RAM offer can attest that its ride was saved.
+pub fn Sync.unsynced(s: Sync) -> bool {
+    if s.active() && s.session is .Some(session) { return !saved_ram(session) }
+    true
+}
+
+pub fn Http.unsynced(h: Http) -> bool { h.closed || !saved_ram(h.session) }
+
+priv enum Phase { Head(u64), Body(u32, Upload), Respond, Page(u64), Traces(TraceJob) }
+
+priv struct Peer {
+    phase: Phase = .Head(0),
+    deadline: u64,
+    input: std.bytes.Bytes = std.bytes.Bytes.zeroed(HTTP_HEAD),
+    work: Option<Work> = .None,
+    out: HttpOutput = .{},
+    close: bool = false,
+    listing: bool = false,
+    delivery: Option<Delivery> = .None,
+}
+
+@inline(never)
+priv fn accepted(now: u64) -> std.Box<Peer> {
+    std.Box.new(Peer { deadline: now.saturating_add(5000) })
+}
+
+@derive(Copy)
+priv enum HttpProgress { More, Sent, Failed }
+
+@inline(never)
+pub fn Http.poll(mut h: Http, now: u64, info: Snapshot, product: vana.fit.Product,
+                 control: Control -> (u16, str), clear: ClearOp -> Clear) -> HttpEvent
+    needs { Tcp, vana.fit.Source, Plans, vana.card.Blocks } {
+    if h.closed { return .{ close: true } }
+    let boxed = h.peer.take() ?? {
+        if !Tcp.accept() {
+            if !busy(h.session) && !h.clearing { index_traces(mut h) }
+            return .{}
+        }
+        accepted(now)
+    }
+    let event = HttpEvent {}
+    let peer = boxed.view_of_mut()
+    let progress = h.pump(mut peer[0], now, info, product, control, clear, mut event)
+    match progress {
+        .More => h.peer = .Some(move boxed),
+        .Sent | .Failed => {
+            if progress is .Sent {
+                if peer[0].delivery is .Some(delivered) { h.session.delivery = delivered }
+                event.download = peer[0].out.fit.get()
+                if peer[0].listing && h.pending.is_none() && h.session.medium == .Internal {
+                    h.listed = .Some(if h.session.activity() is .Some(a) { a.first_slot() + a.slots() } else { 0 })
+                }
+            }
+            peer[0].input.zeroize()
+            event.close = peer[0].close
+            h.closed = event.close
+            Tcp.close()
+        },
+    }
+    event
+}
+
+@inline(never)
+priv fn Http.pump(mut h: Http, mut p: Peer, now: u64, info: Snapshot, product: vana.fit.Product,
+                  control: Control -> (u16, str), clear: ClearOp -> Clear, mut event: HttpEvent) -> HttpProgress
+    needs { Tcp, vana.fit.Source, Plans, vana.card.Blocks } {
+    if now >= p.deadline { return .Failed }
+    if p.phase is .Head(_) || p.phase is .Body(_, _) {
+        return receive_http(mut h, mut p, now, info, product, clear, mut event)
+    }
+    if p.out.used.get() == 0 && p.phase is .Traces(_) {
+        if !serve_traces(mut h, mut p, now) { return .Failed }
+    } else if p.out.used.get() == 0 && p.work.is_some() {
+        let session = h.session
+        if p.work is .Some(.Fit(file)) {
+            p.out.ride = file.view_of()[0].ride
+            p.out.fallback = file.view_of()[0].fallback
+        }
+        let activities = p.work is .Some(.List(_))
+        let ok = send_step(p.out, mut p.work, mut session, product, control, mut h.pending, now)
+        if !ok { return .Failed }
+        // A short TCP write must leave the previous receipt in place.
+        if session.delivery != h.session.delivery { p.delivery = .Some(session.delivery) }
+        if activities && p.work is .Some(.Body(_, _)) { p.listing = true }
+    }
+    p.drain(now)
+}
+
+@inline(never)
+priv fn Peer.drain(mut p: Peer, now: u64) -> HttpProgress needs { Tcp } {
+    let used = p.out.used.get()
+    for _ in 0..8 {
+        if p.out.offset == used { break }
+        let offset = p.out.offset
+        let i = offset / 256
+        let chunk = p.out.queue[i].get()
+        let stop = std.num.min(used - i * 256, 256)
+        let n = Tcp.write(chunk[offset % 256..stop])
+        if n < 0 || n.to_u64() > stop - offset % 256 { return .Failed }
+        if n == 0 { return .More }
+        p.out.offset += n.to_u64()
+        if p.out.offset == used || p.out.offset % 256 == 0 { p.out.queue[i].set([0; 256]) }
+        p.deadline = now.saturating_add(10000)
+    }
+    if p.out.offset < used { return .More }
+    p.out.offset = 0
+    p.out.used.set(0)
+    if p.phase is .Page(at) {
+        let stop = std.num.min(at + 2048, INDEX_HTML_GZ.len())
+        let n = Tcp.write(INDEX_HTML_GZ[at..stop])
+        if n < 0 || n.to_u64() > stop - at { return .Failed }
+        if n > 0 { p.deadline = now.saturating_add(10000) }
+        let next = at + n.to_u64()
+        if next == INDEX_HTML_GZ.len() { return .Sent }
+        p.phase = .Page(next)
+        return .More
+    }
+    if p.work.is_some() || p.phase is .Traces(_) { .More } else { .Sent }
+}
+
+priv fn send_step(out: HttpOutput, mut work: Option<Work>, mut session: Session, product: vana.fit.Product,
+                  control: Control -> (u16, str), mut pending: Option<std.Box<Index>>, now: u64) -> bool
+    needs { vana.fit.Source } {
+    provide { HttpResponse(out) } {
+        serve_step(mut work, mut session, product, 4, control, mut pending, now)
+    }
+}

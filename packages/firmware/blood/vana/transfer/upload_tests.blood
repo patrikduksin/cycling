@@ -1,0 +1,112 @@
+namespace vana.transfer
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Action { Begin, Write, BadCrc, LostPrefix, Replay, WrongOffset, Commit, Expire, Wake }
+
+@derive(Copy, Eq, Hash)
+priv struct Attempts {
+    priv actions: [Action; 3] = [.Begin; 3],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct UploadModel { priv retain_failed: bool = false }
+
+impl verify.Named<Action> for UploadModel {
+    fn action_name(_m: Self, action: Action) -> str { "$action" }
+}
+
+impl verify.Model<Attempts, Action> for UploadModel {
+    fn init(_m: Self, mut out: Vec<Attempts>) { out.push(.{}) }
+    fn actions(_m: Self, h: Attempts, mut out: Vec<Action>) {
+        if h.count == h.actions.len() { return }
+        for a in [Action.Begin, .Write, .BadCrc, .LostPrefix, .Replay, .WrongOffset, .Commit, .Expire, .Wake] { out.push(a) }
+    }
+    fn step(_m: Self, h: Attempts, a: Action) -> Option<Attempts> {
+        let next = h
+        next.actions[h.count] = a
+        next.count += 1
+        .Some(next)
+    }
+    fn check(m: Self, h: Attempts, mut broken: Vec<verify.FailureId>) {
+        provide { FileDisk(.Ready) } {
+            if !check_upload(h, m.retain_failed) {
+                broken.push(verify.FailureId.invariant("upload", .Custom("unexpected reply or committed bytes")))
+            }
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Stage { Empty, Written, Closed }
+
+priv fn check_upload(h: Attempts, retain_failed: bool) -> bool needs { vana.card.Blocks, vana.card.Write } {
+    let name = b"workouts/today.vw"
+    let s = open(true)
+    let _ = call(mut s, 23, 1, 0, 1, name, .{ count: 1 })
+    let stage = Stage.Empty
+    let writable = true
+    let published = false
+    for i in 0..h.count {
+        let id = i.to_u32() + 2
+        let a = h.actions[i]
+        if a == .Expire || a == .Wake {
+            if a == .Expire { s.expire(30001) }
+            else {
+                for _ in 0..257 { s.push(2, 35) }
+                s.push(2, 10)
+            }
+            if s.active() || s.command(1, "VOLUME TRANSFER", true).status != "ACCEPTED" { return false }
+            writable = true
+            stage = .Closed
+            continue
+        }
+        if a == .LostPrefix {
+            feed(mut s, b"6VQ")
+            stage = .Closed
+            writable = false
+            continue
+        }
+        let expected: u16 = match a {
+            _ if !writable => 1,
+            .Begin => 0,
+            .Commit => match stage { .Empty => 4, .Written => 0, .Closed => 3 },
+            .Write if stage == .Empty => 0,
+            .Write | .WrongOffset => if stage == .Closed { 3 } else { 4 },
+            _ => 1,
+        }
+        let frame = match a {
+            .Begin => request(23, 0, 1, name, id),
+            .Commit => request(25, 0, std.hash.crc32(b"x"), b"", id),
+            .WrongOffset => request(24, 2, 0, b"x", id),
+            .Replay => request(24, 0, 0, b"x", 0),
+            _ => request(24, 0, 0, b"x", id),
+        }
+        if a == .BadCrc { frame[36] ^= 1 }
+        let saved = s.operation.clone()
+        let reply = exchange(mut s, frame)
+        if a == .BadCrc {
+            if retain_failed { s.writable = writable; s.operation = move saved }
+            writable = false
+        }
+        if std.bytes.load_u16_le(reply, 4) != expected { return false }
+        if a == .Commit && stage == .Written { published = true }
+        stage = match a {
+            .Begin if writable => .Empty,
+            .Write if stage == .Empty => .Written,
+            _ => .Closed,
+        }
+    }
+    let .Ok(.Some(bytes)) = try vana.card.read_kept("workouts/today.vw", 2) else { return false }
+    if published { bytes.view_of() == b"x" } else { bytes.view_of() == b"VW" }
+}
+
+test "a rejected write or disconnect requires a new begin before publication" {
+    let graph = verify.spec<UploadModel, Attempts, Action>(UploadModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 820
+    let mutant = UploadModel { retain_failed: true }
+    let bad = verify.spec<UploadModel, Attempts, Action>(mutant).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = bad.verdict
+    assert steps == [Action.BadCrc, .Begin]
+}

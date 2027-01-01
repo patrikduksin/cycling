@@ -1,0 +1,104 @@
+namespace vana.phone
+
+test "USB and rider approvals cannot cross sessions" {
+    provide { Journal, Link(100), Adapter(.Idle, "") } {
+        let usb = begin_sync()
+        assert usb.screen(3) == .Closed
+        usb.choose(4, .Match(.Compare(1234)), true)
+        assert Listener.attempts() == 0
+        assert usb.command(5, "PHONE CONFIRM 001234", true).status == "OK"
+        assert usb.screen(6) == .Closed
+        usb.close()
+    }
+    provide { Journal, Link(100), Adapter(.Idle, "") } {
+        let s = begin_sync(true)
+        assert s.begin(3, 15, 123, 7).status == "BUSY"
+        let shown = s.screen(4)
+        assert shown == .Compare(1234)
+        for text in ["PHONE PEER", "PHONE CONFIRM 001234", "PHONE STATUS"] {
+            let reply = s.command(5, text, true)
+            assert reply.status == (if text == "PHONE STATUS" { "OK" } else { "ERROR" })
+            assert !reply.data.contains("1234") && !reply.data.contains("peer=")
+        }
+        assert Listener.attempts() == 0 && s.screen(6) == shown
+        s.choose(7, .Match(shown), true)
+        assert s.screen(8) == .Approved && Listener.attempts() == 1
+        assert s.command(9, "PHONE CLOSE", true).status == "OK"
+        assert s.screen(9) == .Closed && Listener.stopped()
+        assert s.begin(10, 15, 456, 8).status == "ACCEPTED"
+        assert s.screen(11) == .Closed && s.command(12, "PHONE PEER", true).status == "BUSY"
+        assert s.command(13, "PHONE CONFIRM 001234", true).status == "ERROR"
+        s.close()
+    }
+}
+
+test "accepting a waiting screen cannot approve a number that arrived before the button" {
+    provide { Journal, Link(100), Adapter(.Idle, "") } {
+        let s = Sync.new()
+        assert s.begin(1, 15, 123, 7, .Latest(.Internal), true).status == "ACCEPTED"
+        assert s.screen(1) == .Waiting
+        Listener.challenge(.None, .None)
+        let _ = radio_step(mut s, .Idle, "", 2, 15)
+        let waiting = s.screen(3)
+        assert waiting == .Waiting
+        Listener.challenge(.Some(0), .Some(0))
+        s.choose(4, .Match(waiting), true)
+        assert s.screen(5) == .Compare(0) && Listener.attempts() == 0
+        s.choose(6, .Cancel, true)
+        assert Listener.stopped() && s.screen(7) == .Closed
+        s.choose(8, .Match(.Compare(0)), true)
+        assert Listener.attempts() == 0
+    }
+}
+
+test "the displayed number must survive both the button press and the SDK check" {
+    let changes: [Option<u32>; 3] = [.None, .Some(999999), .Some(1000000)]
+    for pending in changes {
+        provide { Journal, Link(100), Adapter(.Idle, "") } {
+            let s = begin_sync(true)
+            let shown = s.screen(3)
+            Listener.challenge(pending, pending)
+            s.choose(4, .Match(shown), true)
+            assert Listener.stopped() && Listener.attempts() == 0 && s.screen(5) == .Failed
+        }
+    }
+    provide { Journal, Link(100), Adapter(.Idle, "") } {
+        let s = begin_sync(true)
+        let shown = s.screen(3)
+        Listener.challenge(.Some(1234), .Some(999999))
+        s.choose(4, .Match(shown), true)
+        assert Listener.stopped() && Listener.attempts() == 1 && s.screen(5) == .Failed
+    }
+}
+
+test "a withdrawn ride or expired pairing window prevents local confirmation" {
+    provide { Journal, Link(100), Adapter(.Idle, "") } {
+        let s = begin_sync(true)
+        let shown = s.screen(3)
+        s.choose(4, .Match(shown), false)
+        assert s.screen(5) == .Closed && Listener.stopped() && Listener.attempts() == 0
+    }
+    provide { Journal, Link(100), Adapter(.Idle, "") } {
+        let s = begin_sync(true)
+        let shown = s.screen(60000)
+        assert shown == .Compare(1234) && s.screen(60001) == .Expired
+        s.choose(60001, .Match(shown), true)
+        assert Listener.stopped() && Listener.attempts() == 0 && !s.active()
+        assert s.screen(60002) == .Expired
+    }
+}
+
+test "only one local approval survives through the last millisecond of the transfer" {
+    provide { Journal, Link(100), Adapter(.Idle, "") } {
+        let s = begin_sync(true)
+        let shown = s.screen(59999)
+        s.choose(60000, .Match(shown), true)
+        assert s.screen(60001) == .Approved
+        let _ = radio_step(mut s, .ChannelOpen, "", 60002, 15)
+        s.choose(60003, .Match(shown), true)
+        assert s.screen(240000) == .Serving && Listener.attempts() == 1
+        assert s.screen(240001) == .Expired
+        let _ = radio_step(mut s, .Idle, "", 240001, 15)
+        assert !s.active() && s.screen(240002) == .Expired
+    }
+}

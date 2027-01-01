@@ -1,0 +1,103 @@
+namespace vana.intent
+
+priv const BUSY: [u8; 26] = [
+    'C', '6', '0', '6', 2, 0, 24, 0, 1, 0, 0, 0, 2, 0, 0, 0,
+    0xca, 0xb3, 0xf5, 0x63, 'T', 'M', 'O', 'C', 1, 0x20,
+]
+priv const IDLE: [u8; 26] = [
+    'C', '6', '0', '6', 2, 0, 24, 0, 2, 0, 0, 0, 2, 0, 0, 0,
+    0x01, 0x28, 0xac, 0xb3, 'T', 'M', 'O', 'C', 1, 0,
+]
+priv const RETIRED: [u8; 26] = [
+    'C', '6', '0', '6', 2, 0, 24, 0, 3, 0, 0, 0, 2, 0, 0, 0,
+    0x3f, 0x43, 0x6e, 0x5c, 'T', 'M', 'O', 'C', 1, 0,
+]
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Image {
+    Blank, Idle, Retired, Busy, Settings, All, BodyCut, CommitCut,
+    Version, Scope, Long, Tail, Damage(u64), Fault(u32),
+}
+
+priv layer Flash(a: Image, b: Image): Reader {
+    fn read(offset: u32, mut out: [u8]) fails { Error } {
+        assert offset < 8192 && offset % 512 == 0 && out.len() == 512
+        let image = if offset < 4096 { a } else { b }
+        let at = offset % 4096
+        if image == .Fault(at) { fail .Read }
+        std.slice.fill(mut out, 255)
+        if image == .Tail && at == 3584 { out[511] = 0 }
+        if at != 0 || image == .Blank || image == .Tail { return }
+        let bytes = match image {
+            .Idle | .Fault(_) | .Damage(_) => IDLE,
+            .Retired => RETIRED,
+            _ => BUSY,
+        }
+        let _ = std.slice.copy_bytes(mut out, bytes)
+        match image {
+            .BodyCut => {
+                out[15] = 0x6a
+                std.slice.fill(mut out[16..], 255)
+            },
+            .CommitCut => {
+                out[22] = 0x6f
+                out[23] = 255
+            },
+            .Damage(i) => { out[i] ^= 1 },
+            .Settings => {
+                out[25] = 0x40
+                std.bytes.store_u32_le_slice(mut out, 16, 0x2e47d292)
+            },
+            .All => {
+                out[25] = 0x7f
+                std.bytes.store_u32_le_slice(mut out, 16, 0x9821ffaf)
+            },
+            .Version => {
+                out[24] = 2
+                out[25] = 0
+                std.bytes.store_u32_le_slice(mut out, 16, 0x73b6c0c1)
+            },
+            .Scope => {
+                out[25] = 0x80
+                std.bytes.store_u32_le_slice(mut out, 16, 0xb5231022)
+            },
+            .Long => {
+                out[12] = 3
+                out[25] = 0
+                out[26] = 0
+                std.bytes.store_u32_le_slice(mut out, 16, 0x9a231e86)
+            },
+            _ => {},
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn inspect(a: Image, b: Image) -> Status {
+    provide { Flash(a, b) } { scan() }
+}
+
+test "internal clear stays pending until both idle records land" {
+    assert inspect(.Blank, .Blank) == .Clear
+    assert inspect(.Busy, .Blank) == .Pending(0x20)
+    assert inspect(.Busy, .Idle) == .Pending(0x20)
+    assert inspect(.Retired, .Idle) == .Clear
+    assert inspect(.Busy, .Settings) == .Pending(0x60)
+    assert inspect(.CommitCut, .All) == .Pending(0x7f)
+}
+
+test "torn, foreign and damaged bytes cannot authorize a write" {
+    for image in [Image.BodyCut, .CommitCut, .Version, .Scope, .Long, .Tail] {
+        assert inspect(.Idle, image) == .Foreign
+        assert inspect(image, .Blank) == .Foreign
+    }
+    for i in 0..26 { assert inspect(.Damage(i), .Idle) == .Foreign }
+}
+
+test "a read fault anywhere takes priority over an idle or pending record" {
+    for i in 0..8 {
+        let fault = Image.Fault(i.to_u32() * 512)
+        assert inspect(fault, .Idle) == .ReadError
+        assert inspect(.Busy, fault) == .ReadError
+    }
+}

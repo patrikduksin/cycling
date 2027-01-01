@@ -1,0 +1,349 @@
+namespace vana.preferences
+
+priv fn populated() -> [u8; 298] {
+    let p = payload(CHOSEN)
+    p[15] = 2
+    p[16] = 1
+    p[17] = 'x'
+    p[49] = 8
+    std.slice.fill(mut p[50..58], 'x')
+    p[113] = 1
+    p[114] = 99
+    p[148] = 1
+    std.slice.fill(mut p[149..159], 42)
+    p[159] = 1
+    std.slice.fill(mut p[160..201], 37)
+    p
+}
+
+@budget(max_heap_allocs: 0)
+priv fn save_theme(mut j: Journal) -> Save needs { Reader, Writer } {
+    j.save(.{ day: .Some(false) })
+}
+
+test "saving a theme preserves every other byte of the Rust envelope and variable app record" {
+    provide { Nor } {
+        let expected = populated()
+        Probe.seed(0, 0xffffffff, expected)
+        let j = Journal.new()
+        let before = j.open()
+        assert before.status == .Current && before.day
+        assert save_theme(mut j) == .Saved
+        expected[202 + 16 + 11] = 0
+        let actual: [u8; 512] = [0; 512]
+        Reader.read(4096, mut actual)?
+        assert actual[24..322] == expected[..]
+        assert std.bytes.load_u32_le(actual, 8) == 0
+        assert load() == decode(expected)
+        assert save_theme(mut j) == .Unchanged
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Fault { Clean, Cancel, Torn, Prefix(u64), Lost, Mismatch, Read, Silent }
+
+priv struct Medium {
+    bytes: Vec<u8> = Vec.filled(8192, 255u8),
+    writes: u32 = 0,
+    at: u32 = 0,
+    fault: Fault = .Clean,
+}
+
+priv service Probe {
+    fn seed(base: u32, seq: u32, payload: [u8])
+    fn damage(offset: u32, mask: u8)
+    fn interrupt(at: u32, fault: Fault)
+    fn writes() -> u32
+}
+
+priv fn mutation(mut m: Medium, offset: u32, bytes: [u8]) -> bool {
+    m.writes += 1
+    let fault = if m.writes == m.at { m.fault } else { Fault.Clean }
+    if fault == .Cancel { return false }
+    let erase = bytes.is_empty()
+    let length = if erase { 4096 } else { bytes.len() }
+    let n = match fault {
+        .Torn | .Silent => length / 2,
+        .Prefix(count) => count,
+        _ => length,
+    }
+    assert n <= length
+    for i in 0..n {
+        let at = offset.to_u64() + i
+        if erase { m.bytes[at] = 255 } else { m.bytes[at] &= bytes[i] }
+    }
+    fault != .Lost && fault != .Torn && !(fault is .Prefix(_))
+}
+
+priv layer Nor: Reader, Writer, Probe {
+    let state: std.sync.Mutex<Medium> = std.sync.Mutex.new(Medium {})
+    fn seed(base: u32, seq: u32, payload: [u8]) {
+        state.with({ mut m =>
+            let page: [u8; 512] = [255; 512]
+            let header: [u8; 8] = ['C', '6', '0', '6', 2, 0, 24, 0]
+            let _ = std.slice.copy_bytes(mut page[..8], header)
+            std.bytes.store_u32_le_slice(mut page, 8, seq)
+            std.bytes.store_u32_le_slice(mut page, 12, 298)
+            let crc = std.hash.crc32_from(std.hash.crc32(page[8..16]), payload)
+            std.bytes.store_u32_le_slice(mut page, 16, crc)
+            std.bytes.store_u32_le_slice(mut page, 20, 0x434f4d54)
+            let _ = std.slice.copy_bytes(mut page[24..322], payload)
+            for i in 0..512 { m.bytes[base.to_u64() + i] = page[i] }
+        })
+    }
+    fn damage(offset: u32, mask: u8) {
+        state.with({ mut m => m.bytes[offset.to_u64()] ^= mask })
+    }
+    fn interrupt(at: u32, fault: Fault) {
+        state.with({ mut m =>
+            m.at = m.writes + at
+            m.fault = fault
+        })
+    }
+    fn writes() -> u32 { state.with({ mut m => m.writes }) }
+    fn read(offset: u32, mut out: [u8]) fails { Error } {
+        assert offset < 8192 && offset % 512 == 0 && out.len() == 512
+        let ok = state.with({ mut m =>
+            for i in 0..512 { out[i] = m.bytes[offset.to_u64() + i] }
+            if m.writes == m.at && m.fault == .Mismatch { out[120] ^= 1 }
+            m.writes != m.at || m.fault != .Read
+        })
+        if !ok { fail .Read }
+    }
+    fn erase(offset: u32) fails { Error } {
+        assert offset == 0 || offset == 4096
+        if !state.with({ mut m => mutation(mut m, offset, b"") }) { fail .Write }
+    }
+    fn program(offset: u32, bytes: [u8]) fails { Error } {
+        assert offset < 8192
+        if bytes.len() == 4 {
+            assert offset % 4096 == 20 && std.bytes.load_u32_le(bytes, 0) == 0x434f4d54
+        } else {
+            assert offset % 4096 == 0 && bytes.len() == 324 && erased(bytes[20..24])
+        }
+        if !state.with({ mut m => mutation(mut m, offset, bytes) }) { fail .Write }
+    }
+}
+
+test "the first explicit save provisions Rust defaults and later saves alternate sectors" {
+    provide { Nor } {
+        let j = Journal.new()
+        assert j.save(.{}) == .Refused
+        assert j.open().status == .Empty && Probe.writes() == 0
+        assert j.save(.{}) == .Saved
+        assert load() == Settings { status: .Current }
+        let page: [u8; 512] = [0; 512]
+        Reader.read(0, mut page)?
+        assert std.bytes.load_u32_le(page, 8) == 1
+        let expected = DEFAULTS
+        expected[1] = 215
+        expected[2] = 0
+        expected[3] = 185
+        assert page[226..253] == expected[..]
+        let changes = Changes {
+            brightness: .Some(5), dim_secs: .Some(3600), dim_brightness: .Some(100),
+            day: .Some(true), display: .Some(.Saver), zone: .Some(.Fixed(-47)), wheel_mm: .Some(2400),
+            sounds: .Some(false), auto_pause: .Some(false), ftp_watts: .Some(600), lthr_bpm: .Some(80),
+        }
+        assert j.save(changes) == .Saved
+        Reader.read(4096, mut page)?
+        assert std.bytes.load_u32_le(page, 8) == 2
+        let s = load()
+        assert s.status == .Current && s.manual && s.wheel_set && s.wheel_mm == 2400
+        assert s.day && s.display == .Saver && s.zone == .Fixed(-47) && !s.sounds && !s.auto_pause
+        assert s.brightness == 5 && s.dim_brightness == 100 && s.dim_secs == 3600
+        assert s.ftp_watts == 600 && s.lthr_bpm == 80
+        let writes = Probe.writes()
+        assert j.save(changes) == .Unchanged && Probe.writes() == writes
+        assert j.save(.{ display: .Some(.Normal), wheel_mm: .Some(0), zone: .Some(.Chile), auto_pause: .Some(true) }) == .Saved
+        Reader.read(0, mut page)?
+        assert std.bytes.load_u32_le(page, 8) == 3
+        let cleared = load()
+        assert cleared.display == .Normal && cleared.zone == .Chile && !cleared.manual && !cleared.wheel_set && cleared.wheel_mm == 2136
+        assert cleared.auto_pause && !cleared.sounds && cleared.day && cleared.dim_brightness == 100
+    }
+}
+
+test "invalid overrides, failed reads and a changed tip cannot reach the writer" {
+    provide { Nor } {
+        Probe.seed(0, 7, populated())
+        let j = Journal.new()
+        assert j.open().status == .Current
+        for changes in [
+            Changes { brightness: .Some(4) }, .{ dim_secs: .Some(3601) }, .{ dim_brightness: .Some(101) },
+            .{ wheel_mm: .Some(1499) }, .{ ftp_watts: .Some(49) }, .{ lthr_bpm: .Some(221) },
+            .{ zone: .Some(.Fixed(-49)) }, .{ zone: .Some(.Fixed(57)) },
+        ] { assert j.save(changes) == .Invalid }
+        Probe.interrupt(0, .Read)
+        assert j.save(.{ day: .Some(false) }) == .ReadError
+        Probe.interrupt(0, .Clean)
+        Probe.seed(4096, 8, payload(DEFAULTS))
+        assert j.save(.{ day: .Some(false) }) == .Refused
+        assert Probe.writes() == 0
+    }
+}
+
+test "unsupported, damaged or ambiguous sectors refuse a save on either side" {
+    for base in [0u32, 4096] {
+        for case in 0..10 {
+            provide { Nor } {
+                let j = Journal.new()
+                let p = populated()
+                if case == 0 { p[7] = 11 }
+                if case == 1 { p[202] = 17 }
+                if case == 2 { p[201] = 0 }
+                if case == 3 { p = payload(b"") }
+                let seq: u32 = match case { 4 => 10, 5 => 0x8000000a, 6 => 11, _ => 9 }
+                Probe.seed(base, seq, p)
+                Probe.seed(4096 - base, 10, populated())
+                if case == 6 { Probe.damage(base + 16, 1) }
+                if case == 7 { Probe.damage(base + 4, 1) }
+                if case == 8 { Probe.damage(base + 4095, 1) }
+                if case == 9 { Probe.damage(base + 322, 1) }
+                let _ = j.open()
+                assert j.save(.{ sounds: .Some(false) }) == .Refused && Probe.writes() == 0
+            }
+        }
+    }
+}
+
+test "a cut first save stays in place and the blank sector starts at two" {
+    for base in [0u32, 4096] {
+        for partial in [true, false] {
+            provide { Nor } {
+                if partial { Probe.damage(base, 0xbc) } else {
+                    Probe.seed(base, 1, populated())
+                    Probe.damage(base + 20, 1)
+                }
+                let j = Journal.new()
+                assert j.open().status == .Interrupted
+                assert j.save(.{ day: .Some(true) }) == .Saved
+                let page: [u8; 512] = [0; 512]
+                Reader.read(4096 - base, mut page)?
+                assert std.bytes.load_u32_le(page, 8) == 2
+                Reader.read(base, mut page)?
+                assert page[0] == 'C' && page[20] != 0x54
+                assert load().day
+                let expected = if partial { Save.Refused } else { Save.Saved }
+                assert j.save(.{ sounds: .Some(false) }) == expected
+            }
+        }
+    }
+}
+
+test "a torn body with unrelated bytes or a stale sequence cannot reach the writer" {
+    for base in [0u32, 4096] {
+        for at in [0u32, 4, 8, 12, 20, 24, 31, 42, 161, 190, 225, 226, 321, 322, 4095] {
+            provide { Nor } {
+                Probe.seed(4096 - base, 1, populated())
+                let j = Journal.new()
+                assert j.open().day
+                Probe.interrupt(3, .Torn)
+                assert save_theme(mut j) == .Uncertain
+                Probe.damage(base + at, 1)
+                let next = Journal.new()
+                assert next.open().day
+                assert save_theme(mut next) == .Refused && Probe.writes() == 3
+            }
+        }
+    }
+}
+
+test "a changed prefix after open blocks reuse even if the display fields still decode" {
+    provide { Nor } {
+        let j = Journal.new()
+        assert j.open().status == .Empty
+        Probe.interrupt(2, .Torn)
+        assert j.save(.{ brightness: .Some(70) }) == .Uncertain
+        let next = Journal.new()
+        assert next.open().status == .Interrupted
+        assert next.save(.{ day: .Some(true) }) == .Saved
+        Probe.damage(32, 1)
+        assert save_theme(mut next) == .Refused && Probe.writes() == 5
+    }
+}
+
+test "a whole foreign body with an erased suffix is not an interrupted save" {
+    for seq in [1u32, 2] {
+        provide { Nor } {
+            let p = populated()
+            std.slice.fill(mut p[138..], 255)
+            Probe.seed(0, seq, p)
+            let word: [u8; 4] = [0x54, 0x4d, 0x4f, 0x43]
+            for i in 0..4 { Probe.damage(20 + i.to_u32(), ~word[i]) }
+            Probe.seed(4096, 3 - seq, populated())
+            let j = Journal.new()
+            assert j.open().day
+            assert save_theme(mut j) == .Refused && Probe.writes() == 0
+        }
+    }
+}
+
+test "a complete body cut in its commit is outranked across rollover" {
+    provide { Nor } {
+        Probe.seed(4096, 0xfffffffe, populated())
+        Probe.seed(0, 0xffffffff, payload(DEFAULTS))
+        Probe.damage(20, 1)
+        let j = Journal.new()
+        assert j.open().day
+        assert j.save(.{ zone: .Some(.Fixed(56)) }) == .Saved
+        let page: [u8; 512] = [0; 512]
+        Reader.read(0, mut page)?
+        assert std.bytes.load_u32_le(page, 8) == 0
+        assert load().day && load().zone == .Fixed(56)
+    }
+}
+
+test "the selected record must still match at save time even when its sequence is unchanged" {
+    provide { Nor } {
+        Probe.seed(0, 7, populated())
+        let j = Journal.new()
+        assert j.open().day
+        let changed = populated()
+        changed[202 + 16 + 1] = 50
+        Probe.seed(0, 7, changed)
+        assert save_theme(mut j) == .Refused && Probe.writes() == 0
+    }
+}
+
+test "a pending successor that would tie or lose the sequence comparison blocks writes" {
+    for seq in [0u32, 0x7fffffff, 0x80000000] {
+        provide { Nor } {
+            Probe.seed(0, 0, populated())
+            Probe.seed(4096, seq, payload(DEFAULTS))
+            Probe.damage(4096 + 20, 1)
+            let j = Journal.new()
+            assert j.open().day
+            assert save_theme(mut j) == .Refused && Probe.writes() == 0
+        }
+    }
+}
+
+test "saving unchanged choices still supersedes a newer marginal commit" {
+    provide { Nor } {
+        Probe.seed(0, 7, populated())
+        Probe.seed(4096, 8, payload(DEFAULTS))
+        Probe.damage(4096 + 20, 1)
+        let j = Journal.new()
+        assert j.open().day
+        assert j.save(.{ day: .Some(true) }) == .Saved
+        let page: [u8; 512] = [0; 512]
+        Reader.read(4096, mut page)?
+        assert std.bytes.load_u32_le(page, 8) == 9 && load().day
+    }
+}
+
+test "FORMAT erases the older configuration first even across sequence rollover" {
+    for latest in [0u32, 4096] {
+        provide { Nor } {
+            let expected = populated()
+            Probe.seed(latest, 0, expected)
+            expected[202 + 16 + 11] = 0
+            Probe.seed(4096 - latest, 0xffffffff, expected)
+            Probe.interrupt(2, .Cancel)
+            assert (try erase_settings()).is_err() && load().day
+            erase_settings()?
+            assert load().status == .Empty
+        }
+    }
+}

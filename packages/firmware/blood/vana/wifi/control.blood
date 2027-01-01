@@ -1,0 +1,132 @@
+namespace vana.wifi
+
+// A phone join owns one attempt, including any stop of the previous station.
+// The phone polls for 30 seconds. Bound the whole attempt, including DHCP.
+priv const JOIN_MS: u64 = 29000
+
+@derive(Copy, Eq)
+priv enum Operation { Complete, Scanning, Joining(u64), Forgetting, Failed(Failure) }
+
+@derive(Copy, Eq)
+priv enum Failure {
+    ScanFailed, ScanTimeout, ConnectFailed, ConnectTimeout, ConfigurationFailed,
+    WrongPassword, NetworkNotFound, LinkLost, DisconnectFailed, DisconnectTimeout, ConnectionEnded,
+}
+
+priv fn Failure.word(f: Failure) -> str {
+    match f {
+        .ScanFailed => "scan_failed",
+        .ScanTimeout => "scan_timeout",
+        .ConnectFailed => "connect_failed",
+        .ConnectTimeout => "connect_timeout",
+        .ConfigurationFailed => "configuration_failed",
+        .WrongPassword => "wrong_password",
+        .NetworkNotFound => "network_not_found",
+        .LinkLost => "link_lost",
+        .DisconnectFailed => "disconnect_failed",
+        .DisconnectTimeout => "disconnect_timeout",
+        .ConnectionEnded => "connection_ended",
+    }
+}
+
+priv fn pending(op: Operation) -> bool {
+    op is .Scanning || op is .Joining(_) || op is .Forgetting
+}
+
+pub fn Client.busy(c: Client) -> bool {
+    c.suspended || pending(c.op) || c.temporary.is_some() || (c.state.link != .Address && c.active())
+}
+
+/// Reconnecting to a remembered network never edits its journal.
+pub fn Client.holds_settings(c: Client) -> bool {
+    pending(c.op) || c.temporary.is_some() || c.scan.active() || !(c.ap is .Off)
+}
+
+priv fn Client.accept(mut c: Client) -> Option<u32> {
+    if c.op is .Failed(_) { return .None }
+    c.seq = c.seq.wrapping_add(1)
+    .Some(c.seq)
+}
+
+pub fn Client.phone_scan(mut c: Client, now: u64) -> Option<u32> needs { Radio, Access } {
+    if c.busy() { return .None }
+    c.op = .Scanning
+    reset_scan(mut c.scan, now)
+    c.poll(now)
+    c.accept()
+}
+
+// The caller commits the journal first. Even a radio refusal must report the
+// new saved configuration, never the network still installed in the driver.
+pub fn Client.phone_configure(mut c: Client, now: u64, move saved: Option<Network>) -> Option<u32>
+    needs { Radio, Access } {
+    if c.busy() { return .None }
+    c.automatic = false
+    c.saved = move saved
+    c.op = if c.saved.is_some() { .Joining(now.saturating_add(JOIN_MS)) } else { .Forgetting }
+    c.state.requested = false
+    if c.state.link == .Address { end_link(mut c, .None, now) }
+    else { configured(mut c, now) }
+    c.accept()
+}
+
+priv fn configured(mut c: Client, now: u64) needs { Radio, Access } {
+    if c.op is .Joining(_) { begin_link(mut c, now) }
+    else if c.op is .Forgetting { c.op = .Complete }
+}
+
+priv fn scan_result(mut c: Client, now: u64) needs { Radio, Access } {
+    if !(c.op is .Scanning) || c.scan.active() { return }
+    c.op = if c.scan.phase == .Done { .Complete }
+        else if c.scan.fault == .ScanTimeout || c.scan.fault == .StartTimeout { .Failed(.ScanTimeout) }
+        else { .Failed(.ScanFailed) }
+    // A failed clear or a cancelled background scan still owns callbacks.
+    if c.scan.phase == .Failed && !(c.scan.station is .Ready || c.scan.station is .Setup(_)) {
+        end_link(mut c, .None, now)
+    }
+}
+
+priv fn ending(mut c: Client, issue: Issue, now: u64) {
+    if c.op is .Scanning { lost(mut c); return }
+    if issue == .None { return }
+    if c.state.link == .Address { lost(mut c); return }
+    if !(c.op is .Joining(_)) { return }
+    c.op = .Failed(match issue {
+        .Authentication => .WrongPassword,
+        .NoAccessPoint => .NetworkNotFound,
+        .Configure => .ConfigurationFailed,
+        .Address => .ConnectTimeout,
+        .Start | .Connect if now >= c.due => .ConnectTimeout,
+        .Lost if c.state.link == .Dhcp => .LinkLost,
+        _ => .ConnectFailed,
+    })
+}
+
+priv fn lost(mut c: Client) {
+    if c.op is .Scanning { fail_scan(mut c.scan, .RadioError) }
+    if pending(c.op) || (!c.state.requested && c.state.link == .Address) { c.op = .Failed(.LinkLost) }
+}
+
+priv fn Client.phone_state(c: Client) -> str {
+    if c.op is .Joining(_) { return "joining" }
+    if c.state.link == .Address && c.temporary.is_none() { return "connected" }
+    if c.op is .Failed(_) { return "failed" }
+    if c.temporary.is_none() && c.state.requested { return "joining" }
+    if c.saved.is_some() { "idle" } else { "off" }
+}
+
+// Only the authenticated phone response includes the saved SSID and scan.
+// Rust's online() reports association, even while waiting for an address.
+pub fn Client.phone_status(c: Client) -> str {
+    let configured = if c.saved is .Some(n) {
+        std.json.encode(n.ssid())
+    } else { "null" }
+    let online = c.temporary.is_none() && (c.state.link == .Dhcp || c.state.link == .Address)
+    let rssi: Option<i32> = if online { c.rssi } else { .None }
+    let error = if c.op is .Failed(f) { std.json.encode(f.word()) } else { "null" }
+    let op = "{\"seq\":${c.seq},\"pending\":${pending(c.op)},\"error\":$error}"
+    let start = "{\"configured\":$configured,\"state\":\"${c.phone_state()}\",\"online\":$online,\"rssi\":${std.json.encode(rssi)},\"op\":$op,\"networks\":"
+    // Rust reserves 160 of the 1280 bytes for framing. Keep the strongest complete entries.
+    let networks = c.scan.networks(1120 - start.len() - 1)
+    "$start$networks}"
+}

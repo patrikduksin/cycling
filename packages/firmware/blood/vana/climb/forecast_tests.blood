@@ -1,0 +1,133 @@
+namespace vana.climb
+
+priv fn hill(foot_m: u64, length_m: u64, percent: i32, count: u64 = 251) -> Vec<i16> {
+    let road = Vec.filled(count, 0i16)
+    for i in 0..count {
+        let steps = std.num.min(i.saturating_sub(foot_m / 20), length_m / 20)
+        road[i] = (steps.to_i32() * percent * 2).to_i16()
+    }
+    road
+}
+
+test "a climb ahead is measured before the rider gets there" {
+    let f = Forecast.new()
+    let road = hill(2000, 3000, 7, 501)
+    assert f.update(1, road, [], 0.0, 50)
+    assert !f.update(1, [], [], 0.0, 0)
+    assert f.current().is_none() && f.samples().len() == 501
+    let assert .Some(c) = f.upcoming()
+    assert !c.open && c.end_mm() == 5_000_000
+    assert c.summary == Summary {
+        start_mm: 2_000_000, start_altitude_dm: 0, gain_dm: 2100,
+        length_mm: 3_000_000, time_ms: 0, steepest_tenths: .Some(70),
+    }
+    assert f.grade(2_000_000, 2_500_000) == .Some(70) && f.steepness(150) == .Steep
+    assert f.grade(10_000_000, 11_000_000).is_none()
+    assert f.update(2, hill(8000, 3000, 10, 501), [], 0.0, 90)
+    let assert .Some(open) = f.upcoming()
+    assert open.open && open.summary.gain_dm == 2000
+}
+
+test "the ridden road can confirm a climb with only 19 m left to gain" {
+    let f = Forecast.new()
+    let road = hill(0, 380, 5)
+    assert f.update(1, road, [], 0.0, 90) && f.current().is_none()
+    assert f.update(2, road, [0, -10], 20.0, 49) && f.current().is_none()
+    assert f.update(3, road, [], 0.0, 90) && f.current().is_none()
+    assert f.update(4, road, [0, -10], 20.0, 90)
+    let assert .Some(c) = f.current()
+    assert !c.open && c.summary.gain_dm == 190 && c.summary.length_mm == 380_000
+    f.forget()
+    assert !f.usable() && f.samples().len() == 0 && f.current().is_none()
+    assert !f.update(4, road, [0, -10], 20.0, 90)
+    assert f.update(5, road, [], 0.0, 90) && f.current().is_none()
+}
+
+test "the climb under way survives a fork and ends before the next ramp" {
+    let f = Forecast.new()
+    let road = hill(0, 600, 4)
+    assert f.update(1, road, [], 0.0, 90) && f.current().is_some()
+    assert f.update(2, road[..19], [], 0.0, 90) && !f.usable() && f.current().is_none()
+    assert f.update(3, [], [], 0.0, 90) && !f.usable()
+    let next = hill(1200, 1000, 8)
+    for i in 0..next.len() { next[i] += std.num.min(i, 10).to_i16() * 8 }
+    assert f.update(4, next, [], 0.0, 90)
+    let assert .Some(rest) = f.current()
+    assert rest.summary.length_mm == 200_000 && rest.summary.gain_dm == 80
+    let assert .Some(upcoming) = f.upcoming()
+    assert upcoming.summary.start_mm == 1_200_000
+    assert f.update(5, hill(0, 1000, -2), [], 0.0, 90)
+    assert f.current().is_none() && f.steepness(5) == .Descent
+    assert f.update(6, hill(0, 100, 4), [], 0.0, 90) && f.current().is_none()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn seen(mut pin: Pinned, mut f: Forecast, generation: u32, at_m: u64, road: [i16]) {
+    let fresh = f.update(generation, road, [], 0.0, 90)
+    pin.follow(f, fresh, at_m * 1000)
+}
+
+test "the foot stays while the forecast moves the top and preserves ridden elevation" {
+    let pin = Pinned.new()
+    let f = Forecast.new()
+    seen(mut pin, mut f, 1, 0, hill(900, 1000, 8))
+    assert pin.span().is_none()
+    seen(mut pin, mut f, 2, 400, hill(500, 1000, 8))
+    assert pin.done_permille(400_000) == 0
+    let assert .Some(first) = pin.span()
+    assert first.foot_mm == 900_000 && first.top_mm == 1_900_000
+    seen(mut pin, mut f, 3, 1400, hill(0, 1500, 8))
+    let assert .Some(s) = pin.span()
+    assert s.origin_mm == 400_000 && s.end_mm == 6_400_000 && !s.open
+    assert s.foot_mm == first.foot_mm && s.top_mm == 2_900_000
+    assert pin.altitude_dm(1_410_000) == 408 && pin.steepness(1_400_000) == .Steep
+    assert pin.done_permille(1_400_000) == 250 && pin.done_permille(3_000_000) == 1000
+    let assert .Some(summary) = pin.summary()
+    assert summary.gain_dm == 1600 && summary.steepest_tenths == .Some(80)
+    assert summary.length_mm == 2_000_000 && summary.start_mm == 900_000
+    pin.reset()
+    assert pin.span().is_none() && pin.summary().is_none()
+}
+
+test "turning off abandons a climb except within the last 200 m" {
+    let pin = Pinned.new()
+    let f = Forecast.new()
+    let hill_ahead = hill(200, 1000, 8)
+    let descent = hill(0, 1000, -2)
+    for i in 0..3 {
+        seen(mut pin, mut f, i.to_u32() * 2 + 1, 0, hill_ahead)
+        let at: u64 = if i == 0 { 100 } else if i == 1 { 500 } else { 1000 }
+        seen(mut pin, mut f, i.to_u32() * 2 + 2, at, descent)
+        assert pin.span().is_some() == (i == 2)
+    }
+    assert pin.steepness(1_100_000) == .Steep
+    seen(mut pin, mut f, 7, 1250, hill(300, 800, 6))
+    let assert .Some(next) = pin.span()
+    assert next.foot_mm == 1_550_000 && next.origin_mm == 1_250_000
+}
+
+test "the pinned road bridges lost fixes and stops at 12 km" {
+    let pin = Pinned.new()
+    let f = Forecast.new()
+    let up = hill(0, 10_000, 5, 501)
+    seen(mut pin, mut f, 1, 0, up[..21])
+    seen(mut pin, mut f, 2, 480, up)
+    assert pin.altitude_dm(440_000) == 200 && pin.altitude_dm(500_000) == 210
+    seen(mut pin, mut f, 3, 3000, up)
+    let assert .Some(s) = pin.span()
+    assert s.open && s.end_mm == 12_000_000 && s.top_mm == 13_000_000
+    assert pin.altitude_dm(s.top_mm) == pin.altitude_dm(s.end_mm)
+    seen(mut pin, mut f, 4, 12_020, up)
+    assert pin.span() == .Some(s)
+}
+
+test "only the ridden side of a turn contributes to a shallow open climb" {
+    let drag = Vec.filled(251, 0i16)
+    for i in 0..drag.len() { drag[i] = ((12 * i + 2) / 5).to_i16() }
+    let f = Forecast.new()
+    assert f.update(1, drag, [0, -2, -4], 32.0, 90)
+    assert f.current().is_none()
+    assert f.update(2, drag, [0, -10, -20, -30, -40, -50, -60, -66], 132.0, 90)
+    let assert .Some(rest) = f.current()
+    assert rest.open && rest.summary.length_mm == 5_000_000 && rest.summary.gain_dm == 600
+}

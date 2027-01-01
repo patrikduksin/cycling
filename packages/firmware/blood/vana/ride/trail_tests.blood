@@ -1,0 +1,111 @@
+namespace vana.ride
+
+@budget(max_heap_allocs: 0)
+priv fn follow(mut ride: Ride, mut trail: Trail, now: u64, pos: Option<(i32, i32)>,
+               taken: Option<u64> = .None) {
+    let _ = ride.step(now, .Tick, .Lost, false)
+    let _ = ride.position_lap(pos, false, taken)
+    trail.observe(ride.pose())
+}
+
+test "rust straight roads keep both corners, the unfinished leg and the bearing home" {
+    let ride = Ride.new()
+    let trail = Trail.new(64)
+    assert ride.step(0, .Act, .Lost, false) == .Some(.Start)
+    let road = trace_path([(0.0, 0.0), (1000.0, 0.0), (1000.0, 1000.0), (500.0, 1000.0)], 7.0)
+    for i in 0..road.len() {
+        let (e, n) = road[i]
+        follow(mut ride, mut trail, i * 1000, .Some(santiago(e, n)))
+    }
+    let points = trail.crumbs()
+    assert points.len() <= 9
+    let turns = 0u32
+    for p in points {
+        if (p.east - 1000.0).abs() < 0.5 {
+            if p.north.abs() < 0.5 { turns |= 1 }
+            if (p.north - 1000.0).abs() < 0.5 { turns |= 2 }
+        }
+    }
+    assert turns == 3
+    let assert .Some((direct, track)) = trail.way_back()
+    assert direct == 1118 && track >= 2495 && track <= 2505
+    let assert .Some(guide) = trail.guide()
+    assert !guide.at_start && guide.heading == .Some(3072)
+    assert guide.bearing >= 2349 && guide.bearing <= 2351
+}
+
+test "the arrival band survives loss, clears on departure and resets for the next ride" {
+    let ride = Ride.new()
+    let trail = Trail.new(8)
+    assert ride.step(0, .Act, .Lost, false) == .Some(.Start)
+    let route = trace_path([(0.0, 0.0), (500.0, 0.0), (500.0, 500.0), (0.0, 500.0), (0.0, 0.0)], 7.0)
+    for i in 0..route.len() {
+        let (e, n) = route[i]
+        follow(mut ride, mut trail, i * 1000, .Some(santiago(e, n)))
+    }
+    assert trail.guide() is .Some(g) && g.at_start
+    follow(mut ride, mut trail, 295_000, .None)
+    assert ride.pose().is_none() && trail.guide().is_none() && trail.way_back().is_none()
+    assert trail.crumbs().len() >= 4
+    follow(mut ride, mut trail, 296_000, .Some(santiago(0.0, 60.0)))
+    assert trail.guide() is .Some(g) && g.at_start && g.bearing == 2048
+    follow(mut ride, mut trail, 297_000, .Some(santiago(0.0, 120.0)))
+    assert trail.guide() is .Some(g) && !g.at_start
+    trail.reset()
+    assert trail.crumbs().len() == 0 && trail.guide().is_none() && trail.way_back().is_none()
+    let next = Ride.new()
+    assert next.step(0, .Act, .Lost, false) == .Some(.Start)
+    follow(mut next, mut trail, 0, .Some((0, 1_799_998_000)))
+    follow(mut next, mut trail, 1000, .Some((0, -1_799_998_000)))
+    assert trail.way_back() == .Some((44, 44))
+    assert trail.guide() == .Some(Guide { bearing: 3072, heading: .Some(1024) })
+}
+
+test "cached and stationary fixes expire by receiver time even on throttled steps" {
+    let ride = Ride.new()
+    let trail = Trail.new()
+    assert ride.step(0, .Act, .Lost, false) == .Some(.Start)
+    follow(mut ride, mut trail, 0, .Some((0, 0)))
+    let north: Option<(i32, i32)> = .Some((9000, 0))
+    follow(mut ride, mut trail, 1000, north)
+    follow(mut ride, mut trail, 3000, north, .Some(1000))
+    follow(mut ride, mut trail, 6000, .None)
+    assert ride.pose() is .Some(p) && p.taken_ms == 1000 && p.heading == .Some(0)
+    follow(mut ride, mut trail, 6001, north, .Some(1000))
+    assert ride.pose().is_none() && trail.guide().is_none()
+    follow(mut ride, mut trail, 16_000, north)
+    assert trail.guide() is .Some(g) && g.heading == .Some(0)
+    follow(mut ride, mut trail, 16_001, north)
+    assert trail.guide() is .Some(g) && g.heading.is_none() && g.bearing == 2048
+    assert ride.pose() is .Some(p) && p.taken_ms == 16_001
+    assert trail.crumbs().len() == 1
+    let _ = ride.step(16_010, .Act, .Lost, false)
+    let _ = ride.step(16_020, .Back, .Lost, false)
+    assert ride.step(16_030, .Act, .Lost, false) == .Some(.Finish)
+    assert ride.pose().is_none()
+}
+
+test "rust zigzag vectors match after repeated thinning in small and full buffers" {
+    let cases: [(u32, u64, u64, u32, u32); 2] = [
+        (16, 1000, 6, 7999, 8012),
+        (4096, 150_000, 2289, 1_200_000, 1_204_629),
+    ]
+    for row in cases {
+        let (capacity, count, kept, direct, recorded_m) = row
+        let trail = Trail.new(capacity)
+        let ride = Ride.new()
+        assert ride.step(0, .Act, .Lost, false) == .Some(.Start)
+        for i in 0..=count {
+            let y = if i % 20 < 10 { i % 10 } else { 10 - i % 10 }
+            let pos = santiago(i.to_f32() * 8.0, y.to_f32() * 7.0)
+            follow(mut ride, mut trail, i * 1000, .Some(pos))
+        }
+        let points = trail.crumbs()
+        assert points.len() == kept && points[0].along == 0.0
+        for i in 1..kept {
+            assert points[i].east > points[i - 1].east && points[i].along > points[i - 1].along
+        }
+        assert trail.way_back() == .Some((direct, recorded_m))
+        assert trail.guide() == .Some(Guide { bearing: 3072, heading: .Some(1492) })
+    }
+}

@@ -1,0 +1,189 @@
+namespace vana.course
+
+@derive(Copy, Eq)
+pub enum Status { Empty, Waiting, Following, OffCourse, Arrived, Stopped }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Cue { Straight, Left, Right, UTurn, Finish }
+
+priv const MAX_POINTS: u64 = 2048
+pub const ENCODED_MAX: u32 = 34 + 8 * MAX_POINTS.to_u32() + 4
+priv const M_PER_E7: f32 = 0.011119508
+
+@derive(Copy)
+priv struct Point { priv x: f32 = 0.0, priv y: f32 = 0.0 }
+
+@derive(Copy)
+priv struct Vertex { priv at: Point = .{}, priv along: f32 = 0.0 }
+
+pub struct Course {
+    priv origin: vana.sensors.Position = .{ lat_e7: 0, lon_e7: 0 },
+    priv east_per_e7: f32 = 0.0,
+    priv line: Vec<Vertex> = [],
+    priv directions: std.Box<Directions>,
+    priv last_ms: u64 = 0,
+    priv here: Option<Point> = .None,
+    priv matched: Vertex = .{},
+}
+
+pub fn Course.new() -> Course { Course { directions: new_directions() } }
+pub fn Course.loaded(course: Course) -> bool { course.line.len() > 1 }
+
+pub fn Course.clear(mut course: Course) {
+    course.restart()
+    course.line.clear()
+    let d = course.directions.view_of_mut()
+    d[0].key = .None
+}
+
+pub fn Course.restart(mut course: Course) {
+    let d = course.directions.view_of_mut()
+    reset_guidance(mut d[0])
+    course.last_ms = 0
+    course.here = .None
+    course.matched = .{}
+}
+
+/// Synthetic north, east, north dogleg at the equator.
+pub fn Course.demo() -> Course {
+    let course = start(.{ lat_e7: 0, lon_e7: 0 })
+    course.line.reserve(4)
+    append(mut course, .{ lat_e7: 18000, lon_e7: 0 })
+    append(mut course, .{ lat_e7: 18000, lon_e7: 27000 })
+    append(mut course, .{ lat_e7: 36000, lon_e7: 27000 })
+    course
+}
+
+@derive(Copy, Eq)
+pub enum DecodeError { Format, Coordinates }
+
+@derive(Eq)
+pub struct Metadata {
+    pub name: str,
+    pub points: u16,
+    pub distance_m: u32,
+}
+
+priv fn validate_header(bytes: [u8]) -> Option<u64> {
+    if bytes.len() < 38 || !std.bytes.eq(bytes[..4], b"VCRS")
+        || bytes[4] != 2 || bytes[5] != 34 || bytes[6] != 8 || bytes[7] > 24 {
+        return .None
+    }
+    let count = std.bytes.load_u16_le(bytes, 8).to_u64()
+    let end = 34 + count * 8
+    if count < 2 || count > MAX_POINTS || end + 4 != bytes.len()
+        || std.hash.crc32(bytes[..end]) != std.bytes.load_u32_le(bytes, end) { return .None }
+    let allowed = name_bytes()
+    for c in bytes[10..10 + bytes[7].to_u64()] {
+        if !allowed.contains(c) { return .None }
+    }
+    .Some(count)
+}
+
+/// Validate a complete VCRS v2 course.dat and return its name, point count
+/// and total distance in metres without allocating a route.
+pub fn metadata(bytes: [u8]) -> Metadata fails { DecodeError } {
+    let .Some(count) = validate_header(bytes) else { fail .Format }
+    let first = position(bytes, 0)
+    if !valid_position(first) { fail .Coordinates }
+    let scale = east_scale(first)
+    let prev = first
+    let total: f32 = 0.0
+    for i in 1..count {
+        let p = position(bytes, i)
+        if !valid_position(p) { fail .Coordinates }
+        let d = metres(prev, p, scale)
+        total += dot(d, d).sqrt()
+        prev = p
+    }
+    if total == 0.0 { fail .Format }
+    let name = std.bytes.to_str_ascii(bytes[10..10 + bytes[7].to_u64()]) ?? fail .Format
+    Metadata { name, points: count.to_u16(), distance_m: total.to_u32_sat() }
+}
+
+/// Accept a complete VCRS v2 course.dat. Never replace a live route
+/// with a partial, unsupported, corrupt or zero-length one.
+pub fn Course.load(mut course: Course, bytes: [u8]) -> bool {
+    let .Some(count) = validate_header(bytes) else { return false }
+    let origin = position(bytes, 0)
+    if !valid_position(origin) { return false }
+    let scale = east_scale(origin)
+    let kept: u64 = 1
+    let prev = Vertex {}
+    for i in 1..count {
+        let p = position(bytes, i)
+        if !valid_position(p) { return false }
+        if extend(prev, metres(origin, p, scale)) is .Some(v) {
+            prev = v
+            kept += 1
+        }
+    }
+    if kept < 2 { return false }
+    course.restart()
+    course.origin = origin
+    course.east_per_e7 = scale
+    course.line.clear()
+    course.line.reserve(kept)
+    for i in 1..count { append(mut course, position(bytes, i)) }
+    let d = course.directions.view_of_mut()
+    reset_turns(mut d[0], std.bytes.load_u32_le(bytes, bytes.len() - 4))
+    true
+}
+
+priv fn name_bytes() -> std.bytes.ByteSet {
+    std.bytes.ByteSet.of(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -._'")
+}
+
+priv fn valid_position(p: vana.sensors.Position) -> bool {
+    p.lat_e7 >= -900000000 && p.lat_e7 <= 900000000
+        && p.lon_e7 >= -1800000000 && p.lon_e7 <= 1800000000
+}
+
+priv fn position(bytes: [u8], i: u64) -> vana.sensors.Position {
+    let offset = 34 + i * 8
+    vana.sensors.Position {
+        lat_e7: std.bytes.load_i32_le(bytes, offset),
+        lon_e7: std.bytes.load_i32_le(bytes, offset + 4),
+    }
+}
+
+priv fn east_scale(origin: vana.sensors.Position) -> f32 {
+    let radians: f32 = origin.lat_e7.to_f32() * 0.0000001 * 3.14159265 / 180.0
+    radians.cos() * M_PER_E7
+}
+
+priv fn start(origin: vana.sensors.Position) -> Course {
+    Course { origin, east_per_e7: east_scale(origin), directions: new_directions() }
+}
+
+priv fn extend(prev: Vertex, at: Point) -> Option<Vertex> {
+    let along = prev.along + distance(at, prev.at)
+    if along == prev.along { return .None }
+    .Some(.{ at, along })
+}
+
+priv fn append(mut course: Course, pos: vana.sensors.Position) {
+    if course.line.is_empty() { course.line.push(Vertex {}) }
+    let prev = course.line[course.line.len() - 1]
+    if extend(prev, project(course, pos)) is .Some(v) { course.line.push(v) }
+}
+
+priv fn project(course: Course, pos: vana.sensors.Position) -> Point {
+    metres(course.origin, pos, course.east_per_e7)
+}
+
+priv fn metres(origin: vana.sensors.Position, pos: vana.sensors.Position, scale: f32) -> Point {
+    let east = pos.lon_e7.to_i64() - origin.lon_e7.to_i64()
+    if east > 1800000000 { east -= 3600000000 }
+    if east < -1800000000 { east += 3600000000 }
+    let north = pos.lat_e7.to_i64() - origin.lat_e7.to_i64()
+    Point { x: east.to_f32() * scale, y: north.to_f32() * M_PER_E7 }
+}
+
+priv fn delta(a: Point, b: Point) -> Point { Point { x: b.x - a.x, y: b.y - a.y } }
+priv fn dot(a: Point, b: Point) -> f32 { a.x * b.x + a.y * b.y }
+
+priv fn distance(a: Point, b: Point) -> f32 {
+    let d = delta(a, b)
+    dot(d, d).sqrt()
+}

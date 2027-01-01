@@ -1,0 +1,80 @@
+namespace vana.fit
+
+@derive(Copy, Eq, Hash)
+pub struct Previous {
+    priv next: u32,
+    priv phase: Backward = .Tail,
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Backward { Tail, Body(Suffix), Closed }
+
+// The committed entry immediately after the next one we expect to read.
+@derive(Copy, Eq, Hash)
+priv struct Suffix {
+    end: u32,
+    ride: u32,
+    sequence: u32,
+    earliest_ms: u64,
+    allows_pause: bool,
+}
+
+/// Search a stable internal journal below the exclusive physical cutoff end.
+/// Start with the used slot count, then use each activity's first_slot().
+pub fn Previous.new(end: u32) -> Previous { .{ next: end } }
+
+/// Read at most budget slots, including torn writes. Resume the same cursor
+/// on .None. Zero returns .None without reading or advancing. .Empty means
+/// only torn slots or no slots remain. A result or error closes the cursor.
+pub fn Previous.step(mut p: Previous, budget: u32) -> Option<Activity> needs { Source } fails { Error } {
+    if p.phase is .Closed { fail .Changed }
+    if budget == 0 { return .None }
+    errdefer p.phase = .Closed
+    let stop = p.next.saturating_sub(budget)
+    while p.next > stop {
+        p.next -= 1
+        let entry = Source.read(p.next) catch {
+            Error.Torn => continue,
+            other => fail other,
+        }
+        if entry.sequence > p.next || entry.ride_id == 0 { fail .BadEntry }
+        let end = if p.phase is .Body(s) {
+            if terminal(entry.kind) || entry.ride_id != s.ride || entry.sequence != s.sequence - 1
+                || entry.active_ms > s.earliest_ms { fail .BadEntry }
+            if entry.kind == .Pause && (!s.allows_pause || entry.active_ms != s.earliest_ms) { fail .BadEntry }
+            s.end
+        } else {
+            if !terminal(entry.kind) { fail .BadEntry }
+            p.next + 1
+        }
+        if entry.count > 4 || (entry.kind == .Samples) != (entry.count != 0) { fail .BadEntry }
+        if entry.kind == .Start {
+            if entry.sequence != 0 || entry.active_ms != 0 { fail .BadEntry }
+            p.phase = .Closed
+            return .Some(.{ first: p.next, ride: entry.ride_id, count: end - p.next })
+        }
+        if entry.sequence == 0 { fail .BadEntry }
+        p.phase = .Body(.{
+            end, ride: entry.ride_id, sequence: entry.sequence, earliest_ms: earliest(entry)?,
+            allows_pause: entry.kind != .Samples && entry.kind != .Pause,
+        })
+    }
+    if p.next > 0 { return .None }
+    if p.phase is .Body(_) { fail .BadEntry }
+    fail .Empty
+}
+
+// Mirror Scanner.accept_entry backwards so even an interior error is visible
+// before selection, without keeping the ride or reading it a second time.
+priv fn earliest(entry: vana.record.Entry) -> u64 fails { Error } {
+    if entry.count == 0 { return entry.active_ms }
+    let first = entry.samples[0].active_ms
+    let last = first
+    for i in 1..entry.count.to_u64() {
+        let at = entry.samples[i].active_ms
+        if at < last { fail .BadEntry }
+        last = at
+    }
+    if last != entry.active_ms { fail .BadEntry }
+    first
+}

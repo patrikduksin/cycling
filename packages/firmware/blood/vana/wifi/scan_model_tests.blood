@@ -1,0 +1,124 @@
+namespace vana.wifi
+
+@derive(Copy, Eq, Hash)
+priv enum Input { Done, Short, Invalid, Failed, Poll, Cancel, Start, Expire }
+
+@derive(Copy, Eq, Hash)
+priv struct History {
+    priv inputs: [Input; 4] = [.Poll; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Model { priv early_reuse: bool }
+
+impl verify.Model<History, Input> for Model {
+    fn init(_m: Self, mut out: Vec<History>) { out.push(History {}) }
+
+    fn actions(_m: Self, s: History, mut out: Vec<Input>) {
+        if s.count == s.inputs.len() { return }
+        out.push(.Done)
+        out.push(.Short)
+        out.push(.Invalid)
+        out.push(.Failed)
+        out.push(.Poll)
+        out.push(.Cancel)
+        out.push(.Start)
+        out.push(.Expire)
+    }
+
+    fn step(_m: Self, s: History, a: Input) -> Option<History> {
+        let next = s
+        next.inputs[s.count] = a
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: History, mut broken: Vec<verify.FailureId>) {
+        provide { Bench } {
+            if !agrees(s, m.early_reuse) {
+                broken.push(verify.FailureId.invariant("wifi_scan", .Custom("scan ownership")))
+            }
+        }
+    }
+}
+
+priv fn agrees(h: History, early_reuse: bool) -> bool needs { Radio, Control } {
+    let s = scanning()
+    let now: u64 = 1
+    let owed: u32 = 0
+    let seen: u32 = 0
+    let lost: u32 = 0
+    let invalid = false
+
+    for i in 0..h.count {
+        let action = h.inputs[i]
+        let before = s.status()
+        let d = Control.snapshot()
+        now += 1
+        match action {
+            .Cancel => {
+                let _ = s.command("WIFI CANCEL", now)
+                owed = 0
+            },
+            .Start => {
+                let reply = s.command("WIFI SCAN", now)
+                if before.phase == .Scanning || before.phase == .Starting {
+                    if reply.status != "BUSY" { return false }
+                } else {
+                    if reply.status != "OK" { return false }
+                    seen = 0
+                    lost = 0
+                    invalid = false
+                }
+            },
+            .Done | .Short | .Invalid | .Failed | .Poll | .Expire => {
+                if action == .Expire {
+                    now += 500
+                    if early_reuse && s.station is .Cancelling(_) { s.station = .Ready }
+                } else if action == .Poll {
+                    if d.stopping { Control.send(.Stopped, 0) }
+                } else if d.pending {
+                    d.invalid = action == .Invalid
+                    d.event = if action == .Failed { .Failed } else { .Done }
+                    d.remaining = if d.invalid { 7 } else if action == .Short { 2 } else { 260 }
+                    Control.set(d)
+                    if before.phase == .Scanning && action != .Failed {
+                        invalid = d.invalid
+                        owed = std.num.min(d.remaining, 256)
+                        lost = d.remaining - owed
+                    }
+                }
+                s.poll(now)
+                let n = std.num.min(owed, 4)
+                seen += n
+                owed -= n
+            },
+        }
+        let st = s.status()
+        let after = Control.snapshot()
+        let a = st.summary
+        if after.overlap || st.reports != seen || st.drops != lost { return false }
+        if (st.backpressure == .Saturated) != (lost > 0) { return false }
+        if st.invalid != (if invalid { seen } else { 0 }) || a.valid + st.invalid != seen { return false }
+        if a.wpa2 != a.valid || a.strong != a.valid { return false }
+        if after.scans == 1 && a.ch1 != a.valid { return false }
+        if after.scans > 1 && a.ch6 != a.valid { return false }
+        if st.phase == .Done && (owed > 0 || after.remaining > 0) { return false }
+        let networks = s.networks()
+        if st.phase == .Done && a.valid > 0 {
+            let name = if after.scans == 1 { "First" } else { "Next" }
+            if networks != "[{\"ssid\":\"$name\",\"rssi\":-50,\"secure\":true}]" { return false }
+        } else if networks != "[]" { return false }
+    }
+    true
+}
+
+test "all four-event histories conserve observations and fence cancelled scans" {
+    let sound = verify.spec<Model, History, Input>(Model { early_reuse: false }).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.is_exhausted() && sound.space.states_len() == 4681
+    let broken = verify.spec<Model, History, Input>(Model { early_reuse: true }).try_explore(.{})
+    verify.breaks("reuse on timer alone", broken.verdict,
+        op: .Some("wifi_scan"), kind: .Some(.Custom("scan ownership"))).assert_caught()
+}

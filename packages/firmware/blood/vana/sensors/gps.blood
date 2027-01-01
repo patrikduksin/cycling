@@ -1,0 +1,154 @@
+namespace vana.sensors
+
+@derive(Copy)
+priv struct Fix {
+    priv epoch: u32,
+    priv position: Position,
+}
+
+@derive(Copy)
+priv struct Latest {
+    priv fix: Fix,
+    priv at: u64,
+    priv good: bool,
+}
+
+@derive(Copy)
+priv struct Doppler {
+    priv epoch: u32,
+    priv speed: u32,
+}
+
+priv struct Gps {
+    priv clock: Option<ReceiverClock> = .None,
+    priv latest: Option<Latest> = .None,
+    priv geometry: Option<bool> = .None,
+    priv doppler: Option<Doppler> = .None,
+    priv window: [Fix; 5] = [Fix { epoch: 0, position: Position { lat_e7: 0, lon_e7: 0 } }; 5],
+    priv kept: u64 = 0,
+    priv speeds: [u64; 3] = [0; 3],
+    priv samples: u64 = 0,
+}
+
+priv fn since(start: u32, end: u32) -> u32 {
+    if end >= start { return (end - start) % 86400000 }
+    let day: u32 = if start >= 86400000 { 86401000 } else { 86400000 }
+    end + day - start
+}
+
+priv fn observe(mut gps: Gps, fix: Fix, now: u64, good: bool, speed: Option<u32>) {
+    if gps.latest is .Some(last) && last.fix.epoch == fix.epoch {
+        gps.latest = .Some(Latest { fix, at: last.at, good: good && last.good })
+        if !good { restart(mut gps) }
+        if !last.good || !good { return }
+    } else {
+        gps.geometry = .None
+        gps.latest = .Some(Latest { fix, at: now, good })
+        if !good {
+            restart(mut gps)
+            return
+        }
+        push_fix(mut gps, fix)
+    }
+    if speed is .Some(value) {
+        gps.doppler = .Some(Doppler { epoch: fix.epoch, speed: value })
+    }
+}
+
+priv fn restart(mut gps: Gps) {
+    gps.kept = 0
+    gps.samples = 0
+}
+
+priv fn reading(gps: Gps) -> Reading {
+    let .Some(last) = gps.latest else { return Reading {} }
+    let unknown = Reading { at: last.at, motion: .Unknown(.Gps) }
+    if !last.good { return unknown }
+    let .Some(speed) = ground_speed(gps, last.fix.epoch) else { return unknown }
+    if speed > 40000 { return unknown }
+    let value: u32 = if speed < 1000 { 0 } else { speed.to_u32() }
+    Reading { at: last.at, motion: .Measured(.Gps, value) }
+}
+
+priv fn ground_speed(gps: Gps, epoch: u32) -> Option<u64> {
+    if gps.doppler is .Some(d) && since(d.epoch, epoch) <= 1500 {
+        return .Some(d.speed.to_u64())
+    }
+    if gps.samples == 0 { return .None }
+    let a = gps.speeds[0]
+    if gps.samples == 1 { return .Some(a) }
+    let b = gps.speeds[1]
+    let high = std.num.max(a, b)
+    if gps.samples == 2 { return .Some(high) }
+    .Some(std.num.clamp(gps.speeds[2], std.num.min(a, b), high))
+}
+
+priv fn push_fix(mut gps: Gps, fix: Fix) {
+    if gps.kept > 0 {
+        let gap = since(gps.window[gps.kept - 1].epoch, fix.epoch)
+        if gap < 900 { return }
+        if gap > 2500 { restart(mut gps) }
+    }
+    if gps.kept == gps.window.len() {
+        for i in 1..gps.kept { gps.window[i - 1] = gps.window[i] }
+        gps.kept -= 1
+    }
+    gps.window[gps.kept] = fix
+    gps.kept += 1
+    let first = gps.window[0]
+    let elapsed = since(first.epoch, fix.epoch)
+    if elapsed < 1800 { return }
+    let speed = distance_mm(first.position, fix.position) * 1000 / elapsed.to_u64()
+    gps.speeds[2] = gps.speeds[1]
+    gps.speeds[1] = gps.speeds[0]
+    gps.speeds[0] = speed
+    if gps.samples < 3 { gps.samples += 1 }
+}
+
+priv fn offset_e7(a: Position, b: Position) -> (i64, i64) {
+    let north = b.lat_e7.to_i64() - a.lat_e7.to_i64()
+    let east = b.lon_e7.to_i64() - a.lon_e7.to_i64()
+    if east > 1800000000 { east -= 3600000000 }
+    if east <= -1800000000 { east += 3600000000 }
+    let middle = (a.lat_e7.to_i64() + b.lat_e7.to_i64()) / 2
+    let x = middle * 3373259426 / 1800000000
+    let square = (x * x) >> 30
+    let one: i64 = 1 << 30
+    let cosine = one
+    let divisors: [i64; 4] = [56, 30, 12, 2]
+    for divisor in divisors { cosine = one - ((square * cosine) >> 30) / divisor }
+    east = (east * cosine) >> 30
+    (north, east)
+}
+
+priv fn distance_mm(a: Position, b: Position) -> u64 {
+    let (north, east) = offset_e7(a, b)
+    (north * north + east * east).to_u64().isqrt() * 11131949 / 1000000
+}
+
+pub fn Sensors.gps_fix(mut s: Sensors, now: u64, position: Position, epoch: u32, good: bool, speed: Option<u32>) -> bool {
+    if position.lat_e7 < -900000000 || position.lat_e7 > 900000000
+        || position.lon_e7 < -1800000000 || position.lon_e7 > 1800000000 || epoch >= 86401000 { return false }
+    observe(mut s.gps, Fix { epoch, position }, now, good, speed)
+    s.ground = reading(s.gps)
+    true
+}
+
+@derive(Copy, Eq)
+pub struct GpsReading {
+    pub at: u64,
+    pub position: Position,
+    pub epoch: u32,
+    pub good: bool,
+    pub speed: Option<u32>,
+}
+
+pub fn Sensors.observation(s: Sensors) -> Option<GpsReading> {
+    let latest = s.gps.latest?
+    let epoch = latest.fix.epoch
+    let speed: Option<u32> = match s.gps.doppler {
+        .Some(d) if d.epoch == epoch => .Some(d.speed),
+        _ => .None,
+    }
+    .Some(.{ at: latest.at, position: latest.fix.position, epoch, good: latest.good, speed })
+}

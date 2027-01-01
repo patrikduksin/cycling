@@ -1,0 +1,263 @@
+namespace vana.sensors
+
+priv fn sentence(mut s: Sensors, now: u64, body: [u8]) {
+    let sum: u8 = 0
+    for byte in body { sum ^= byte }
+    let tail: [u8; 4] = ['*', std.enc.hex_digit_lower((sum >> 4).to_u64()), std.enc.hex_digit_lower((sum & 15).to_u64()), '\r']
+    s.feed(now, "$$")
+    s.feed(now, body)
+    s.feed(now, tail)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn stream(mut s: Sensors, bytes: [u8], split: u64) {
+    s.feed(0, bytes[..split])
+    assert s.motion(0) == .Lost
+    s.feed(100, bytes[split..])
+    assert s.motion(2100) == .Measured(.Gps, 11523)
+    assert s.position(2100) == .Some(Position { lat_e7: 481173000, lon_e7: 115166666 })
+    assert s.motion(2101) == .Lost
+    assert s.position(2101) is .None
+}
+
+test "only a valid dated RMC can supply a clock and UART loss breaks a partial sentence" {
+    let s = Sensors.new()
+    sentence(mut s, 101, "GNRMC,123519.125,A,4807.038,N,01131.000,E,022.4,084.4,290227,,,A")
+    sentence(mut s, 102, "GNRMC,123519.125,V,,,,,,,290228,,,N")
+    assert s.utc().is_none()
+    assert s.sentences() == 2
+    sentence(mut s, 103, "GNRMC,123519.125,A,4807.038,N,01131.000,E,022.4,084.4,290228,,,A")
+    assert s.utc() == .Some((103, 1835440519125))
+    s.feed(104, "$$GNRMC,123519.00,A,4807.038,N,01131.000,E,")
+    s.gps_loss()
+    s.feed(105, "022.4,084.4,230394,,,A*4C\r")
+    assert s.motion(105) == .Lost && s.sentences() == 3
+}
+
+test "replay takes a fresh GPS baseline and returns the stream without splicing serial input" {
+    let s = Sensors.new()
+    let rmc: [u8] = "$$GNRMC,123519.00,A,4807.038,N,01131.000,E,022.4,084.4,230394,,,A*4C"
+    sentence(mut s, 0, "GNRMC,123519.00,A,4807.038,N,01131.000,E,022.4,084.4,290228,,,A")
+    let observed = s.utc()
+    assert !s.inject(50, rmc[1..]) && !s.replaying(50)
+    assert s.utc() == observed
+    s.feed(60, rmc[..10])
+    assert s.inject(100, rmc) && s.replaying(100)
+    assert s.utc() != observed
+    sentence(mut s, 600, "GNRMC,123520,V,,,,,,,230394")
+    assert !s.inject(1800, rmc[..rmc.len() - 1])
+    assert s.replaying(2100) && !s.replaying(2101)
+    assert s.motion(2100) == .Measured(.Gps, 11523) && s.sentences() == 2
+    s.feed(2101, rmc[10..])
+    s.feed(2102, "\r")
+    assert s.utc().is_none() && s.sentences() == 2
+    sentence(mut s, 2103, "GNRMC,123519.00,A,4807.038,N,01131.000,E,022.4,084.4,290228,,,A")
+    assert s.motion(2103) == .Measured(.Gps, 11523) && s.sentences() == 3
+    assert s.inject(2200, rmc) && s.inject(3200, rmc)
+    assert s.replaying(5200)
+    s.gps_loss()
+    assert !s.replaying(5200) && s.motion(5200) == .Lost
+}
+
+test "a checksummed RMC survives every chunk boundary and expires from arrival" {
+    let bytes: [u8] = "$$GNRMC,123519.00,A,4807.038,N,01131.000,E,022.4,084.4,230394,,,A*4C\r"
+    for split in 0..bytes.len() {
+        let s = Sensors.new()
+        stream(mut s, bytes, split)
+    }
+}
+
+test "noise and malformed frames never refresh a fix" {
+    let s = Sensors.new()
+    s.feed(0, "\x00$$truncated$$GNGGA,123520.00,4807.038,N,01131.000,E,1,08,0.9*46\r\n$$GNVTG,,T,,M,,N,18.0,K,A*2A\n")
+    assert s.motion(0) == .Measured(.Gps, 5000)
+    s.feed(100, "$$GNGGA,123519.00,4807.038,N,01131.000,E,1,03,0.9*00\n$$")
+    let long: [u8; 513] = ['X'; 513]
+    s.feed(100, long)
+    sentence(mut s, 1000, "GPGGA,123521,9000.001,N,01131.000,E,1,09,1")
+    sentence(mut s, 1000, "GPGGA,123521,4807.038,W,01131.000,E,1,09,1")
+    sentence(mut s, 1000, "GPGGA,246000,4807.038,N,01131.000,E,1,09,1")
+    assert s.motion(2000) == .Measured(.Gps, 5000)
+    assert s.motion(2001) == .Lost
+    sentence(mut s, 3000, "GPGGA,123523,4807.038,S,01131.000,W,1,08,1.0")
+    assert s.position(3000) == .Some(Position { lat_e7: -481173000, lon_e7: -115166666 })
+    assert s.motion(3000) == .Unknown(.Gps)
+}
+
+test "late geometry vetoes Doppler and no fix ends the observation" {
+    let s = Sensors.new()
+    sentence(mut s, 0, "GNRMC,123519,A,4807.038,N,01131.000,E,1,,230394")
+    assert s.motion(0) == .Measured(.Gps, 0)
+    s.feed(10, "$$GNGGA,123519.00,4807.038,N,01131.000,E,1,03,0.9*47\r")
+    assert s.motion(10) == .Unknown(.Gps)
+    sentence(mut s, 1000, "GNGGA,123520,4807.038,N,01131.000,E,1,04,5.1")
+    sentence(mut s, 1010, "GNRMC,123520,A,4807.038,N,01131.000,E,12,,230394")
+    assert s.motion(1010) == .Unknown(.Gps)
+    sentence(mut s, 1100, "GNRMC,123520,V,,,,,,,230394")
+    assert s.motion(1100) == .Lost
+    assert s.position(1100) is .None
+}
+
+test "Doppler carries for 1500 ms across a leap second and rejects impossible speeds" {
+    let s = Sensors.new()
+    sentence(mut s, 0, "GPRMC,235960.500,A,0000.0,N,00000.0,E,10,,311226")
+    sentence(mut s, 1500, "GPGGA,000001,0000.0,N,00000.0,E,1,04,5.0")
+    assert s.motion(1500) == .Measured(.Gps, 5144)
+    sentence(mut s, 1501, "GPGGA,000001.001,0000.0,N,00000.0,E,1,04,5.0")
+    assert s.motion(1501) == .Unknown(.Gps)
+    sentence(mut s, 1510, "GPVTG,,T,,M,10,N,,K,A")
+    assert s.motion(1510) == .Measured(.Gps, 5144)
+    sentence(mut s, 1520, "GPVTG,,T,,M,,N,145,K,A")
+    assert s.motion(1520) == .Unknown(.Gps)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ride_across_midnight() {
+    let s = Sensors.new()
+    sentence(mut s, 0, "GPGGA,235958,6000.0,N,17959.994,E,1,08,1")
+    sentence(mut s, 1000, "GPGGA,235959,6000.0,N,18000.0,E,1,08,1")
+    assert s.motion(1000) == .Unknown(.Gps)
+    sentence(mut s, 2000, "GPGGA,000000,6000.0,N,17959.994,W,1,08,1")
+    assert s.motion(2000) == .Measured(.Gps, 5565)
+    sentence(mut s, 3000, "GPGGA,000001,6000.0,N,17959.900,W,1,08,1")
+    sentence(mut s, 4000, "GPGGA,000002,6000.0,N,17959.982,W,1,08,1")
+    assert s.motion(4000) == .Measured(.Gps, 5565)
+    sentence(mut s, 7000, "GPGGA,000005,6000.0,N,17959.982,W,1,08,1")
+    assert s.motion(7000) == .Unknown(.Gps)
+}
+
+test "geometry uses the short longitude arc and filters a single outlier" {
+    ride_across_midnight()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn wheel_ride() {
+    let s = Sensors.new()
+    s.revolution(0, 65535, 65000, 2136)
+    assert s.motion(0) == .Unknown(.Wheel)
+    s.revolution(1000, 1, 488, 2136)
+    assert s.motion(1000) == .Measured(.Wheel, 4272)
+    assert s.motion(3999) == .Measured(.Wheel, 4272)
+    assert s.motion(4000) == .Lost
+    s.revolution(4000, 1, 488, 2136)
+    assert s.motion(4000) == .Measured(.Wheel, 1256)
+    s.revolution(6200, 1, 488, 2136)
+    assert s.motion(6200) == .Measured(.Wheel, 0)
+    s.revolution(6300, 100, 489, 2136)
+    assert s.motion(6300) == .Unknown(.Wheel)
+}
+
+test "wrapping counters measure speed and only repeats prove a stop" {
+    wheel_ride()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn replay() {
+    let s = Sensors.new()
+    s.measure(0, .Measured(.Wheel, 200))
+    s.measure(1500, .Measured(.Gps, 8000))
+    assert s.motion(2999) == .Measured(.Wheel, 200)
+    assert s.motion(3000) == .Measured(.Gps, 8000)
+    s.measure(3100, .Unknown(.Wheel))
+    assert s.motion(3100) == .Measured(.Gps, 8000)
+    s.measure(3200, .Unknown(.Gps))
+    assert s.motion(3200) == .Unknown(.Wheel)
+    s.measure(3300, .Lost)
+    assert s.motion(3300) == .Lost
+}
+
+test "repeated epochs cannot keep a stalled receiver alive" {
+    let s = Sensors.new()
+    sentence(mut s, 0, "GPRMC,000000,A,0000.0,N,00000.0,E,20,,010127")
+    sentence(mut s, 1900, "GPGGA,000000,0000.0,N,00000.0,E,1,09,1")
+    assert s.motion(2001) == .Lost
+    assert s.position(2001) is .None
+    sentence(mut s, 2100, "GPGGA,000002,0000.0,N,00000.0,E,1,09,1")
+    assert s.motion(2100) == .Measured(.Gps, 0)
+    sentence(mut s, 2200, "GPGGA,000002,,,,,0,00,99.9")
+    assert s.motion(2200) == .Lost
+}
+
+test "a minute old wheel event needs a new baseline" {
+    let s = Sensors.new()
+    s.revolution(0, 1, 0, 2136)
+    s.revolution(60001, 1, 0, 2136)
+    assert s.motion(60001) == .Measured(.Wheel, 0)
+    s.revolution(61000, 2, 1024, 2136)
+    assert s.motion(61000) == .Unknown(.Wheel)
+    s.revolution(62000, 3, 2048, 2136)
+    assert s.motion(62000) == .Measured(.Wheel, 2136)
+}
+
+test "measured wheel wins then measured GPS then an unknown live source" {
+    replay()
+}
+
+test "subsecond fixes do not crowd out the position baseline" {
+    let s = Sensors.new()
+    sentence(mut s, 0, "GPGGA,000000,0000.000,N,00000.0,E,1,09,1")
+    sentence(mut s, 1000, "GPGGA,000001,0000.003,N,00000.0,E,1,09,1")
+    sentence(mut s, 1200, "GPGGA,000001.2,0000.004,N,00000.0,E,1,09,1")
+    sentence(mut s, 1400, "GPGGA,000001.4,0000.004,N,00000.0,E,1,09,1")
+    sentence(mut s, 1600, "GPGGA,000001.6,0000.005,N,00000.0,E,1,09,1")
+    sentence(mut s, 1800, "GPGGA,000001.8,0000.005,N,00000.0,E,1,09,1")
+    sentence(mut s, 2000, "GPGGA,000002,0000.006,N,00000.0,E,1,09,1")
+    assert s.motion(2000) == .Measured(.Gps, 5565)
+}
+
+test "repeated BLE crank events during a coast cannot manufacture cadence after tick wrap" {
+    let s = Sensors.new()
+    s.link(true)
+    s.notify(0, .Csc { wheel: .None, crank: .Some((1, 1024)) }, 2136)
+    assert s.cadence_tenths(0) is .None
+    s.notify(1000, .Csc { wheel: .None, crank: .Some((2, 2048)) }, 2136)
+    assert s.cadence_tenths(1000) == .Some(600)
+    for step in 1..=12 {
+        let now = 1000 + step * 5000
+        s.notify(now, .Csc { wheel: .None, crank: .Some((2, 2048)) }, 2136)
+    }
+    assert s.cadence_tenths(61000) is .None
+    s.notify(65500, .Csc { wheel: .None, crank: .Some((3, 2560)) }, 2136)
+    assert s.cadence_tenths(65500) is .None
+    s.notify(66500, .Csc { wheel: .None, crank: .Some((4, 3584)) }, 2136)
+    assert s.cadence_tenths(66500) == .Some(600)
+}
+
+test "BLE crank short tick wraps and disconnect reset still work" {
+    let s = Sensors.new()
+    s.link(true)
+    s.notify(0, .Csc { wheel: .None, crank: .Some((65535, 65024)) }, 2136)
+    assert s.cadence_tenths(0) is .None
+    s.notify(1000, .Csc { wheel: .None, crank: .Some((0, 512)) }, 2136)
+    assert s.cadence_tenths(1000) == .Some(600)
+    s.notify(2000, .Csc { wheel: .None, crank: .Some((0, 512)) }, 2136)
+    s.notify(3000, .Csc { wheel: .None, crank: .Some((1, 1536)) }, 2136)
+    assert s.cadence_tenths(3000) == .Some(600)
+    s.link(false)
+    assert s.cadence_tenths(3000) is .None
+    s.notify(3500, .Csc { wheel: .None, crank: .Some((2, 2560)) }, 2136)
+    assert s.cadence_tenths(3500) is .None
+    s.link(true)
+    s.notify(4000, .Csc { wheel: .None, crank: .Some((2, 2560)) }, 2136)
+    assert s.cadence_tenths(4000) is .None
+    s.notify(5000, .Csc { wheel: .None, crank: .Some((3, 3584)) }, 2136)
+    assert s.cadence_tenths(5000) == .Some(600)
+}
+
+test "repeated BLE wheel events during a stop cannot manufacture speed after tick wrap" {
+    let s = Sensors.new()
+    s.link(true)
+    s.notify(0, .Csc { wheel: .Some((1, 1024)), crank: .None }, 2136)
+    assert s.motion(0) == .Unknown(.Wheel)
+    s.notify(1000, .Csc { wheel: .Some((2, 2048)), crank: .None }, 2136)
+    assert s.motion(1000) == .Measured(.Wheel, 2136)
+    for step in 1..=12 {
+        let now = 1000 + step * 5000
+        s.notify(now, .Csc { wheel: .Some((2, 2048)), crank: .None }, 2136)
+    }
+    assert s.motion(61000) == .Measured(.Wheel, 0)
+    s.notify(65500, .Csc { wheel: .Some((3, 2560)), crank: .None }, 2136)
+    assert s.motion(65500) == .Unknown(.Wheel)
+    s.notify(66500, .Csc { wheel: .Some((4, 3584)), crank: .None }, 2136)
+    assert s.motion(66500) == .Measured(.Wheel, 2136)
+}

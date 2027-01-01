@@ -1,0 +1,61 @@
+namespace sim
+
+@derive(Copy, Eq)
+priv enum Fault { None, Body, Commit, LostReply }
+
+priv service Media {
+    fn power_cut()
+    fn fault(next: Fault)
+    fn fired() -> bool
+    fn load(bytes: [u8]) -> bool
+    fn dump() -> Vec<u8>
+}
+
+priv layer Interruptions: vana.app.Slots, Media needs { vana.app.Slots, vana.app.RamPower } {
+    let count: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    let cut: std.cell.Cell<Fault> = std.cell.Cell.new(Fault.None)
+
+    fn power_cut() {
+        if count.get() != 0 { vana.app.RamPower.reset() }
+        count.set(0)
+        cut.set(.None)
+    }
+
+    fn capacity() -> u32 { vana.app.Slots.capacity() }
+    fn read(index: u32, mut slot: [u8]) fails { vana.app.MediaError } {
+        vana.app.Slots.read(index, mut slot)?
+    }
+    fn program(index: u32, offset: u32, bytes: [u8]) fails { vana.app.MediaError } {
+        if index > count.get() { fail .Write }
+        let interrupted = (cut.get() == .Body && offset == 0) || (cut.get() == .Commit && offset == 252)
+        let n = if interrupted && !bytes.is_empty() { bytes.len() / 2 + 1 } else { bytes.len() }
+        vana.app.Slots.program(index, offset, bytes[..n])?
+        if index == count.get() { count.set(index + 1) }
+        if interrupted || (cut.get() == .LostReply && offset == 252) {
+            cut.set(.None)
+            fail .Write
+        }
+    }
+    fn fault(next: Fault) { cut.set(next) }
+    fn fired() -> bool { cut.get() == .None }
+    fn load(bytes: [u8]) -> bool {
+        let n = bytes.len() / 256
+        if bytes.len() % 256 != 0 || count.get() != 0 || n > vana.app.Slots.capacity().to_u64() { return false }
+        for i in 0..n {
+            if (try vana.app.Slots.program(i.to_u32(), 0, bytes[i * 256..i * 256 + 256])).is_err() { return false }
+        }
+        count.set(n.to_u32())
+        true
+    }
+    fn dump() -> Vec<u8> { dump_slots(count.get()) }
+}
+
+priv fn dump_slots(count: u32) -> Vec<u8> needs { vana.app.Slots } {
+    let bytes = std.bytes.Bytes.with_capacity(count.to_u64() * 256)
+    let slot: [u8; 256] = [0; 256]
+    for i in 0..count.to_u64() {
+        let assert .Ok(_) = try vana.app.Slots.read(i.to_u32(), mut slot)
+        bytes.push_bytes(slot)
+    }
+    bytes.into_vec()
+}

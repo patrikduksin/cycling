@@ -1,0 +1,222 @@
+namespace vana.terrain
+
+priv const CROSSING: Header = Header { rows: 2, cols: 2, tiles: 4, data: 544, ..GRID }
+priv const START: TileKey = TileKey { row: 0, col: 0 }
+
+priv fn add_roads(mut pack: Vec<u8>, key: TileKey, nodes: [(u16, u16, u16)],
+                  roads: [(u16, u16, u8, u8, u16)]) {
+    let at = pack.len()
+    let assert .Some(entry) = CROSSING.entry(key)
+    let len = 32 + nodes.len() * 8 + roads.len() * 20
+    pack.resize_u8(at + len, 0)
+    std.bytes.store_u32_le_slice(mut pack, entry, at.to_u32())
+    std.bytes.store_u32_le_slice(mut pack, entry + 4, len.to_u32())
+    pack[at] = 'V'
+    pack[at + 1] = 'T'
+    pack[at + 2] = 1
+    pack[at + 4] = key.row.to_u8()
+    pack[at + 6] = key.col.to_u8()
+    pack[at + 8] = nodes.len().to_u8()
+    pack[at + 10] = roads.len().to_u8()
+    std.bytes.store_u32_le_slice(mut pack, at + 16, 100000)
+    let adj = at + 32 + nodes.len() * 8
+    let count: u64 = 0
+    for i in 0..nodes.len() {
+        let (x, y, z) = nodes[i]
+        let n = at + 32 + i * 8
+        std.bytes.store_u16_le_slice(mut pack, n, x)
+        std.bytes.store_u16_le_slice(mut pack, n + 2, y)
+        std.bytes.store_u16_le_slice(mut pack, n + 4, z)
+        pack[n + 6] = count.to_u8()
+        for j in 0..roads.len() {
+            if roads[j].0 == i.to_u16() || roads[j].1 == i.to_u16() {
+                let reverse = if roads[j].1 == i.to_u16() { 1u64 } else { 0 }
+                pack[adj + count * 2] = (2 * j + reverse).to_u8()
+                count += 1
+            }
+        }
+    }
+    for i in 0..roads.len() {
+        let (a, b, class, flags, group) = roads[i]
+        let e = adj + roads.len() * 4 + i * 16
+        pack[e] = a.to_u8()
+        pack[e + 2] = b.to_u8()
+        pack[e + 10] = class
+        pack[e + 11] = flags
+        std.bytes.store_u16_le_slice(mut pack, e + 12, group)
+    }
+    let crc = std.hash.crc32(pack[at..])
+    std.bytes.store_u32_le_slice(mut pack, at + 24, crc)
+}
+
+priv fn fetch_road(mut cache: Cache, key: TileKey) needs { Source } {
+    let assert .Ok(false) = try cache.load(CROSSING, key)
+    let assert .Ok(true) = try cache.load(CROSSING, key)
+}
+
+priv fn halfway(mut cache: Cache) -> Matched needs { Source } {
+    fetch_road(mut cache, START)
+    let assert .Ready(t, pos) = cache.get(START)
+    let bytes = cache.bytes(pos, t.length())
+    let assert .Some(e) = t.edge(bytes, 0)
+    let assert .Some(a) = t.node(bytes, e.from)
+    let assert .Some(b) = t.node(bytes, e.to)
+    .{
+        tile: t.id, edge: 0, segment: 0, fraction: 0.5, forward: .Some(true),
+        offset_m: 0.0, z_dm: (a.z_dm() + b.z_dm()) / 2, class: e.class, flags: e.flags,
+        confidence: 100, ridden_m: 0.0,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn walk(mut cache: Cache, m: Matched, horizon: f32, mut ahead: [i16], mut back: [i16]) -> Prediction {
+    let assert .Ok(p) = try predict(mut cache, CROSSING, m, horizon, mut ahead, mut back)
+    p
+}
+
+test "prediction samples both directions and keeps the partial final interval behind" {
+    let pack = Vec.filled<u8>(CROSSING.data.to_u64(), 0)
+    add_roads(mut pack, START, [(1000, 1000, 2500), (11000, 1000, 3000)], [(0, 1, SECONDARY, 0, 0)])
+    provide { CacheImage(pack) } {
+        let cache = Cache.new(8192)
+        let m = halfway(mut cache)
+        let ahead: [i16; 501] = [0; 501]
+        let back: [i16; 11] = [0; 11]
+        m.ridden_m = 45.5
+        let up = walk(mut cache, m, 60.0, mut ahead, mut back)
+        assert up.end == .Horizon && up.end_m == 60.0 && up.len == 4 && up.confidence == 100
+        assert ahead[..4] == [0, 20, 40, 60] && back[..4] == [0, -19, -39, -45]
+        assert up.behind == 4 && up.behind_m == 45.5
+        m.forward = .Some(false)
+        m.ridden_m = 300.0
+        let down = walk(mut cache, m, 10000.0, mut ahead, mut back)
+        assert down.end == .DeadEnd && down.end_m == 500.0 && down.len == 26 && ahead[25] == -500
+        assert down.behind == 11 && down.behind_m == 200.0 && back[10] == 200
+        m.ridden_m = 40.9
+        let short = walk(mut cache, m, 10.0, mut ahead, mut back)
+        assert short.behind == 3 && short.behind_m == 40.0 && short.len == 1
+    }
+}
+
+test "prediction distinguishes unknown direction, unloaded tiles, replacement and corruption" {
+    let pack = Vec.filled<u8>(CROSSING.data.to_u64(), 0)
+    add_roads(mut pack, START, [(1000, 1000, 2500), (11000, 1000, 3000)], [(0, 1, SECONDARY, 0, 0)])
+    let cache = Cache.new(8192)
+    let ahead: [i16; 501] = [0; 501]
+    let back: [i16; 11] = [0; 11]
+    let m = provide { CacheImage(pack.clone()) } { halfway(mut cache) }
+    cache.clear()
+    let unknown = walk(mut cache, Matched { forward: .None, ..m }, 500.0, mut ahead, mut back)
+    assert unknown.end == .Uncertain && unknown.len == 0 && unknown.behind == 0
+    assert (try predict(mut cache, CROSSING, m, 500.0, mut ahead, mut back)) is .Err(.Tile(needed)) && needed == START
+    provide { CacheImage(pack.clone()) } { fetch_road(mut cache, START) }
+    let bad = Matched { segment: 65535, ..m }
+    assert (try predict(mut cache, CROSSING, bad, 500.0, mut ahead, mut back)) is .Err(.Match)
+    let stale = Matched { tile: TileId { crc: m.tile.crc ^ 1, ..m.tile }, ..m }
+    assert (try predict(mut cache, CROSSING, stale, 500.0, mut ahead, mut back)) is .Err(.Match)
+    cache.clear()
+    pack[CROSSING.data.to_u64()] = 0
+    provide { CacheImage(pack) } { fetch_road(mut cache, START) }
+    assert (try predict(mut cache, CROSSING, m, 500.0, mut ahead, mut back)) is .Err(.Match)
+}
+
+test "prediction requests corner neighbours in order and charges only tiles followed" {
+    let pack = Vec.filled<u8>(CROSSING.data.to_u64(), 0)
+    let diagonal = TileKey { row: 1, col: 1 }
+    add_roads(mut pack, START, [(13625, 15625, 2500), (15625, 15625, 2600)], [(0, 1, PRIMARY, 0, 0)])
+    add_roads(mut pack, diagonal, [(0, 0, 2600), (2000, 0, 2700)], [(0, 1, PRIMARY, 0, 0)])
+    provide { CacheImage(pack) } {
+        let ahead: [i16; 501] = [0; 501]
+        let back: [i16; 11] = [0; 11]
+        for pages in [13u32, 14] {
+            let cache = Cache.new(pages * 8192)
+            let m = halfway(mut cache)
+            for key in [column(1), TileKey { row: 1, col: 0 }, diagonal] {
+                let assert .Err(.Tile(need)) = try predict(mut cache, CROSSING, m, 500.0, mut ahead, mut back)
+                assert need == key
+                if key == diagonal { fetch_road(mut cache, key) }
+                else { let assert .Ok(true) = try cache.load(CROSSING, key) }
+            }
+            let calls = CacheReads.count()
+            let p = walk(mut cache, m, 500.0, mut ahead, mut back)
+            if pages == 13 {
+                assert p.end == .Memory && p.end_m == 100.0 && p.len == 6
+            } else {
+                assert p.end == .MapEdge && p.end_m == 300.0 && p.len == 16 && ahead[15] == 300
+            }
+            assert cache.loads() == 2 && CacheReads.count() == calls
+        }
+    }
+}
+
+test "prediction stops on a tie, follows a named turn and rejects a wrong-way shortcut" {
+    for class in [SECONDARY, UNCLASSIFIED] {
+        let pack = Vec.filled<u8>(CROSSING.data.to_u64(), 0)
+        add_roads(mut pack, START,
+            [(1000, 1000, 2500), (3000, 1000, 2500), (5000, 1000, 2500), (3000, 3000, 2700)],
+            [(0, 1, SECONDARY, 0, 21), (1, 2, class, 0, 0), (1, 3, SECONDARY, 0, 21)])
+        provide { CacheImage(pack) } {
+            let cache = Cache.new(8192)
+            let m = halfway(mut cache)
+            let ahead: [i16; 501] = [0; 501]
+            let back: [i16; 11] = [0; 11]
+            let p = walk(mut cache, m, 500.0, mut ahead, mut back)
+            if class == SECONDARY {
+                assert p.end == .Fork && p.end_m == 100.0 && p.confidence == 100
+            } else {
+                assert p.end == .DeadEnd && p.confidence == 91 && ahead[15] > 350
+                m.confidence = 32
+                let low = walk(mut cache, m, 500.0, mut ahead, mut back)
+                assert low.end == .Uncertain && low.end_m == 100.0 && low.confidence == 29
+            }
+        }
+    }
+    let pack = Vec.filled<u8>(CROSSING.data.to_u64(), 0)
+    add_roads(mut pack, START,
+        [(1000, 1000, 2500), (3000, 1000, 2500), (5000, 1000, 2500), (3000, 3000, 2700)],
+        [(0, 1, SECONDARY, 0, 21), (2, 1, SECONDARY, ONEWAY, 21), (3, 1, SERVICE, 0, 0)])
+    provide { CacheImage(pack) } {
+        let cache = Cache.new(8192)
+        let m = halfway(mut cache)
+        let ahead: [i16; 501] = [0; 501]
+        let back: [i16; 11] = [0; 11]
+        let p = walk(mut cache, m, 500.0, mut ahead, mut back)
+        assert p.end == .DeadEnd && p.confidence == 100 && ahead[15] > 350
+    }
+}
+
+test "prediction scores roundabout exits against the entry heading" {
+    let pack = Vec.filled<u8>(CROSSING.data.to_u64(), 0)
+    let ring = ROUNDABOUT | ONEWAY
+    add_roads(mut pack, START,
+        [(3000, 1000, 2500), (3000, 2850, 2500), (2850, 3000, 2500), (3150, 3000, 2500),
+         (5000, 3000, 2500), (3000, 3150, 2500), (3000, 5150, 2700)],
+        [(0, 1, TERTIARY, 0, 9), (1, 3, TERTIARY, ring, 0), (3, 5, TERTIARY, ring, 0),
+         (5, 2, TERTIARY, ring, 0), (2, 1, TERTIARY, ring, 0),
+         (3, 4, TERTIARY, 0, 0), (5, 6, TERTIARY, 0, 0)])
+    provide { CacheImage(pack) } {
+        let cache = Cache.new(8192)
+        let m = halfway(mut cache)
+        let ahead: [i16; 501] = [0; 501]
+        let back: [i16; 11] = [0; 11]
+        let p = walk(mut cache, m, 500.0, mut ahead, mut back)
+        assert p.end == .DeadEnd && p.confidence == 82 && ahead[18] > 350
+    }
+}
+
+test "prediction considers only the first twelve legal continuations" {
+    let pack = Vec.filled<u8>(CROSSING.data.to_u64(), 0)
+    let roads: [(u16, u16, u8, u8, u16); 14] = [(1, 3, SECONDARY, 0, 0); 14]
+    roads[0] = (0, 1, SECONDARY, 0, 0)
+    roads[13] = (1, 2, SECONDARY, 0, 0)
+    add_roads(mut pack, START,
+        [(1000, 1000, 2500), (3000, 1000, 2500), (5000, 1000, 2500), (3000, 3000, 2700)], roads)
+    provide { CacheImage(pack) } {
+        let cache = Cache.new(8192)
+        let m = halfway(mut cache)
+        let ahead: [i16; 501] = [0; 501]
+        let back: [i16; 11] = [0; 11]
+        let p = walk(mut cache, m, 500.0, mut ahead, mut back)
+        assert p.end == .Fork && p.end_m == 100.0
+    }
+}

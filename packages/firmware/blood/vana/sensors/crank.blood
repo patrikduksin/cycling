@@ -1,0 +1,46 @@
+namespace vana.sensors
+
+/// Both fields wrap. Event ticks run at 1,024 Hz.
+@derive(Copy, Eq)
+pub struct Crank { pub count: u16, pub ticks: u16 }
+
+@derive(Copy)
+pub struct Cadence {
+    priv previous: Option<(Crank, u64)> = .None,
+    priv received: u64 = 0,
+    priv anchored: bool = false,
+    priv rate: Option<u16> = .None,
+}
+
+pub fn Cadence.new() -> Cadence { Cadence {} }
+
+priv const STOP_MS: u64 = 4000
+priv const PACKET_SLACK_MS: u64 = 300
+
+pub fn Cadence.receive(mut c: Cadence, now: u64, turn: Crank) {
+    c.received = now
+    if c.previous is .Some((prev, at)) {
+        let ticks = turn.ticks.wrapping_sub(prev.ticks).to_u64()
+        let turns = turn.count.wrapping_sub(prev.count).to_u64()
+        if ticks == 0 || turns == 0 { return }
+        // The first packet can repeat a revolution from minutes ago.
+        if c.anchored && now.saturating_sub(at) <= STOP_MS {
+            let rate = turns * 614400 / ticks
+            c.rate = if rate <= 2500 { .Some(rate.to_u16()) } else { .None }
+        } else if c.anchored {
+            c.rate = .Some(0)
+        }
+        c.anchored = true
+    }
+    c.previous = .Some((turn, now))
+}
+
+pub fn Cadence.tenths(c: Cadence, now: u64) -> Option<u16> {
+    if now.saturating_sub(c.received) > 3000 { return .None }
+    let (_, at) = c.previous?
+    let age = c.received.saturating_sub(at)
+    if c.anchored && age > STOP_MS { return .Some(0) }
+    let overdue_ms = std.num.max(1u64, age.saturating_sub(PACKET_SLACK_MS))
+    let bound = 600000 / overdue_ms
+    .Some(std.num.min(c.rate?.to_u64(), bound).to_u16())
+}

@@ -1,0 +1,254 @@
+namespace c606
+
+priv extern service TraceRam {
+    fn capacity() -> u32 = "board_trace_capacity"
+    fn read(at: u32, mut out: [u8]) = "board_trace_read"
+    fn write(at: u32, data: [u8]) -> bool = "board_trace_write"
+    fn load(mut out: [u8]) -> u32 = "board_trace_load"
+    fn publish(data: [u8], seal: u32) = "board_trace_publish"
+}
+
+// The wire CRC-32 alone can't distinguish a stale but complete frame from the one published.
+@derive(Copy)
+priv struct Span {
+    boot: Option<u32> = .None,
+    first: u64 = 0,
+    end_crc: u32 = 0,
+    failed: bool = false,
+}
+
+priv fn seal(bytes: [u8]) -> u32 { std.hash.crc32(bytes) ^ 0x43525601 }
+
+priv fn read_ring(position: u64, mut out: [u8]) needs { TraceRam } {
+    let size = TraceRam.capacity().to_u64()
+    let at = position % size
+    let n = std.num.min(out.len(), size - at)
+    TraceRam.read(at.to_u32(), mut out[..n])
+    if n < out.len() { TraceRam.read(0, mut out[n..]) }
+}
+
+priv fn save(c: vana.trace.Cursor, span: Span) needs { TraceRam } {
+    let data: [u8; 36] = [0; 36]
+    std.bytes.store_u32_le_slice(mut data, 0, c.boot)
+    std.bytes.store_u64_le_slice(mut data, 4, c.first)
+    std.bytes.store_u64_le_slice(mut data, 12, c.written)
+    std.bytes.store_u64_le_slice(mut data, 20, c.end)
+    std.bytes.store_u32_le_slice(mut data, 28, c.prefix)
+    std.bytes.store_u32_le_slice(mut data, 32, span.end_crc)
+    TraceRam.publish(data, seal(data))
+}
+
+priv fn number(data: [u8], mut at: u64) -> Option<u64> {
+    let value: u64 = 0
+    for i in 0..10 {
+        if at == data.len() { return .None }
+        let byte = data[at]
+        at += 1
+        if (i == 9 && byte > 1) || (i != 0 && byte == 0) { return .None }
+        value |= (byte & 127).to_u64() << (7 * i)
+        if byte < 128 { return .Some(value) }
+    }
+    .None
+}
+
+priv fn instrument(text: str) -> bool {
+    match text {
+        "VANA ACTIVITY" | "VANA AUTO ON" | "VANA AUTO OFF" | "VANA ACT" | "VANA MOVE" |
+        "VANA BACK" | "VANA LOST" | "VANA GPS ?" | "VANA WHEEL ?" => return true,
+        _ => {},
+    }
+    let words = text.split(" ")
+    if words.len() < 3 || words[0] != "VANA" { return false }
+    let scalar = std.num.parse_u64(words[2]) ?? return false
+    match words[1] {
+        "IDLE" => return words.len() == 5
+            && (std.num.parse_u64(words[3]) ?? return false) <= 65535
+            && (std.num.parse_u64(words[4]) ?? return false) <= 255,
+        "GPS" | "WHEEL" => return words.len() == 3 && scalar <= std.u32.MAX.to_u64(),
+        "HR" | "POWER" | "CADENCE" => return words.len() == 3 && scalar <= 65535,
+        _ => return false,
+    }
+}
+
+// Only the typed telemetry strings produced by Flight can cross a reset.
+priv fn text_event(op: u8, body: [u8]) -> bool {
+    if body.len() < 2 || body.len() > 97 || body[0].to_u64() != body.len() - 1 { return false }
+    let text = std.text.from_utf8_slice(body[1..]) ?? return false
+    if op == 18 { return instrument(text) }
+    if op == 64 {
+        return match text {
+            "standby" | "phone" | "sensors" | "settings" | "home" | "end_ride" | "ride_done" |
+            "ride/paused" | "ride/main" | "ride/map" | "ride/climb" | "ride/workout" => true,
+            _ => false,
+        }
+    }
+    if op == 67 {
+        return match text {
+            "ready" | "recording" | "paused" | "auto_paused" | "saved" => true,
+            _ => false,
+        }
+    }
+    let fields = text.split(" ")
+    let names = ["time=", "speed=", "power=", "hr=", "cad=", "dist=", "grade="]
+    if fields.len() != names.len() { return false }
+    for i in 0..names.len() {
+        let value = std.text.strip_prefix(fields[i], names[i]) ?? return false
+        if value.is_empty() { return false }
+        for j in 0..value.len() {
+            match value.byte(j) {
+                '-' | '.' | ':' | '%' => {},
+                d if d >= '0' && d <= '9' => {},
+                _ => return false,
+            }
+        }
+    }
+    true
+}
+
+priv fn observation(cap: u8, op: u8, body: [u8]) -> bool {
+    let n = body.len()
+    match cap {
+        1 if op == 9 => n >= 16 && n <= 20 && body[6..8] == [1, 1],
+        1 if op == 10 => n >= 14 && n <= 27 && body[1..3] == [1, 1],
+        7 => op == 1 && n >= 3 && n <= 22,
+        8 => op == 0 && n >= 14 && n <= 26 && body[0] == 1 && body[n - 9..] == [0; 9],
+        10 => op == 1 && n >= 26 && n <= 80 && body[0] == 1 && body[2] == 0,
+        13 if op == 2 => n >= 7 && n <= 32,
+        13 if op == 3 => n <= 14,
+        _ => false,
+    }
+}
+
+priv fn events(data: [u8], previous: Option<u64>, initial: bool) -> Option<u64> {
+    if data.len() < 5 || data[0] != 0 || data[1] != 0 { return .None }
+    let at: u64 = 3
+    let now = number(data, mut at)?
+    if at != 3 + data[2].to_u64() || at == data.len() { return .None }
+    let start = at
+    let lost = data.len() - at >= 2 && data[at] == 0 && data[at + 1] == 36
+    if previous is .Some(last) {
+        if now < last || (now != last && !lost) { return .None }
+    }
+    if initial && !lost && (now != 0 || data.len() - at < 5 || data[at..at + 5] != [0, 44, 2, 7, 1]) {
+        return .None
+    }
+    while at < data.len() {
+        let cap = data[at]
+        at += 1
+        if cap >= 128 {
+            now = now.wrapping_add((cap & 127).to_u64())
+            continue
+        }
+        if at == data.len() { return .None }
+        let first = at == start + 1
+        let op = data[at]
+        at += 1
+        let n = number(data, mut at)?
+        if n == 0 || n > 256 || n > data.len() - at { return .None }
+        let body = data[at..at + n]
+        at += n
+        if cap != 0 {
+            if !observation(cap, op, body) { return .None }
+            continue
+        }
+        let pos: u64 = 0
+        match op {
+            1 => {
+                let delta = number(body, mut pos)?
+                if pos != n { return .None }
+                now = if delta & 1 == 0 { now.wrapping_add(delta >> 1) }
+                    else { now.wrapping_sub((delta >> 1) + 1) }
+            },
+            16 => {
+                pos = 1
+                if n < 7 || body[0] != 1 || body[n - 4..] != [0, 1, 0, 2] { return .None }
+                let _ = number(body, mut pos)?
+                if number(body, mut pos)? >= 1000 || pos != n - 4 { return .None }
+            },
+            18 | 64 | 67 | 68 => if !text_event(op, body) { return .None },
+            36 => if !first || number(body, mut pos)? == 0 || number(body, mut pos)? == 0 || pos != n { return .None },
+            44 => if !initial || !first || body != [7, 1] { return .None },
+            _ => return .None,
+        }
+    }
+    .Some(now)
+}
+
+@inline(never)
+priv fn validate(c: vana.trace.Cursor, end_crc: u32) -> bool needs { TraceRam } {
+    let size = TraceRam.capacity().to_u64()
+    if size < 4096 || c.first > c.written || c.written >= c.end || c.end - c.first > size
+        || c.end > std.u32.MAX.to_u64() * vana.card.STORE_PAYLOAD.to_u64() { return false }
+    let header = vana.trace.header(c.boot)
+    let begin = header.body().len() + 6
+    if c.first == 0 {
+        if c.written != 0 || c.prefix != 0 { return false }
+    } else if c.first < begin { return false }
+    let frame: [u8; 4096] = [0; 4096]
+    let at = c.first
+    let crc = c.prefix
+    let previous: Option<u64> = .None
+    while at < c.end {
+        if c.end - at < 6 { return false }
+        read_ring(at, mut frame[..2])
+        let n = std.bytes.load_u16_le(frame, 0).to_u64() + 6
+        if n > frame.len() || n > c.end - at || at + n <= c.written { return false }
+        read_ring(at + 2, mut frame[2..n])
+        let data = frame[2..n - 4]
+        if std.hash.crc32(data) != std.bytes.load_u32_le(frame, n - 4) { return false }
+        if at == 0 {
+            if data != header.body() { return false }
+        } else {
+            previous = events(data, previous, at == begin)
+            if previous.is_none() { return false }
+        }
+        crc = std.hash.crc32c_from(crc, frame[..n])
+        at += n
+    }
+    crc == end_crc
+}
+
+priv fn load_cursor() -> Option<vana.trace.Cursor> needs { TraceRam } {
+    let data: [u8; 36] = [0; 36]
+    let saved = TraceRam.load(mut data)
+    if saved == 0 || saved != seal(data) { return .None }
+    let c = vana.trace.Cursor {
+        boot: std.bytes.load_u32_le(data, 0), first: std.bytes.load_u64_le(data, 4),
+        prefix: std.bytes.load_u32_le(data, 28),
+        written: std.bytes.load_u64_le(data, 12), end: std.bytes.load_u64_le(data, 20),
+    }
+    if !validate(c, std.bytes.load_u32_le(data, 32)) { return .None }
+    .Some(c)
+}
+
+priv layer Retained: vana.trace.Memory, vana.trace.Retained needs { TraceRam } {
+    let span: std.cell.Cell<Span> = std.cell.Cell.new(Span {})
+
+    fn capacity() -> u64 { TraceRam.capacity().to_u64() }
+    fn read(at: u64, mut out: [u8]) { TraceRam.read(at.to_u32(), mut out) }
+    fn write(at: u64, data: [u8]) {
+        let s = span.get()
+        if !TraceRam.write(at.to_u32(), data) { s.failed = true }
+        s.end_crc = std.hash.crc32c_from(s.end_crc, data)
+        span.set(s)
+    }
+    fn publish(cursor: vana.trace.Cursor) {
+        let s = span.get()
+        let discard = cursor == vana.trace.Cursor {}
+        if discard || s.failed || (s.boot ?? cursor.boot) != cursor.boot || cursor.first < s.first
+            || cursor.first - s.first > TraceRam.capacity().to_u64() {
+            TraceRam.publish([], 0)
+            span.set(Span { failed: !discard })
+            return
+        }
+        s.boot = .Some(cursor.boot)
+        s.first = cursor.first
+        save(cursor, s)
+        span.set(s)
+    }
+    fn cursor() -> vana.trace.Cursor {
+        if load_cursor() is .Some(c) { return c }
+        TraceRam.publish([], 0)
+        .{}
+    }
+}

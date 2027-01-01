@@ -1,0 +1,46 @@
+namespace sim
+
+test "public HR and CSC links poll the peer battery and discard it on loss" {
+    provide { SensorLab } {
+        for command in ["BLE SENSOR CONNECT HR Pulse", "BLE SENSOR CONNECT CSC Spin"] {
+            Peer.reset()
+            let c = vana.ble.Client.new()
+            assert c.command(command, 0).status == "OK"
+            for tick in 1..7 { assert c.poll(tick * 10).is_none() }
+            assert c.poll(70) == .Some(.Link(true))
+            assert Peer.input("PEER BATTERY 0")
+            assert c.poll(80).is_none()
+            assert c.battery() == .Some(.{ status: .Critical })
+            assert c.command("BLE SENSOR STATUS", 80).data.ends_with(" battery_percent=0")
+            assert !Peer.input("PEER BATTERY 256") && Peer.input("PEER BATTERY 100")
+            for tick in 1..13 {
+                let packet = if command.contains("HR") { "PEER NOTIFY 0089" } else { "PEER NOTIFY 0201000004" }
+                assert Peer.input(packet)
+                assert c.poll(80 + tick * 5000) is .Some(.Reading(_))
+            }
+            assert c.battery_percent() == .Some(0)
+            assert c.poll(60090).is_none() && c.battery_percent() == .Some(100)
+            assert Peer.input("PEER DROP")
+            assert c.poll(60100) == .Some(.Link(false))
+            assert c.battery().is_none() && c.battery_percent().is_none()
+        }
+    }
+}
+
+test "reconnecting forgets the previous battery warning and its hysteresis" {
+    provide { SensorLab } {
+        let c = vana.ble.Client.new()
+        assert c.command("BLE SENSOR CONNECT HR Pulse", 0).status == "OK"
+        for tick in 1..7 { assert c.poll(tick * 10).is_none() }
+        assert c.poll(70) == .Some(.Link(true))
+        assert Peer.input("PEER BATTERY 19")
+        assert c.poll(80).is_none() && c.battery() == .Some(.{ status: .Low })
+        assert Peer.input("PEER LOST")
+        assert c.poll(90) == .Some(.Link(false)) && c.battery_percent().is_none()
+        assert c.poll(100).is_none()
+        for tick in 210..216 { assert c.poll(tick * 10).is_none() }
+        assert c.poll(2160) == .Some(.Link(true)) && c.battery().is_none()
+        assert Peer.input("PEER BATTERY 21")
+        assert c.poll(2170).is_none() && c.battery() == .Some(.{ status: .Ok })
+    }
+}

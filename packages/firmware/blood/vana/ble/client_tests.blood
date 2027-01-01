@@ -1,0 +1,248 @@
+namespace vana.ble
+
+priv struct Port {
+    priv sent: Option<(u32, Request)> = .None,
+    priv result: Start = .Started,
+    priv incoming: Option<Callback> = .None,
+    priv data: [u8; 60] = [0; 60],
+}
+
+priv service Fixture {
+    fn push(callback: Callback, bytes: [u8])
+    fn take() -> Option<(u32, Request)>
+    fn respond(result: Start)
+}
+
+priv layer Sensor: Central, Fixture {
+    let queue: std.sync.Mutex<Port> = std.sync.Mutex.new(Port {})
+
+    fn request(generation: u32, op: Request) -> Start {
+        queue.with { mut q =>
+            assert q.sent.is_none()
+            q.sent = .Some((generation, op))
+            q.result
+        }
+    }
+
+    fn receive(mut out: [u8]) -> Option<Callback> {
+        let (callback, data) = queue.with { mut q => (std.mem.replace(mut q.incoming, .None), q.data) }
+        let _ = std.slice.copy_bytes(mut out, data)
+        callback
+    }
+
+    fn push(callback: Callback, bytes: [u8]) {
+        queue.with { mut q =>
+            assert q.incoming.is_none()
+            q.incoming = .Some(callback)
+            let _ = std.slice.copy_bytes(mut q.data, bytes)
+        }
+    }
+
+    fn take() -> Option<(u32, Request)> { queue.with { mut q => std.mem.replace(mut q.sent, .None) } }
+    fn respond(result: Start) { queue.with { mut q => q.result = result } }
+}
+
+priv fn deliver(mut c: Client, event: Event, bytes: [u8] = b"", generation: u32 = 1, now: u64 = 10)
+    -> Option<Update> needs { Central, Radio, Fixture } {
+    Fixture.push(.{ generation, event }, bytes)
+    c.poll(now)
+}
+
+priv fn discover(mut c: Client, command: str) needs { Central, Radio, Fixture } {
+    let reply = c.command(command, 0)
+    assert reply.status == "OK" && !reply.data.contains("Pod")
+    assert c.active() && c.poll(0).is_none()
+    assert Fixture.take() == .Some((1, .Discover(5000)))
+}
+
+priv fn subscribe(mut c: Client, hr: bool) needs { Central, Radio, Fixture } {
+    assert deliver(mut c, .Connected).is_none()
+    let service: u16 = if hr { 0x180d } else { 0x1816 }
+    let measurement: u16 = if hr { 0x2a37 } else { 0x2a5b }
+    assert Fixture.take() == .Some((1, .Service(service)))
+    assert deliver(mut c, .Service(5, 24)).is_none()
+    assert deliver(mut c, .ServicesDone).is_none()
+    assert Fixture.take() == .Some((1, .Characteristics(5, 24)))
+    assert deliver(mut c, .Characteristic(6, 7, 0, 0x10)).is_none()
+    assert deliver(mut c, .Characteristic(8, 9, measurement, 0x10)).is_none()
+    assert deliver(mut c, .Characteristic(13, 14, 0, 0)).is_none()
+    assert deliver(mut c, .Characteristic(15, 16, 0x2a38, 2)).is_none()
+    assert deliver(mut c, .CharacteristicsDone).is_none()
+    assert Fixture.take() == .Some((1, .Descriptors(9, 12)))
+    assert deliver(mut c, .Descriptor(10, 0)).is_none()
+    assert deliver(mut c, .Descriptor(11, 0x2902)).is_none()
+    assert deliver(mut c, .DescriptorsDone).is_none()
+    assert Fixture.take() == .Some((1, .Subscribe(11)))
+}
+
+priv fn strap() -> Client needs { Central, Radio, Fixture } {
+    let c = Client.new()
+    discover(mut c, "BLE SENSOR CONNECT HR Pod")
+    assert deliver(mut c, .Advertisement(ADDRESS, true, 9), [3, 3, 13, 24, 4, 9, 'P', 'o', 'd']).is_none()
+    assert Fixture.take() == .Some((1, .Connect(ADDRESS, true)))
+    subscribe(mut c, true)
+    c
+}
+
+test "passive observation and injected commands cannot start a real connection" {
+    provide { Bench, Sensor } {
+        let c = Client.new()
+        for bad in ["BLE CONNECT", "BLE SENSOR CONNECT HR", "BLE SENSOR CONNECT HR  ",
+            "BLE SENSOR CONNECT HR 123456789012345678901234567890123", "BLE SENSOR CONNECT POWER Pod"] {
+            assert c.command(bad, 0).status != "OK"
+        }
+        assert !c.active() && c.command("BLE SCAN", 0).status == "OK"
+        Producer.burst()
+        assert c.command("BLE SENSOR CONNECT HR Pod", 1).status == "BUSY"
+        assert c.poll(2).is_none() && c.command("BLE STATUS", 3).data.contains("hr_ad=true")
+        assert c.command("BLE CANCEL", 4).status == "OK" && !c.active()
+        assert c.command("BLE SENSOR CONNECT CSC Pod", 5).status == "OK"
+        assert c.command("BLE SCAN", 6).status == "BUSY"
+        assert c.command("BLE SENSOR DISCONNECT", 7).status == "OK"
+        assert !c.active() && c.poll(8).is_none() && Fixture.take().is_none()
+    }
+}
+
+test "saved selection joins name and service only on the same address and type" {
+    provide { Bench, Sensor } {
+        let c = Client.new(Selection.new(b"Pod", .Some(ADDRESS)))
+        discover(mut c, "BLE SENSOR CONNECT CSC")
+        let name: [u8; 5] = [4, 9, 'P', 'o', 'd']
+        assert deliver(mut c, .Advertisement(ADDRESS, false, 5), name).is_none()
+        assert deliver(mut c, .Dropped(1)).is_none()
+        assert deliver(mut c, .Advertisement(ADDRESS, false, 4), [3, 3, 22, 24]).is_none()
+        assert deliver(mut c, .Advertisement(ADDRESS, true, 5), name).is_none()
+        assert deliver(mut c, .Advertisement([1; 6], false, 5), name).is_none()
+        assert deliver(mut c, .Advertisement(ADDRESS, false, 5), [4, 8, 'P', 'o', 'd']).is_none()
+        assert deliver(mut c, .Advertisement(ADDRESS, false, 6), [4, 9, 'P', 'o', 'd', 7]).is_none()
+        assert deliver(mut c, .Advertisement(ADDRESS, false, 61)).is_none()
+        assert Fixture.take().is_none()
+        assert deliver(mut c, .Advertisement(ADDRESS, false, 5), name).is_none()
+        assert Fixture.take() == .Some((1, .Connect(ADDRESS, false)))
+        subscribe(mut c, false)
+        assert deliver(mut c, .Subscribed) == .Some(.Link(true))
+        assert Fixture.take() == .Some((1, .FirstService(0x180f)))
+        assert deliver(mut c, .Notification(9, 23, 5), [2, 7, 0, 0, 2]) ==
+            .Some(.Reading(.Csc { wheel: .None, crank: .Some((7, 512)) }))
+        assert c.command("BLE SENSOR STATUS", 11).data == "sensor=connected profile=CSC attempts=1 dropped=1"
+        assert deliver(mut c, .Closed, b"", 1, 12) == .Some(.Link(false))
+        assert c.command("BLE SENSOR DISCONNECT", 13).status == "OK"
+        assert !c.active() && c.poll(99999).is_none() && Fixture.take().is_none()
+    }
+}
+
+test "only current subscribed values pass the handle, ATT and decoder guards" {
+    provide { Bench, Sensor } {
+        let c = strap()
+        let heart = Event.Notification(9, 23, 2)
+        assert deliver(mut c, heart, [0, 86]).is_none()
+        assert deliver(mut c, .Subscribed, b"", 0).is_none()
+        assert deliver(mut c, .Subscribed) == .Some(.Link(true))
+        assert Fixture.take() == .Some((1, .FirstService(0x180f)))
+        assert deliver(mut c, heart, [0, 86], 0).is_none()
+        assert deliver(mut c, .Notification(8, 23, 2), [0, 86]).is_none()
+        assert deliver(mut c, .Notification(9, 23, 21)).is_none()
+        assert deliver(mut c, .Notification(9, 100, 61)).is_none()
+        assert deliver(mut c, heart, [1, 86]).is_none()
+        assert deliver(mut c, heart, [0, 86]) == .Some(.Reading(.Heart(.{ bpm: 86 })))
+        assert c.command("BLE SENSOR DISCONNECT", 11).data.contains("sensor=closing")
+        Fixture.respond(.Failed)
+        assert deliver(mut c, heart, [0, 99], 1, 12) == .Some(.Link(false))
+        assert Fixture.take() == .Some((1, .Close))
+        assert c.command("BLE SENSOR CONNECT HR Pod", 13).status == "BUSY"
+        assert deliver(mut c, .Closed, b"", 0, 14).is_none() && c.active()
+        assert Fixture.take().is_none()
+        Fixture.respond(.Started)
+        assert c.poll(1012).is_none() && Fixture.take() == .Some((1, .Close))
+        assert c.command("BLE SCAN", 1013).status == "BUSY"
+        assert deliver(mut c, .Closed, b"", 1, 1014).is_none() && !c.active()
+        assert c.command("BLE SCAN", 1015).status == "OK"
+    }
+}
+
+test "drops invalidate a subscription and each retry needs a fresh matching scan" {
+    provide { Bench, Sensor } {
+        let c = strap()
+        assert deliver(mut c, .Subscribed) == .Some(.Link(true))
+        assert Fixture.take() == .Some((1, .FirstService(0x180f)))
+        assert deliver(mut c, .Dropped(7)) == .Some(.Link(false))
+        assert Fixture.take() == .Some((1, .Close))
+        assert c.command("BLE SENSOR STATUS", 10).data == "sensor=closing profile=HR attempts=1 dropped=7"
+        assert deliver(mut c, .Subscribed).is_none()
+        assert deliver(mut c, .Closed).is_none()
+        assert c.poll(2009).is_none() && Fixture.take().is_none()
+        assert c.poll(2010).is_none() && Fixture.take() == .Some((2, .Discover(5000)))
+        let ad: [u8; 9] = [3, 3, 13, 24, 4, 9, 'P', 'o', 'd']
+        assert deliver(mut c, .Advertisement(ADDRESS, true, 9), ad, 1, 2011).is_none()
+        assert deliver(mut c, .Advertisement([1; 6], true, 9), ad, 2, 2012).is_none()
+        assert deliver(mut c, .Closed, b"", 1, 2013).is_none() && Fixture.take().is_none()
+        assert deliver(mut c, .Advertisement(ADDRESS, true, 9), ad, 2, 2014).is_none()
+        assert Fixture.take() == .Some((2, .Connect(ADDRESS, true)))
+        assert deliver(mut c, .Failed, b"", 2, 2015).is_none()
+        assert Fixture.take() == .Some((2, .Close))
+        assert deliver(mut c, .Closed, b"", 2, 2016).is_none()
+        Fixture.respond(.Failed)
+        assert c.poll(4016).is_none() && Fixture.take() == .Some((3, .Discover(5000)))
+        assert !c.active() && c.command("BLE SENSOR STATUS", 4017).data.contains("sensor=failed")
+        assert c.poll(60000).is_none() && Fixture.take().is_none()
+    }
+}
+
+test "startup and silent streaming have deadlines and late data cannot extend them" {
+    provide { Bench, Sensor } {
+        let pending = Client.new()
+        Fixture.respond(.Pending)
+        discover(mut pending, "BLE SENSOR CONNECT HR Pod")
+        assert pending.poll(99).is_none() && Fixture.take().is_none()
+        assert pending.poll(100).is_none() && Fixture.take() == .Some((1, .Discover(5000)))
+        assert pending.poll(2000).is_none() && !pending.active() && Fixture.take().is_none()
+        Fixture.respond(.Started)
+        let c = strap()
+        assert deliver(mut c, .Subscribed) == .Some(.Link(true))
+        assert Fixture.take() == .Some((1, .FirstService(0x180f)))
+        assert deliver(mut c, .Notification(9, 23, 2), [0, 86], 1, 10010) == .Some(.Link(false))
+        assert c.active() && Fixture.take() == .Some((1, .Close))
+        assert c.poll(30000).is_none() && c.active() && Fixture.take() == .Some((1, .Close))
+    }
+}
+
+test "descriptor discovery stops at service end and rejects unrelated CCCDs" {
+    provide { Bench, Sensor } {
+        let handles: [u16; 4] = [0, 7, 11, 12]
+        for handle in handles {
+            let c = Client.new(Selection.new(b"", .Some(ADDRESS)))
+            discover(mut c, "BLE SENSOR CONNECT HR")
+            assert deliver(mut c, .Advertisement(ADDRESS, true, 4), [3, 3, 22, 24]).is_none()
+            assert Fixture.take().is_none()
+            assert deliver(mut c, .Advertisement(ADDRESS, true, 4), [3, 3, 13, 24]).is_none()
+            assert Fixture.take() == .Some((1, .Connect(ADDRESS, true)))
+            assert deliver(mut c, .Connected).is_none()
+            assert Fixture.take() == .Some((1, .Service(0x180d)))
+            assert deliver(mut c, .Service(5, 11)).is_none()
+            assert deliver(mut c, .ServicesDone).is_none()
+            assert Fixture.take() == .Some((1, .Characteristics(5, 11)))
+            assert deliver(mut c, .Characteristic(6, 7, 0x2a37, 0x10)).is_none()
+            assert deliver(mut c, .CharacteristicsDone).is_none()
+            assert Fixture.take() == .Some((1, .Descriptors(7, 11)))
+            if handle != 0 { assert deliver(mut c, .Descriptor(handle, 0x2902)).is_none() }
+            assert deliver(mut c, .DescriptorsDone).is_none()
+            if handle == 11 {
+                assert Fixture.take() == .Some((1, .Subscribe(11)))
+            } else {
+                assert Fixture.take() == .Some((1, .Close))
+            }
+        }
+    }
+}
+
+test "a rejected passive stop cannot hand the radio to the central" {
+    provide { StopFailure, Sensor } {
+        let c = Client.new()
+        assert c.command("BLE SCAN", 0).status == "OK"
+        assert c.poll(5000).is_none() && c.active()
+        assert c.command("BLE CANCEL", 5001).status == "ERROR"
+        assert c.poll(6000).is_none() && c.active()
+        assert c.command("BLE SENSOR CONNECT HR Pod", 6001).status == "BUSY"
+        assert Fixture.take().is_none()
+    }
+}

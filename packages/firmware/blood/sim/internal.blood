@@ -1,0 +1,29 @@
+namespace sim
+
+priv const INTERNAL_SLOTS: u32 = 4096
+
+priv service Nor {
+    fn load(bytes: [u8]) -> bool
+    fn dump(count: u32) -> Vec<u8>
+    fn fault(next: Fault)
+    fn fired() -> bool
+}
+
+priv layer NorImage(present: bool): vana.app.Internal, Nor needs { vana.app.Slots, Media } {
+    fn capacity() -> u32 { if present { vana.app.Slots.capacity() } else { 0 } }
+    fn read(index: u32, mut slot: [u8]) fails { vana.app.MediaError } {
+        vana.app.Slots.read(index, mut slot)?
+    }
+    fn program(index: u32, offset: u32, bytes: [u8]) fails { vana.app.MediaError } {
+        let body = offset == 0 && bytes.len() == 252
+        let commit = offset == 252 && bytes.len() == 4
+        if !present || (!body && !commit) { fail .Write }
+        vana.app.Slots.program(index, offset, bytes)?
+    }
+    fn fault(next: Fault) { Media.fault(next) }
+    fn fired() -> bool { Media.fired() }
+    fn load(bytes: [u8]) -> bool {
+        bytes.len() == vana.app.Slots.capacity().to_u64() * 256 && Media.load(bytes)
+    }
+    fn dump(count: u32) -> Vec<u8> { dump_slots(count) }
+}

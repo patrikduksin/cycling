@@ -1,0 +1,94 @@
+namespace vana.sensors
+
+priv fn turn(mut s: Sensors, source: WheelSource, i: u64) {
+    let count = ((65530 + i * 5) & 65535).to_u16()
+    let ticks = ((i * 1024) & 65535).to_u16()
+    let now = i * 1000
+    match source {
+        .Replay => s.revolution(now, count, ticks, 2136),
+        .Speed | .Combined => s.ant_wheel(now, count, ticks, 2136, source == .Combined),
+        .Ble => {
+            let wide = std.u32.MAX.wrapping_add((i * 5).to_u32())
+            s.notify(now, .Csc { wheel: .Some((wide, ticks)), crank: .None }, 2136)
+        },
+    }
+}
+
+priv fn epoch(mut s: Sensors, i: u64) {
+    let fix = Fix { epoch: (i * 1000).to_u32(), position: point(i, 10000, 0, .None).position }
+    observe(mut s.gps, fix, i * 1000, true, .Some(10000))
+    s.gps.geometry = .Some(true)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn kilometre(mut s: Sensors, source: WheelSource) {
+    for i in 0..=100 {
+        turn(mut s, source, i)
+        epoch(mut s, i)
+        s.calibrate(i * 1000, .Recording, .{})
+        s.calibrate(i * 1000 + 500, .Recording, .{})
+    }
+}
+
+test "all wheel counters wrap independently and a source switch starts over" {
+    let s = Sensors.new()
+    s.link(true)
+    let sources: [WheelSource; 4] = [.Replay, .Combined, .Speed, .Ble]
+    for source in sources {
+        kilometre(mut s, source)
+        assert s.calibration().windows == 1
+        assert s.motion(100000) == .Measured(.Wheel, 10680)
+    }
+}
+
+test "GGA supplies strict geometry only for its own epoch, including after RMC" {
+    let s = Sensors.new()
+    for i in 0..=450 {
+        let now = i * 1000
+        turn(mut s, .Replay, i)
+        let time = 120000 + i / 60 * 100 + i % 60
+        let minutes = 10 + (i * 6 + 100) / 1000
+        let digits = std.text.show((i * 6 + 100) % 1000 + 1000)
+        let fraction = digits[1..]
+        sentence(mut s, now, "GNRMC,$time,A,00$minutes.$fraction,N,00000.0,E,21.64,,010127")
+        s.calibrate(now, .Recording, .{})
+        if i < 100 { continue }
+        let quality = if i < 200 { "05,3.0" } else if i < 300 { "06,3.1" } else { "06,3.0" }
+        sentence(mut s, now, "GNGGA,$time,00$minutes.$fraction,N,00000.0,E,1,$quality")
+        s.calibrate(now, .Recording, .{})
+        if i == 300 { assert s.calibration().windows == 0 }
+    }
+    assert s.calibration().windows == 1
+}
+
+test "missing geometry, stale observations, pauses and reconnects each break a partial window" {
+    for fault in 0..7 {
+        let s = Sensors.new()
+        for i in 0..=380 {
+            let now = i * 1000
+            let gap = i >= 60 && i <= 65
+            if gap && fault == 0 { s.forget_wheel(false) }
+            if !(gap && fault == 1) { turn(mut s, .Speed, i) }
+            if !(gap && fault == 2) { epoch(mut s, i) }
+            if gap && fault == 3 { s.gps.geometry = .None }
+            if gap && fault == 4 { s.gps_loss() }
+            s.calibrate(now, if gap && fault == 5 { .Paused } else { .Recording }, .{ manual: gap && fault == 6 })
+            if i == 140 { assert s.calibration().windows == 0 }
+        }
+        let status = s.calibration()
+        assert status.windows == 3 && status.pending_mm == .Some(2000)
+        assert s.motion(380000) == .Measured(.Wheel, 10680)
+        assert s.take_learned(.{}, false) == .Some(2000)
+        assert s.take_learned(.{}, false).is_none()
+    }
+}
+
+test "injected speeds alone never stand in for revolutions" {
+    let s = Sensors.new()
+    for i in 0..=400 {
+        epoch(mut s, i)
+        s.measure(i * 1000, .Measured(.Wheel, 10680))
+        s.calibrate(i * 1000, .Recording, .{})
+    }
+    assert s.calibration().windows == 0
+}

@@ -1,0 +1,91 @@
+namespace vana.ride
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Report { Still, Cached, Lost, Rejected }
+
+@derive(Copy, Eq, Hash)
+priv struct Reports {
+    priv events: [Report; 5] = [.Lost; 5],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Ingress { priv publish_rejected: bool = false }
+
+impl verify.Named<Report> for Ingress {
+    fn action_name(_m: Self, event: Report) -> str { "$event" }
+}
+
+priv fn follows_commits(m: Ingress, history: Reports) -> bool {
+    let ride = Ride.new()
+    let trail = Trail.new(8)
+    let _ = ride.step(0, .Act, .Lost, false)
+    follow(mut ride, mut trail, 0, .Some((0, 0)))
+    let north: Option<(i32, i32)> = .Some((9000, 0))
+    follow(mut ride, mut trail, 1000, north)
+    let taken = 1000u64
+    for i in 0..history.count {
+        let now = 1000 + (i + 1) * 4000
+        let candidate = ride.clone()
+        let _ = candidate.step(now, .Tick, .Lost, false)
+        match history.events[i] {
+            .Still => {
+                taken = now
+                let _ = candidate.position_lap(north)
+            },
+            .Cached => { let _ = candidate.position_lap(north, true, .Some(taken)) },
+            .Lost => { let _ = candidate.position_lap(.None) },
+            .Rejected => {
+                let _ = candidate.position_lap(.Some((9000, 9000)))
+                if m.publish_rejected { trail.observe(candidate.pose()) }
+                continue
+            },
+        }
+        ride = candidate
+        trail.observe(ride.pose())
+        if now - taken > 5000 {
+            if trail.guide().is_some() || trail.way_back().is_some() { return false }
+        } else {
+            let heading: Option<u16> = if now <= 16_000 { .Some(0) } else { .None }
+            if trail.guide() != .Some(Guide { heading, bearing: 2048 }) { return false }
+            if trail.way_back() != .Some((100, 100)) { return false }
+        }
+    }
+    trail.crumbs().len() == 1
+}
+
+impl verify.Model<Reports, Report> for Ingress {
+    fn init(_m: Self, mut out: Vec<Reports>) { out.push(.{}) }
+
+    fn actions(_m: Self, h: Reports, mut out: Vec<Report>) {
+        if h.count == h.events.len() { return }
+        out.push(.Still)
+        out.push(.Cached)
+        out.push(.Lost)
+        out.push(.Rejected)
+    }
+
+    fn step(_m: Self, h: Reports, event: Report) -> Option<Reports> {
+        let next = h
+        next.events[h.count] = event
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: Reports, mut broken: Vec<verify.FailureId>) {
+        if !follows_commits(m, h) {
+            broken.push(verify.FailureId.invariant("trail", .Custom("published a stale or rejected fix")))
+        }
+    }
+}
+
+test "only committed observations update the line and refresh the guide" {
+    let graph = verify.spec<Ingress, Reports, Report>(Ingress {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 1365
+
+    let mutant = Ingress { publish_rejected: true }
+    let failure = verify.spec<Ingress, Reports, Report>(mutant).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = failure.verdict
+    assert steps.len() == 1 && steps[0] == .Rejected
+}

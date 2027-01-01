@@ -1,0 +1,74 @@
+namespace vana.preferences
+
+priv const EXTRA: vana.companion.Peer = .{ device_type: 120, number: 0xabcd, transmission: 9 }
+
+@budget(max_heap_allocs: 0)
+priv fn save_peers(mut j: Journal, peers: vana.companion.Saved) -> Save needs { Reader, Writer } {
+    j.save(.{}, .Some(peers))
+}
+
+test "adding and preferring peers keeps unknown types and compacts forgotten slots in wire order" {
+    provide { Nor } {
+        Probe.seed(0, 1, populated())
+        let j = Journal.new()
+        let peers = j.open().saved
+        let assert .Some(first) = peers.get(0)
+        let assert .Some(unknown) = peers.get(1)
+        peers.remember(2, EXTRA)
+        assert save_peers(mut j, peers) == .Saved && load().saved == peers
+        let link = vana.companion.Link.new(0, peers)
+        assert link.prefer(EXTRA, 1)
+        assert save_peers(mut j, link.saved()) == .Saved
+        let ordered = load().saved
+        assert ordered == link.saved() && ordered.active(120) == .Some(EXTRA)
+        assert ordered.rank(0) == .Some(2) && ordered.rank(1) == .Some(1)
+        assert link.forget(first, 2) && link.saved().get(0).is_none()
+        assert save_peers(mut j, link.saved()) == .Saved
+        let compact = load().saved
+        assert compact.count() == 2 && compact.get(0) == .Some(unknown) && compact.get(1) == .Some(EXTRA)
+        assert compact.rank(0) == .Some(1) && compact.rank(1) == .Some(0)
+        let writes = Probe.writes()
+        assert save_peers(mut j, link.saved()) == .Unchanged && Probe.writes() == writes
+    }
+}
+
+test "ten peers and an empty roster preserve shell and rider bytes across combined edits" {
+    assert std.mem.size_of<Changes>() < 64
+    provide { Nor } {
+        let original = populated()
+        Probe.seed(0, 1, original)
+        let j = Journal.new()
+        let peers = j.open().saved
+        for i in 2..10 {
+            peers.remember(i.to_u8(), .{ device_type: 255, number: i.to_u16(), transmission: 255 })
+        }
+        assert peers.count() == 10
+        assert j.save(.{ day: .Some(false), ftp_watts: .Some(300) }, .Some(peers)) == .Saved
+        let saved = load()
+        assert saved.saved == peers && !saved.day && saved.ftp_watts == 300
+        let page: [u8; 512] = [0; 512]
+        Reader.read(4096, mut page)?
+        assert page[24..225] == original[..201] && page[225] == 77
+        let suffix = CHOSEN
+        suffix[16 + 11] = 0
+        assert page[282..303] == suffix[16..] && zero(page[303..322])
+        assert j.save(.{ day: .Some(true) }) == .Saved && load().saved == peers
+        assert save_peers(mut j, vana.companion.Saved.new()) == .Saved
+        Reader.read(4096, mut page)?
+        assert page[24..225] == original[..201] && page[225] == 27 && page[231] == 0
+        assert page[232..253] == CHOSEN[16..] && zero(page[253..322])
+        assert load().saved.count() == 0
+    }
+}
+
+test "an incomplete rank permutation refuses the entire edit before writing" {
+    provide { Nor } {
+        Probe.seed(0, 1, populated())
+        let j = Journal.new()
+        let before = j.open()
+        let peers = before.saved
+        peers.remember(9, EXTRA)
+        assert j.save(.{ brightness: .Some(55) }, .Some(peers)) == .Invalid
+        assert Probe.writes() == 0 && load() == before
+    }
+}

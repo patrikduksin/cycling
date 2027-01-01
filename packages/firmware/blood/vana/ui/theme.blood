@@ -1,0 +1,91 @@
+namespace vana.ui
+
+@derive(Copy, Eq)
+priv struct Theme {
+    bg: u16,
+    text: u16,
+    sub: u16,
+    rule: u16,
+    card: u16,
+    raised: u16,
+    off: u16,
+    focus: u16,
+    on_fill: u16,
+    on_tone: u16,
+    speed: u16,
+    power: u16,
+    heart: u16,
+    cadence: u16,
+    good: u16,
+    warn: u16,
+    bad: u16,
+    info: u16,
+}
+
+priv fn rgb565(r: u8, g: u8, b: u8) -> u16 {
+    ((r.to_u16() >> 3) << 11) | ((g.to_u16() >> 2) << 5) | (b.to_u16() >> 3)
+}
+
+priv const DARK: Theme = Theme {
+    bg: rgb565(0x00, 0x00, 0x00),
+    text: rgb565(0xff, 0xff, 0xff),
+    sub: rgb565(0x8e, 0x8e, 0x93),
+    rule: rgb565(0x3a, 0x3a, 0x3c),
+    card: rgb565(0x1c, 0x1c, 0x1e),
+    raised: rgb565(0x2c, 0x2c, 0x2e),
+    off: rgb565(0x48, 0x48, 0x4a),
+    focus: rgb565(0x0a, 0x84, 0xff),
+    on_fill: rgb565(0x00, 0x00, 0x00),
+    on_tone: rgb565(0xff, 0xff, 0xff),
+    speed: rgb565(0x64, 0xd2, 0xff),
+    power: rgb565(0xff, 0xd6, 0x0a),
+    heart: rgb565(0xff, 0x37, 0x5f),
+    cadence: rgb565(0x30, 0xd1, 0x58),
+    good: rgb565(0x30, 0xd1, 0x58),
+    warn: rgb565(0xff, 0x9f, 0x0a),
+    bad: rgb565(0xff, 0x45, 0x3a),
+    info: rgb565(0x0a, 0x84, 0xff),
+}
+
+priv const LIGHT: Theme = Theme {
+    bg: rgb565(0xff, 0xff, 0xff),
+    text: rgb565(0x00, 0x00, 0x00),
+    sub: rgb565(0x3a, 0x3a, 0x3c),
+    rule: rgb565(0xc7, 0xc7, 0xcc),
+    card: rgb565(0xf2, 0xf2, 0xf7),
+    raised: rgb565(0xe5, 0xe5, 0xea),
+    off: rgb565(0xd1, 0xd1, 0xd6),
+    focus: rgb565(0x00, 0x69, 0xe7),
+    on_fill: rgb565(0x00, 0x00, 0x00),
+    on_tone: rgb565(0xff, 0xff, 0xff),
+    speed: rgb565(0x00, 0x00, 0x00),
+    power: rgb565(0x00, 0x00, 0x00),
+    heart: rgb565(0x00, 0x00, 0x00),
+    cadence: rgb565(0x00, 0x00, 0x00),
+    good: rgb565(0x1f, 0x8a, 0x3b),
+    warn: rgb565(0xb5, 0x55, 0x00),
+    bad: rgb565(0xd7, 0x00, 0x15),
+    info: rgb565(0x00, 0x69, 0xe7),
+}
+
+priv fn theme_for(light: bool) -> Theme {
+    if light { LIGHT } else { DARK }
+}
+
+@inline(always)
+priv fn mix565(fg: u16, bg: u16, cov: u8) -> u16 {
+    if cov == 0 {
+        return bg
+    }
+    if cov >= 15 {
+        return fg
+    }
+    let a: u32 = cov.to_u32()
+    let inv: u32 = 15 - a
+    let f: u32 = fg.to_u32()
+    let b: u32 = bg.to_u32()
+    let r = (((f >> 11) & 0x1f) * a + ((b >> 11) & 0x1f) * inv + 7) / 15
+    let g = (((f >> 5) & 0x3f) * a + ((b >> 5) & 0x3f) * inv + 7) / 15
+    let bl = ((f & 0x1f) * a + (b & 0x1f) * inv + 7) / 15
+    ((r << 11) | (g << 5) | bl).to_u16()
+}

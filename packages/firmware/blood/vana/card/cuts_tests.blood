@@ -1,0 +1,50 @@
+namespace vana.card
+
+@derive(Copy)
+priv struct Cuts {}
+
+impl verify.Named<u32> for Cuts {
+    fn action_name(_m: Self, sector: u32) -> str { "tear sector $sector" }
+}
+
+impl verify.Model<u32, u32> for Cuts {
+    fn init(_m: Self, mut out: Vec<u32>) { out.push(0) }
+
+    fn actions(_m: Self, damaged: u32, mut out: Vec<u32>) {
+        for sector in [0u32, 1, 2, 3, 6, 7, 23, 24] {
+            if (damaged & (1 << sector)) == 0 { out.push(sector) }
+        }
+    }
+
+    fn step(_m: Self, damaged: u32, sector: u32) -> Option<u32> {
+        .Some(damaged | (1 << sector))
+    }
+
+    fn check(_m: Self, damaged: u32, mut broken: Vec<verify.FailureId>) {
+        let no_table = (damaged & 3) == 3
+        let no_super = (damaged & 12) == 12
+        let missing_previous = (damaged & (1 << 6)) != 0
+        let missing_newest = (damaged & (1 << 7)) != 0
+        let sample = (damaged & (1 << 23)) == 0
+        let finish = (damaged & (1 << 24)) == 0
+        let uncertain = (missing_newest && sample) || (finish && !sample)
+        let reject = no_table || no_super || missing_previous || uncertain
+        let result = try recover(.{ damaged })
+        let correct = match result {
+            .Err(e) => reject && e == .Corrupt,
+            .Ok(c) if finish => !reject && c.slots == 7 && c.rides == 2 && c.open.is_none()
+                && c.last is .Some(last) && last.ride_id == 2 && last.distance_mm == .Some(27500),
+            .Ok(c) => !reject && c.slots == (if sample { 6 } else { 5 }) && c.rides == 1
+                && c.last is .Some(last) && last.distance_mm == .Some(3000)
+                && c.open is .Some(ride) && ride.ride_id == 2
+                && ride.distance_mm == (if sample { .Some(27500) } else { .Some(3500) }),
+        }
+        if !correct { broken.push(verify.FailureId.invariant("recover", .Custom("unsafe catalog"))) }
+    }
+}
+
+test "every subset of eight torn sectors yields a proven prefix or an error" {
+    let graph = verify.spec<Cuts, u32, u32>(Cuts {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 256
+}

@@ -1,0 +1,12 @@
+namespace c606
+
+@export("vana_abi")
+pub fn abi(delta: i32, total: u64, input: [u8], mut output: [u16]) -> u64 {
+    if delta != -606 || input.len() != 4 || output.len() != 2 { return 0 }
+    for i in 0..2 {
+        let start = i * 2
+        output[i] = input[start].to_u16() | (input[start + 1].to_u16() << 8)
+    }
+    if total < 606 { return 0 }
+    total - 606
+}

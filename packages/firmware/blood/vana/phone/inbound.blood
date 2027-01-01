@@ -1,0 +1,184 @@
+namespace vana.phone
+
+priv const INBOUND_HEAD_MAX: u64 = 256
+priv const INBOUND_PATH_MAX: u64 = 96
+priv const INBOUND_QUERY_MAX: u64 = 96
+priv const INBOUND_BODY_MAX: u32 = 4194304
+
+priv const INBOUND_FRAME_MAX: u8 = 254
+
+@derive(Eq, Hash)
+priv struct InboundHead {
+    priv method: Method,
+    priv path: str,
+    priv query: str,
+    priv content_length: u32,
+}
+
+@derive(Eq, Hash)
+priv enum InboundStep {
+    NeedMore,
+    Head(InboundHead),
+    Body { start: u64, end: u64, complete: bool },
+    Closed,
+}
+
+@derive(Copy, Eq, Hash)
+priv enum InboundFrame { LengthLo, LengthHi(u8), Payload(u8) }
+
+@derive(Copy, Eq, Hash)
+priv enum InboundPhase { Head, Body(u32), Closed }
+
+@derive(Eq, Hash)
+pub struct Inbound {
+    priv frame: InboundFrame = .LengthLo,
+    priv phase: InboundPhase = .Head,
+    priv head: [u8; 256] = [0; 256],
+    priv used: u64 = 0,
+}
+
+pub fn Inbound.new() -> Inbound { Inbound {} }
+
+pub fn Inbound.idle(p: Inbound) -> bool {
+    p.phase == .Head && p.frame == .LengthLo && p.used == 0
+}
+
+pub fn Inbound.closed(p: Inbound) -> bool { p.phase == .Closed }
+
+pub fn Inbound.body_remaining(p: Inbound) -> u32 {
+    match p.phase {
+        .Body(left) => left,
+        _ => 0,
+    }
+}
+
+pub fn Inbound.close(mut p: Inbound) {
+    clear_head(mut p)
+    p.frame = .LengthLo
+    p.phase = .Closed
+}
+
+priv fn clear_head(mut p: Inbound) {
+    for i in 0..p.used { p.head[i] = 0 }
+    p.used = 0
+}
+
+priv fn fail_inbound(mut p: Inbound) -> InboundStep {
+    p.close()
+    .Closed
+}
+
+/// Advance the framed HTTP parser over `bytes[at..]`.
+/// Yields `.Head` once per request, then zero or more `.Body` slices
+/// (`bytes[start..end]`, zero allocations per slice) until `complete == true`,
+/// `.NeedMore` when `bytes[at..]` is exhausted, or `.Closed` on framing/head error.
+/// A closed parser stays closed.
+pub fn Inbound.step(mut p: Inbound, bytes: [u8], mut at: u64) -> InboundStep {
+    if p.phase == .Closed { return .Closed }
+    while at < bytes.len() {
+        match p.frame {
+            .LengthLo => {
+                p.frame = .LengthHi(bytes[at])
+                at += 1
+            },
+            .LengthHi(lo) => {
+                let hi = bytes[at]
+                at += 1
+                if hi != 0 || lo == 0 || lo > INBOUND_FRAME_MAX {
+                    return fail_inbound(mut p)
+                }
+                if p.phase is .Body(remaining) && lo.to_u32() > remaining {
+                    return fail_inbound(mut p)
+                }
+                p.frame = .Payload(lo)
+            },
+            .Payload(left) => match p.phase {
+                .Head => {
+                    let byte = bytes[at]
+                    at += 1
+                    p.head[p.used] = byte
+                    p.used += 1
+                    let frame_left: u8 = left - 1
+                    p.frame = if frame_left == 0 { .LengthLo } else { .Payload(frame_left) }
+                    if std.bytes.ends_with(p.head[..p.used], b"\r\n\r\n") {
+                        let parsed = parse_inbound_head(p.head[..p.used]) ?? return fail_inbound(mut p)
+                        if frame_left.to_u32() > parsed.content_length {
+                            return fail_inbound(mut p)
+                        }
+                        clear_head(mut p)
+                        if parsed.content_length > 0 {
+                            p.phase = .Body(parsed.content_length)
+                        }
+                        return .Head(move parsed)
+                    } else if p.used == INBOUND_HEAD_MAX {
+                        return fail_inbound(mut p)
+                    }
+                },
+                .Body(remaining) => {
+                    let avail = bytes.len() - at
+                    let take = std.num.min(avail, left.to_u64())
+                    let start = at
+                    let end = at + take
+                    at = end
+                    let next_left = left - take.to_u8()
+                    p.frame = if next_left == 0 { .LengthLo } else { .Payload(next_left) }
+                    let next_remaining = remaining - take.to_u32()
+                    let complete = next_remaining == 0
+                    p.phase = if complete { .Head } else { .Body(next_remaining) }
+                    return .Body { start, end, complete }
+                },
+                .Closed => return .Closed,
+            },
+        }
+    }
+    .NeedMore
+}
+
+priv fn parse_inbound_head(bytes: [u8]) -> Option<InboundHead> {
+    let head = std.bytes.to_str_ascii(bytes) ?? return .None
+    let trimmed = std.text.strip_suffix(head, "\r\n\r\n") ?? return .None
+    let lines = std.text.split_once(trimmed, "\r\n") ?? return .None
+    let tail = std.text.strip_prefix(lines.after, "Host: vana\r\nContent-Length: ") ?? return .None
+    let len_str = if (try std.text.split_once(tail, "\r\n")) is .Ok(fields) {
+        match fields.after {
+            "Content-Type: application/json" | "Content-Type: application/octet-stream"
+            | "Content-Type: application/gpx+xml" => fields.before,
+            _ => return .None,
+        }
+    } else { tail }
+    let content_length = parse_content_length(len_str) ?? return .None
+    let before_version = std.text.strip_suffix(lines.before, " HTTP/1.1") ?? return .None
+    let parts = std.text.split_once(before_version, " ") ?? return .None
+    let method: Method = match parts.before {
+        "GET" => .Get,
+        "PUT" => .Put,
+        "POST" => .Post,
+        "DELETE" => .Delete,
+        "OPTIONS" => .Options,
+        "HEAD" => .Head,
+        _ => return .None,
+    }
+    if content_length > 0 && method != .Put && method != .Post { return .None }
+    let url = parts.after
+    if !url.starts_with("/") { return .None }
+    for i in 0..url.len() {
+        let c = url.byte(i)
+        if c <= 32 || c == 127 || c == 35 { return .None }
+    }
+    let split = url.find("?") ?? url.len()
+    let query_len = if split < url.len() { url.len() - split - 1 } else { 0 }
+    if split > INBOUND_PATH_MAX || query_len > INBOUND_QUERY_MAX { return .None }
+    let path = url[..split].clone()
+    let query = if split < url.len() { url[split + 1..].clone() } else { "" }
+    .Some(InboundHead { method, path, query, content_length })
+}
+
+priv fn parse_content_length(text: str) -> Option<u32> {
+    if text.is_empty() { return .None }
+    if text.len() > 1 && text.byte(0) == 48 { return .None }
+    for i in 0..text.len() {
+        if !std.text.is_ascii_digit(text.byte(i)) { return .None }
+    }
+    let n = std.num.parse_u32(text) ?? return .None
+    if n <= INBOUND_BODY_MAX { .Some(n) } else { .None }
+}

@@ -1,0 +1,294 @@
+namespace vana.card
+
+priv const C606_SECTORS: u32 = 7733248
+priv const C606_TERRAIN_START: u32 = 2623488
+priv const C606_TERRAIN_SECTORS: u32 = 2621440
+priv const TEST_PACK_LEN: u64 = 5003
+priv const TEST_PACK_CRC: u32 = 0x3d07d201
+priv const TEST_PACK_STAMP: u64 = 1760000000
+
+priv fn test_payload_byte(index: u64) -> u8 {
+    ((index * 131 + 17) & 255).to_u8()
+}
+
+priv fn sample_header(state: PackState, generation: u64) -> PackHeader {
+    let h = PackHeader {
+        state,
+        generation,
+        length: TEST_PACK_LEN,
+        crc: TEST_PACK_CRC,
+        stamp: TEST_PACK_STAMP,
+    }
+    let _ = std.slice.copy_bytes(mut h.tag, b"CHILE-TERRAIN-V1")
+    for i in 0..32 { h.digest[i] = (0x10 + i).to_u8() }
+    h
+}
+
+priv fn write_c606_table(mut out: [u8]) {
+    std.slice.fill(mut out, 0)
+    let _ = std.slice.copy_bytes(mut out[0..15], b"CYCLING-VOLUMES")
+    out[16] = 2
+    std.bytes.store_u16_le_slice(mut out, 18, 4)
+    std.bytes.store_u32_le_slice(mut out, 20, 512)
+    std.bytes.store_u64_le_slice(mut out, 24, 1)
+    std.bytes.store_u64_le_slice(mut out, 32, C606_SECTORS.to_u64())
+    let _ = std.slice.copy_bytes(mut out[64..69], b"RIDES")
+    std.bytes.store_u64_le_slice(mut out, 80, 2048)
+    std.bytes.store_u64_le_slice(mut out, 88, 2097152)
+    let _ = std.slice.copy_bytes(mut out[96..101], b"FILES")
+    std.bytes.store_u64_le_slice(mut out, 112, 2099200)
+    std.bytes.store_u64_le_slice(mut out, 120, 524288)
+    let _ = std.slice.copy_bytes(mut out[128..135], b"TERRAIN")
+    std.bytes.store_u64_le_slice(mut out, 144, C606_TERRAIN_START.to_u64())
+    std.bytes.store_u64_le_slice(mut out, 152, C606_TERRAIN_SECTORS.to_u64())
+    let _ = std.slice.copy_bytes(mut out[160..165], b"STORE")
+    std.bytes.store_u64_le_slice(mut out, 176, 5244928)
+    std.bytes.store_u64_le_slice(mut out, 184, 2488320)
+    reseal(mut out)
+}
+
+priv service TerrainReads { fn count() -> u32 }
+
+priv struct TerrainCard {
+    priv table0: [u8; 512] = [0; 512],
+    priv table1: [u8; 512] = [0; 512],
+    priv header0: [u8; 512] = [0; 512],
+    priv header1: [u8; 512] = [0; 512],
+    priv io_at: Option<u32> = .None,
+}
+
+priv fn terrain_card() -> TerrainCard {
+    let card = TerrainCard {}
+    write_c606_table(mut card.table0)
+    card.table1 = card.table0
+    encode_pack_header(sample_header(.Writing, 1), mut card.header0)
+    encode_pack_header(sample_header(.Ready, 2), mut card.header1)
+    card
+}
+
+priv layer TerrainDisk(card: TerrainCard): Blocks, TerrainReads {
+    let reads: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    fn count() -> u32 { reads.get() }
+    fn sectors() -> u32 { C606_SECTORS }
+    fn read(sector: u32, mut out: [u8]) fails { Error } {
+        assert out.len() == 512
+        reads.set(reads.get() + 1)
+        if card.io_at == .Some(sector) { fail .Io }
+        match sector {
+            0 => { let _ = std.slice.copy_bytes(mut out, card.table0) },
+            1 => { let _ = std.slice.copy_bytes(mut out, card.table1) },
+            _ if sector == C606_TERRAIN_START => { let _ = std.slice.copy_bytes(mut out, card.header0) },
+            _ if sector == C606_TERRAIN_START + 1 => { let _ = std.slice.copy_bytes(mut out, card.header1) },
+            _ => {
+                let base = (sector - C606_TERRAIN_START - 8).to_u64() * 512
+                assert base < TEST_PACK_LEN
+                for i in 0..512 { out[i] = test_payload_byte(base + i) }
+            },
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn stream_terrain() needs { Blocks, TerrainReads } {
+    let assert .Ok(.Some(pack)) = try TerrainPack.open()
+    assert TerrainReads.count() == 4
+    assert pack.header() == sample_header(.Ready, 2) && pack.len() == TEST_PACK_LEN
+    let page: [u8; 2048] = [0; 2048]
+    let crc: u32 = 0
+    let pos: u64 = 0
+    while pos < pack.len() {
+        let n = std.num.min(page.len(), pack.len() - pos)
+        let assert .Ok(_) = try pack.read_exact(pos, mut page[0..n])
+        crc = std.hash.crc32_from(crc, page[0..n])
+        pos += n
+    }
+    assert crc == pack.header().crc && TerrainReads.count() == 14
+    let assert .Ok(_) = try pack.read_exact(500, mut page)
+    assert TerrainReads.count() == 19
+    for i in 0..2048 { assert page[i] == test_payload_byte(500 + i) }
+}
+
+test "Rust C606 volume plan and v2 pack seals, payload CRC and bounded reads" {
+    let card = terrain_card()
+    assert std.bytes.load_u32_le(card.table0, 508) == 0xf61658ff
+    assert std.bytes.load_u32_le(card.header0, 508) == 0x29d2ba82
+    assert std.bytes.load_u32_le(card.header1, 508) == 0x2f1334fc
+    provide { TerrainDisk(card) } { stream_terrain() }
+}
+
+test "invalid exact reads leave the buffer and media untouched" {
+    provide { TerrainDisk(terrain_card()) } {
+        let assert .Ok(.Some(pack)) = try TerrainPack.open()
+        let buf: [u8; 2049] = [0x5a; 2049]
+        let assert .Err(.Range) = try pack.read_exact(0, mut buf)
+        let assert .Err(.Range) = try pack.read_exact(pack.len() - 1, mut buf[0..2])
+        let assert .Err(.Range) = try pack.read_exact(std.u64.MAX, mut buf[0..1])
+        let assert .Ok(_) = try pack.read_exact(pack.len(), mut buf[0..0])
+        assert TerrainReads.count() == 4 && std.slice.all(buf, { c => c == 0x5a })
+    }
+}
+
+test "header and data read errors propagate" {
+    let card = terrain_card()
+    card.io_at = .Some(C606_TERRAIN_START)
+    let assert .Err(.Io) = provide { TerrainDisk(card.clone()) } { try TerrainPack.open() }
+    card.io_at = .Some(C606_TERRAIN_START + 9)
+    provide { TerrainDisk(card) } {
+        let assert .Ok(.Some(pack)) = try TerrainPack.open()
+        let buf: [u8; 2] = [0; 2]
+        let assert .Err(.Io) = try pack.read_exact(511, mut buf)
+    }
+}
+
+test "newest intact physical volume table decides whether TERRAIN exists" {
+    let card = terrain_card()
+    card.table0[135] = 88
+    reseal(mut card.table0)
+    let assert .Err(.Corrupt) = provide { TerrainDisk(card.clone()) } { try TerrainPack.open() }
+    card.table0[24] = 2
+    reseal(mut card.table0)
+    provide { TerrainDisk(card.clone()) } {
+        let assert .Ok(.None) = try TerrainPack.open()
+        assert TerrainReads.count() == 2
+    }
+    card.table0[508] ^= 1
+    let assert .Ok(.Some(_)) = provide { TerrainDisk(card.clone()) } { try TerrainPack.open() }
+    card.table1[508] ^= 1
+    let assert .Err(.Corrupt) = provide { TerrainDisk(card) } { try TerrainPack.open() }
+}
+
+test "volume bounds and pack identity include the selected extent and header" {
+    let card = terrain_card()
+    let assert .Ok(.Some(base)) = provide { TerrainDisk(card.clone()) } { try TerrainPack.open() }
+    card.table1[24] = 2
+    for size in [7u64, 17, 18, 2621441] {
+        std.bytes.store_u64_le_slice(mut card.table1, 152, size)
+        reseal(mut card.table1)
+        let result = provide { TerrainDisk(card.clone()) } { try TerrainPack.open() }
+        match size {
+            7 => { assert result == .Err(.Range) },
+            17 => { assert result == .Err(.Corrupt) },
+            18 => {
+                let assert .Ok(.Some(smaller)) = result
+                assert smaller != base
+            },
+            _ => { assert result == .Err(.Foreign) },
+        }
+    }
+    card.table1 = card.table0
+    card.header1[95] ^= 1
+    reseal(mut card.header1)
+    let assert .Ok(.Some(changed)) = provide { TerrainDisk(card) } { try TerrainPack.open() }
+    assert changed != base
+}
+
+test "an empty Ready pack opens, but even a stale oversized header fails closed" {
+    let card = terrain_card()
+    std.bytes.store_u64_le_slice(mut card.header1, 32, 0)
+    std.bytes.store_u32_le_slice(mut card.header1, 40, 0)
+    reseal(mut card.header1)
+    provide { TerrainDisk(card.clone()) } {
+        let assert .Ok(.Some(pack)) = try TerrainPack.open()
+        assert pack.len() == 0
+        let byte: [u8; 1] = [0]
+        let assert .Err(.Range) = try pack.read_exact(0, mut byte)
+        assert TerrainReads.count() == 4
+    }
+    let capacity = (C606_TERRAIN_SECTORS - 8).to_u64() * 512
+    std.bytes.store_u64_le_slice(mut card.header0, 32, capacity + 1)
+    reseal(mut card.header0)
+    let assert .Err(.Corrupt) = provide { TerrainDisk(card) } { try TerrainPack.open() }
+}
+
+test "sealed foreign headers veto a ready peer, torn headers do not" {
+    for offset in [16u64, 17, 18, 19, 23, 44, 47, 104, 507] {
+        let card = terrain_card()
+        card.header0[offset] ^= 1
+        reseal(mut card.header0)
+        let assert .Err(.Foreign) = provide { TerrainDisk(card) } { try TerrainPack.open() }
+    }
+    let card = terrain_card()
+    card.header0 = card.header1
+    let assert .Ok(.Some(_)) = provide { TerrainDisk(card.clone()) } { try TerrainPack.open() }
+    card.header1[96] ^= 1
+    reseal(mut card.header1)
+    let assert .Err(.Corrupt) = provide { TerrainDisk(card.clone()) } { try TerrainPack.open() }
+    card.header1[508] ^= 1
+    let assert .Ok(.Some(_)) = provide { TerrainDisk(card.clone()) } { try TerrainPack.open() }
+    card.header0[508] ^= 1
+    let assert .Ok(.None) = provide { TerrainDisk(card) } { try TerrainPack.open() }
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Replacement {
+    priv writing: u8 = 1,
+    priv ready: u8 = 2,
+    priv reversed: bool = false,
+}
+
+@derive(Copy, Eq, Show)
+priv enum Publish { Begin, TearBegin, Commit, TearCommit }
+
+@derive(Copy)
+priv struct PackProtocol { priv ignore_writing: bool = false }
+
+impl verify.Named<Publish> for PackProtocol {
+    fn action_name(_m: Self, a: Publish) -> str { "$a" }
+}
+
+impl verify.Model<Replacement, Publish> for PackProtocol {
+    fn init(_m: Self, mut out: Vec<Replacement>) {
+        out.push(.{})
+        out.push(.{ reversed: true })
+    }
+
+    fn actions(_m: Self, s: Replacement, mut out: Vec<Publish>) {
+        if s.writing != 3 {
+            out.push(.Begin)
+            out.push(.TearBegin)
+        } else if s.ready != 4 {
+            out.push(.Commit)
+            out.push(.TearCommit)
+        }
+    }
+
+    fn step(_m: Self, s: Replacement, a: Publish) -> Option<Replacement> {
+        let next = s
+        match a {
+            .Begin => { next.writing = 3 },
+            .TearBegin => { next.writing = 0 },
+            .Commit => { next.ready = 4 },
+            .TearCommit => { next.ready = 0 },
+        }
+        .Some(next)
+    }
+
+    fn check(m: Self, s: Replacement, mut broken: Vec<verify.FailureId>) {
+        let card = terrain_card()
+        if s.writing == 3 { encode_pack_header(sample_header(.Writing, 3), mut card.header0) }
+        if s.ready == 4 { encode_pack_header(sample_header(.Ready, 4), mut card.header1) }
+        if s.writing == 0 || m.ignore_writing { card.header0[508] ^= 1 }
+        if s.ready == 0 { card.header1[508] ^= 1 }
+        if s.reversed {
+            let first = card.header0
+            card.header0 = card.header1
+            card.header1 = first
+        }
+        let result = provide { TerrainDisk(card) } { try TerrainPack.open() }
+        let expected: Option<u64> = if s.ready == 4 { .Some(4) }
+            else if s.writing == 3 { .None } else { .Some(2) }
+        if result is .Ok(pack) && pack.map({ move p => p.header().generation }) == expected { return }
+        broken.push(verify.FailureId.invariant("pack", .Custom("wrong visible generation")))
+    }
+}
+
+test "only committed generations open across torn begin and commit" {
+    let graph = verify.spec<PackProtocol, Replacement, Publish>(PackProtocol {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 10
+
+    let mutant = PackProtocol { ignore_writing: true }
+    let bad = verify.spec<PackProtocol, Replacement, Publish>(mutant).try_explore(.{})
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = bad.verdict
+    assert id.op == "pack" && steps.len() == 1 && steps[0] == .Begin
+}

@@ -1,0 +1,450 @@
+namespace vana.ui
+
+@derive(Copy, Eq, std.Json)
+pub enum SensorPage { Saved, Searching, Ready, Failed, RetryFailed, Detail, Forget }
+
+@derive(Copy, Eq, std.Json)
+pub enum SensorKind { Heart, Power, Speed, Cadence, Combined, Radar, Other }
+
+@derive(Copy, Eq, std.Json)
+pub enum ZeroNote { Idle, Riding, NoSignal, Requested, Waiting, Done(i16), Failed, Restart }
+
+@derive(Copy, Eq, Hash, std.Json)
+pub struct SensorBattery {
+    pub status: vana.sensors.BatteryStatus,
+    pub volts_tenths: Option<u8> = .None,
+}
+
+pub fn SensorBattery.from_battery(b: vana.sensors.Battery) -> SensorBattery {
+    let volts_tenths: Option<u8> = b.millivolts.map { move mv =>
+        let tenths = (mv.to_u32() + 50) / 100
+        if tenths > 255 { 255u8 } else { tenths.to_u8() }
+    }
+    SensorBattery { status: b.status, volts_tenths }
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct SensorRow {
+    pub kind: SensorKind = .Other,
+    pub number: u16 = 0,
+    pub transmission: Option<u8> = .None,
+    pub retry_seconds: u8 = 0,
+    pub active: bool = false,
+    pub connected: bool = false,
+    pub battery: Option<SensorBattery> = .None,
+    pub state: vana.companion.SensorState = .Unsaved,
+    pub reading: Option<u16> = .None,
+    pub manufacturer: u16 = 0,
+    pub twin: bool = false,
+    pub new: bool = false,
+    pub bars: u8 = 0,
+}
+
+/// Count includes the short, non-selectable rows at the start of Nearby.
+/// The saved list has an extra Add action. Detail and Forget use rows[0].
+@derive(Eq)
+pub struct SensorView {
+    pub page: SensorPage = .Saved,
+    pub focus: u8 = 0,
+    pub count: u8 = 0,
+    pub added: u8 = 0,
+    pub full: bool = false,
+    pub not_saved: bool = false,
+    pub needs_move: bool = false,
+    pub restart: bool = false,
+    pub zero: ZeroNote = .Idle,
+    pub rows: [SensorRow; 5] = [SensorRow {}; 5],
+}
+
+@derive(Copy, Eq)
+pub enum SensorHit { Back, Move, Retry, Select(u8) }
+
+priv const SENSOR_HEADER: u32 = 31
+priv const SEARCH_BOTTOM: u32 = 51
+
+pub fn sensor_retry(v: SensorView) -> bool {
+    (v.page == .Ready && v.count == v.added) || ((v.page == .Failed || v.page == .RetryFailed) && !v.restart)
+}
+
+pub fn sensor_choices(v: SensorView) -> u8 {
+    match v.page {
+        .Saved => v.count + 1
+        .Searching | .Ready | .Failed | .RetryFailed => v.count
+        .Detail | .Forget => 2
+    }
+}
+
+@derive(Copy)
+pub struct SensorBox {
+    pub index: u8,
+    pub top: u32,
+    pub height: u32,
+}
+
+pub fn sensor_box(v: SensorView, slot: u8) -> Option<SensorBox> {
+    if v.page == .Detail || v.page == .Forget { return .None }
+    // Both C606 lists fit five 46 px rows. With only folded additions
+    // Nearby has no focus, so Rust starts at the top again.
+    if slot.to_u64() >= v.rows.len() { return .None }
+    let first = if v.focus < 5 || v.added == v.count { 0u8 } else { v.focus - 4 }
+    let index = first + slot
+    if index >= sensor_choices(v) { return .None }
+    let folded = std.num.min(index, v.added) - std.num.min(first, v.added)
+    let rule = if v.page == .Saved { SENSOR_HEADER } else { SEARCH_BOTTOM }
+    let top = rule + 1 + folded.to_u32() * 30 + (slot - folded).to_u32() * 46
+    .Some(.{ index, top, height: if index < v.added { 30 } else { 46 } })
+}
+
+pub fn sensor_hit(view: SensorView, x: u32, y: u32) -> Option<SensorHit> {
+    if x >= WIDTH || y >= HEIGHT { return .None }
+    if view.page == .Detail || view.page == .Forget { return sensor_detail_hit(view, x, y) }
+    if y < SENSOR_HEADER { return .Some(.Back) }
+    if view.page != .Saved && y < SEARCH_BOTTOM {
+        return if view.page == .Ready || sensor_retry(view) { .Some(.Retry) } else { .None }
+    }
+    if y >= 280 {
+        if x >= 22 && x < 82 { return .Some(.Move) }
+        if x >= 157 && x < 217 {
+            if sensor_retry(view) { return .Some(.Retry) }
+            if view.focus < sensor_choices(view) { return .Some(.Select(view.focus)) }
+            return .None
+        }
+    }
+    for slot in 0u8..5 {
+        let .Some(box) = sensor_box(view, slot) else { continue }
+        if box.index >= view.added && y >= box.top && y < box.top + box.height { return .Some(.Select(box.index)) }
+    }
+    .None
+}
+
+priv fn sensor_number(row: SensorRow) -> FmtBuf {
+    let b = fmt_empty()
+    push_u64(mut b, row.number.to_u64())
+    if row.transmission is .Some(tx) {
+        push_byte(mut b, '.')
+        push_u64(mut b, tx.to_u64())
+    }
+    b
+}
+
+priv fn zero_label(note: ZeroNote) -> FmtBuf {
+    let b = fmt_empty()
+    match note {
+        .Idle => {},
+        .Riding => push_literal(mut b, "Not during a ride"),
+        .NoSignal => push_literal(mut b, "Not connected"),
+        .Requested => push_literal(mut b, "Waiting for radio"),
+        .Waiting => push_literal(mut b, "Zeroing"),
+        .Done(offset) => {
+            push_literal(mut b, "Zeroed, offset ")
+            if offset < 0 { push_byte(mut b, 45) }
+            push_u64(mut b, offset.to_i32().abs().to_u64())
+        },
+        .Failed => push_literal(mut b, "Keep cranks still"),
+        .Restart => push_literal(mut b, "Restart to zero"),
+    }
+    b
+}
+
+priv fn battery_fill(status: vana.sensors.BatteryStatus) -> u32 {
+    match status {
+        .New => 100,
+        .Good => 75,
+        .Ok => 50,
+        .Low => 25,
+        .Critical => 10,
+    }
+}
+
+priv fn battery_tone(status: vana.sensors.BatteryStatus, theme: Theme) -> u16 {
+    match status {
+        .New | .Good | .Ok => theme.text,
+        .Low => theme.warn,
+        .Critical => theme.bad,
+    }
+}
+
+priv fn draw_sensor_battery(
+    band: Band,
+    mut pixels: [u16],
+    theme: Theme,
+    bg: u16,
+    right: u32,
+    mid_y: u32,
+    status: vana.sensors.BatteryStatus,
+) {
+    let body_w: u32 = 17
+    let body_h: u32 = 10
+    let nub_w: u32 = 2
+    let nub_h: u32 = 4
+    let left = right - body_w - nub_w
+    let top = mid_y - body_h / 2
+    let color = battery_tone(status, theme)
+    fill_rounded(band, mut pixels, left, top, left + body_w, top + body_h, 3, theme.sub)
+    fill_rounded(band, mut pixels, left + 1, top + 1, left + body_w - 1, top + body_h - 1, 2, bg)
+    fill_rect(band, mut pixels, left + body_w, mid_y - nub_h / 2, right, mid_y + nub_h / 2, theme.sub)
+    let inner_w: u32 = body_w - 4
+    let fill_cols: u32 = (battery_fill(status) * inner_w + 99) / 100
+    if fill_cols > 0 {
+        fill_rounded(band, mut pixels, left + 2, top + 2, left + 2 + fill_cols, top + body_h - 2, 1, color)
+    }
+}
+
+priv fn push_volts(mut b: FmtBuf, tenths: u8) {
+    push_u64(mut b, (tenths / 10).to_u64())
+    push_byte(mut b, '.')
+    push_u64(mut b, (tenths % 10).to_u64())
+    push_byte(mut b, 'V')
+}
+
+priv fn kind_name(kind: SensorKind) -> str {
+    match kind {
+        .Heart => "Heart rate", .Power => "Power", .Speed => "Speed", .Cadence => "Cadence",
+        .Combined => "Speed/cad", .Radar => "Radar", .Other => "Sensor",
+    }
+}
+
+priv fn row_name(row: SensorRow) -> FmtBuf {
+    let name = fmt_empty()
+    let maker = vana.sensors.maker(row.manufacturer)
+    if row.twin && !maker.is_empty() {
+        push_literal(mut name, maker)
+    } else {
+        push_literal(mut name, kind_name(row.kind))
+        if row.twin {
+            push_byte(mut name, ' ')
+            push_literal(mut name, buf_to_str(sensor_number(row)))
+        }
+    }
+    name
+}
+
+priv fn sensor_id(row: SensorRow) -> FmtBuf {
+    let text = fmt_empty()
+    push_literal(mut text, "ID ")
+    push_literal(mut text, buf_to_str(sensor_number(row)))
+    push_literal(mut text, " · ANT+")
+    text
+}
+
+priv fn connection(row: SensorRow, theme: Theme) -> (str, u16) {
+    match row.state {
+        .Live => ("Live", theme.good),
+        .WaitingForData => ("Waiting for data", theme.warn),
+        .DataLost => ("Data lost", theme.warn),
+        .Searching => ("Searching", theme.warn),
+        .Retry => ("Not found yet", theme.warn),
+        .Ready | .WaitingForRadio => ("Waiting for radio", theme.warn),
+        .Switching | .Closing => ("Switching", theme.warn),
+        .RadioUnavailable => ("Radio unavailable", theme.bad),
+        .Unsupported => ("Type unsupported", theme.bad),
+        .InRange => ("In range", theme.sub),
+        .NotInRange => ("Not in range", theme.sub),
+        .Paused => ("Paused", theme.sub),
+        .Unsaved => ("", theme.sub),
+    }
+}
+
+priv fn sensor_value(row: SensorRow, theme: Theme) -> (FmtBuf, str, u16) {
+    let (unit, tone) = match row.kind {
+        .Heart => ("BPM", theme.heart),
+        .Power => ("W", theme.power),
+        .Speed => ("KM/H", theme.speed),
+        .Combined | .Cadence => ("RPM", theme.cadence),
+        .Radar | .Other => return (fmt_empty(), "", theme.sub),
+    }
+    let .Some(value) = row.reading else { return (fmt_opt_u16(.None), "", theme.sub) }
+    let number = match row.kind {
+        .Speed => ride_speed(.Measured(.Wheel, value.to_u32())),
+        .Power => fmt_opt_u16(clamp_opt_u16(row.reading, STATS_MAX_POWER_W)),
+        _ => fmt_opt_u16(clamp_opt_u16(row.reading, STATS_MAX_SMALL)),
+    }
+    (number, unit, tone)
+}
+
+// Canvas::fit reserves two spill columns and cuts the smallest face
+// at the last character that fits.
+priv fn sensor_line(band: Band, mut pixels: [u16], primary: Face, fallback: Face,
+                    x: u32, base: u32, room: u32, color: u16, text: str) needs { Text } {
+    let width = room.saturating_sub(2)
+    let face = if primary == fallback || measure_str(primary, text) <= width { primary } else { fallback }
+    let font = face_header(face)
+    let end = text.len()
+    let advance: u32 = 0
+    for i in 0..text.len() {
+        advance += lookup_glyph(face, text.byte(i)).advance
+        if advance > width {
+            end = text.floor_char_boundary(i)
+            break
+        }
+    }
+    draw_text_raw(band, mut pixels, face, x, base - font.top - font.cap, width, .Left, color, text[0..end])
+}
+
+priv fn saved_state(row: SensorRow, room: u32, theme: Theme) -> (FmtBuf, u16) {
+    let (state, tone) = connection(row, theme)
+    let line = fmt_empty()
+    if row.new && measure_str(.Note, "New · ") + measure_str(.Note, state) + 2 <= room {
+        push_literal(mut line, "New · ")
+    }
+    push_literal(mut line, state)
+    if row.state == .Live && row.battery is .Some(bat) {
+        if bat.status.is_low() {
+            let word = if bat.status == .Low { "Low" } else { "Critical" }
+            line = fmt_empty()
+            let wide = measure_str(.Note, "Battery ") + measure_str(.Note, word) + 2 <= room
+            push_literal(mut line, if wide { "Battery " } else { "Batt. " })
+            push_literal(mut line, word)
+            return (line, battery_tone(bat.status, theme))
+        }
+        if bat.volts_tenths is .Some(volts) {
+            let value = line
+            push_literal(mut value, " · ")
+            push_u64(mut value, (volts / 10).to_u64())
+            push_byte(mut value, '.')
+            push_byte(mut value, digit_byte(volts.to_u64()))
+            push_literal(mut value, " V")
+            if measure_str(.Note, buf_to_str(value)) + 2 <= room { return (value, tone) }
+        }
+    }
+    (line, tone)
+}
+
+priv fn draw_sensor_row(row: SensorRow, box: SensorBox, saved: bool, theme: Theme,
+                        band: Band, mut pixels: [u16]) needs { Text } {
+    let top = box.top
+    let mid = top + box.height / 2
+    // The small sensor icons are cropped within their 22 px squares.
+    let (left, dy): (u32, u32) = match row.kind {
+        .Heart => (13, 4), .Power => (14, 1), .Speed => (12, 3), .Cadence => (11, 1),
+        .Combined => (12, 2), .Radar => (11, 2), .Other => (13, 3),
+    }
+    paint_glyphs(band, mut pixels, .Symbol, left, mid - 11 + dy, glance_kind_tone(row.kind, theme), glance_icon(row.kind))
+    if box.height == 30 {
+        let (state, ink) = connection(row, theme)
+        let right = if row.state == .Live { 203u32 } else { 227u32 }
+        if row.state == .Live { symbol("A", 209, mid, theme.good, band, mut pixels) }
+        let width = measure_str(.Note, state)
+        draw_text_raw(band, mut pixels, .Note, right - width, mid - 8, width, .Right, ink, state)
+        sensor_line(band, mut pixels, .Label, .Note, 40, mid + 7, right - width - 46, theme.text, buf_to_str(row_name(row)))
+    } else if !saved {
+        if row.bars < 4 { symbol("4", 204, mid, theme.off, band, mut pixels) }
+        let (code, offset) = match row.bars {
+            0 | 1 => ("1", 14u32), 2 => ("2", 11u32), 3 => ("3", 8u32), _ => ("4", 5u32),
+        }
+        paint_glyphs(band, mut pixels, .Symbol, 204, mid - 12 + offset, theme.text, code)
+        sensor_line(band, mut pixels, .Label, .Note, 40, top + 21, 157, theme.text, kind_name(row.kind))
+        let id = if row.bars == 0 { "Not seen" } else { buf_to_str(sensor_id(row)) }
+        sensor_line(band, mut pixels, .Note, .Tag, 40, top + 39, 157, theme.sub, id)
+    } else {
+        let (value, unit, color) = sensor_value(row, theme)
+        let end: u32 = 227
+        if !unit.is_empty() {
+            draw_text_raw(band, mut pixels, .Tag, 40, top + 21, 187, .Right, theme.sub, unit)
+            end -= measure_str(.Tag, unit) + 4
+        }
+        if value.len > 0 {
+            draw_buf(band, mut pixels, .Digits26, 40, top + 12, end - 40, .Right, color, value)
+            end -= measure_str(.Digits26, buf_to_str(value)) + 6
+        }
+        let room = end - 40
+        sensor_line(band, mut pixels, .Label, .Note, 40, top + 21, room, theme.text, buf_to_str(row_name(row)))
+        let (line, ink) = saved_state(row, room, theme)
+        sensor_line(band, mut pixels, .Note, .Note, 40, top + 39, room, ink, buf_to_str(line))
+    }
+}
+
+priv fn sensor_nav(title: str, warning: bool, local: Option<vana.clock.Local>,
+                   theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    if band.y >= SENSOR_HEADER { return }
+    symbol("B", 10, 15, theme.sub, band, mut pixels)
+    let room: u32 = 205
+    if !warning {
+        let clock = if local is .Some(time) {
+            buf_to_str(fmt_hours_minutes((time.hour.to_u32() + 11) % 12 + 1, time.minute.to_u32()))
+        } else { "--:--" }
+        draw_text_raw(band, mut pixels, .Digits17, 25, 8, room, .Right, theme.text, clock)
+        room -= measure_str(.Digits17, clock) + 6
+    }
+    sensor_line(band, mut pixels, .Heading, .Label, 25, 23, room, if warning { theme.warn } else { theme.text }, title)
+}
+
+priv fn sensor_search(view: SensorView, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    let hint = if view.full { "BACK, THEN FORGET ONE" } else if view.added > 0 { "BACK WHEN DONE" } else { "TAP TO ADD ONE OR MORE" }
+    draw_text_raw(band, mut pixels, .Tag, 0, 292, WIDTH - 1, .Center, theme.sub, hint)
+    if band.y >= SEARCH_BOTTOM || band_end(band) <= SENSOR_HEADER { return }
+    let (message, ink) = match view.page {
+        _ if view.not_saved => ("NOT SAVED", theme.warn),
+        _ if view.needs_move => ("MOVE FOCUS FIRST", theme.warn),
+        .Failed if view.restart => ("RADIO LOST - REBOOT", theme.warn),
+        .Failed | .RetryFailed => ("SCAN FAILED - RETRY", theme.warn),
+        _ if view.full => ("FULL - FORGET ONE", theme.warn),
+        .Searching => ("SEARCHING", theme.info),
+        .Ready if view.count == 0 => ("NO SENSORS FOUND", theme.sub),
+        .Ready if view.added > 0 => ("TAP TO SEARCH", theme.sub),
+        _ => ("SCAN DONE - PICK", theme.info),
+    }
+    fill_disc(band, mut pixels, 56, 150, 16, ink)
+    let aside = if view.added > 0 {
+        let label = fmt_empty()
+        push_u64(mut label, view.added.to_u64())
+        push_literal(mut label, " ADDED")
+        buf_to_str(label)
+    } else if message == "SEARCHING" { "WAKE A SENSOR" } else { "" }
+    let room: u32 = 206
+    if !aside.is_empty() {
+        let color = if view.added > 0 { theme.good } else { theme.sub }
+        draw_text_raw(band, mut pixels, .Tag, 24, 31, room, .Right, color, aside)
+        room -= measure_str(.Tag, aside) + 6
+    }
+    sensor_line(band, mut pixels, .Tag, .Tag, 24, 43, room, ink, message)
+}
+
+priv fn sensor_list(view: SensorView, local: Option<vana.clock.Local>, theme: Theme, light: bool,
+                    band: Band, mut pixels: [u16]) needs { Text } {
+    let saved = view.page == .Saved
+    if saved {
+        let title = if view.not_saved { "NOT SAVED" } else if view.needs_move { "MOVE FOCUS FIRST" } else { "Sensors" }
+        sensor_nav(title, view.not_saved || view.needs_move, local, theme, band, mut pixels)
+    } else {
+        sensor_nav("Nearby", false, local, theme, band, mut pixels)
+        sensor_search(view, theme, band, mut pixels)
+    }
+    let rule = if saved { SENSOR_HEADER } else { SEARCH_BOTTOM }
+    fill_rect(band, mut pixels, 0, rule, WIDTH, rule + 1, theme.rule)
+    for slot in 0u8..5 {
+        let .Some(box) = sensor_box(view, slot) else { break }
+        let top = box.top
+        let bottom = top + box.height
+        if band.y >= bottom || band_end(band) <= top { continue }
+        let add = saved && box.index == view.count
+        if box.index == view.focus && box.index >= view.added {
+            fill_rounded(band, mut pixels, 0, top, WIDTH, bottom, 12, theme.focus)
+            fill_rounded(band, mut pixels, 3, top + 3, WIDTH - 3, bottom - 3, 9, theme.bg)
+        } else if !add {
+            fill_rect(band, mut pixels, 0, bottom - 1, WIDTH, bottom, theme.rule)
+        }
+        if add {
+            paint_glyphs(band, mut pixels, .Symbol, 12, top + 16, theme.good, "+")
+            draw_text_raw(band, mut pixels, .Label, 36, top + 14, 204, .Left, theme.good, "Add sensor")
+        } else {
+            draw_sensor_row(view.rows[slot.to_u64()], box, saved, theme, band, mut pixels)
+        }
+    }
+    fill_rounded(band, mut pixels, 30, 313, 74, 327, 7, map_ink(DARK.sub, light))
+    fill_rounded(band, mut pixels, 165, 313, 209, 327, 7, map_ink(if saved { DARK.focus } else { DARK.good }, light))
+}
+
+pub fn paint_sensors(view: SensorView, light: bool, y: u32, mut pixels: [u16],
+                     local: Option<vana.clock.Local> = .None) needs { Text } {
+    if y >= HEIGHT || pixels.len() < WIDTH.to_u64() { return }
+    let rows = std.num.min(pixels.len() / WIDTH.to_u64(), (HEIGHT - y).to_u64())
+    let band = Band { y, rows: rows.to_u32() }
+    let theme = theme_for(light)
+    fill_bg(band, mut pixels, theme.bg)
+    if view.page != .Detail && view.page != .Forget {
+        sensor_list(view, local, theme, light, band, mut pixels)
+        return
+    }
+    draw_sensor_detail(view, local, theme, light, band, mut pixels)
+}

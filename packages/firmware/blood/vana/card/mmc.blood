@@ -1,0 +1,73 @@
+namespace vana.card
+
+/// Each command returns its R1 response. Only the writer polls for completion.
+pub service Mmc {
+    fn sector_mode() -> bool;
+    fn ext_csd(mut out: [u8]) -> u32 fails { Error };
+    fn program(sector: u32, data: [u8]) -> u32 fails { Error };
+    fn status() -> u32 fails { Error };
+    fn micros() -> u64;
+    fn backoff(delay_us: u32) -> u32;
+}
+
+pub service Access { fn writable() -> bool }
+
+pub service TablePort { fn submit(copy: u32, bytes: [u8]) -> u32 fails { Error } }
+
+@derive(Copy)
+priv enum WriteState { Unchecked, Ready(u32), Failed }
+
+priv const R1_ERRORS: u32 = 0xfdffe000 | 0x80 | 0x08
+priv const READY_FOR_DATA: u32 = 1 << 8
+priv const CURRENT_STATE: u32 = 15 << 9
+priv const TRAN: u32 = 4 << 9
+
+priv fn complete(r1: u32) needs { Mmc } fails { Error } {
+    if r1 & R1_ERRORS != 0 { fail .Io }
+    let deadline = Mmc.micros().saturating_add(500000)
+    let delay: u32 = 0
+    while true {
+        let status = Mmc.status()?
+        if status & R1_ERRORS != 0 { fail .Io }
+        if status & READY_FOR_DATA != 0 && status & CURRENT_STATE == TRAN { return }
+        delay = Mmc.backoff(delay)
+        if Mmc.micros() >= deadline { fail .Io }
+    }
+}
+
+priv fn probe() -> u32 needs { Blocks, Mmc } fails { Error } {
+    let sectors = Blocks.sectors()
+    if sectors == 0 || (!Mmc.sector_mode() && sectors - 1 > std.u32.MAX / 512) { fail .Io }
+    let ext: [u8; 512] = [0; 512]
+    complete(Mmc.ext_csd(mut ext)?)?
+    let cache_ctrl = ext[33]
+    let sec_count = std.bytes.load_u32_le(ext, 212)
+    if cache_ctrl != 0 || sec_count != sectors { fail .Io }
+    sectors
+}
+
+pub layer EmmcTable: TableWriter needs { Access, Mmc, TablePort } {
+    fn replace(copy: u32, bytes: [u8]) fails { Error } {
+        if copy >= 2 || bytes.len() != 512 || !Access.writable() { fail .Io }
+        complete(TablePort.submit(copy, bytes)?)?
+    }
+}
+
+pub layer Emmc: Access, Write needs { Blocks, Mmc } {
+    let state: std.cell.Cell<WriteState> = std.cell.Cell.new(WriteState.Unchecked)
+
+    fn writable() -> bool {
+        if state.get() is .Unchecked {
+            state.set(.Failed)
+            if (try probe()) is .Ok(sectors) { state.set(.Ready(sectors)) }
+        }
+        state.get() is .Ready(_)
+    }
+
+    fn write(sector: u32, data: [u8]) fails { Error } {
+        let .Ready(sectors) = state.get() else { fail .Io }
+        if sector < 2 || sector >= sectors || data.len() != 512 { fail .Io }
+        errdefer state.set(.Failed)
+        complete(Mmc.program(sector, data)?)?
+    }
+}

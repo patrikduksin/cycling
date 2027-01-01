@@ -1,0 +1,109 @@
+namespace vana.ui
+
+test "Home touch stops include the full sensor slot and exclude focus rings and gaps" {
+    assert home_sensor_hit(12, 120) && home_sensor_hit(143, 145)
+    assert !home_sensor_hit(11, 120) && !home_sensor_hit(144, 145)
+    assert !home_sensor_hit(12, 119) && !home_sensor_hit(12, 146)
+    assert ride_hit(8, 236) && ride_hit(231, 309)
+    assert !ride_hit(7, 236) && !ride_hit(232, 309)
+    assert !ride_hit(8, 235) && !ride_hit(8, 310)
+    assert start_at(8, 167) == .Some(.Today) && start_at(231, 254) == .Some(.Today)
+    assert start_at(8, 262) == .Some(.JustRide) && start_at(231, 309) == .Some(.JustRide)
+    for y in [167u16, 254, 262, 309] {
+        assert start_at(7, y).is_none() && start_at(232, y).is_none()
+    }
+    for y in [166u16, 255, 261, 310] { assert start_at(120, y).is_none() }
+}
+
+priv fn gallery_home(light: bool) -> Screen {
+    Screen {
+        ride: .{}, light, battery: .Some(64), gps_off: true,
+        local: .Some(.{ weekday: 4, day: 1, month: 1, hour: 9, minute: 41 }),
+    }
+}
+
+test "Home matches the Rust C606 no-sensors and low-battery gallery" {
+    for light in [false, true] {
+        let home = gallery_home(light)
+        let (frame, hits) = capture_frame(home, 8)
+        assert has_text(hits, "Thursday 1 Jan") && has_text(hits, "9:41")
+        assert gallery_hash(frame) == if light { 0xf263cb7bdf459cf4 } else { 0x2843ed8d204d9c3b }
+        home.battery = .Some(12)
+        let (low, _) = capture_frame(home, 4)
+        assert gallery_hash(low) == if light { 0xfa9d9514e5d13c23 } else { 0x51bd7437b2f0ff49 }
+    }
+}
+
+test "Home reads midnight, noon and evening on a twelve hour clock" {
+    for (hour, time) in [(0u8, "12:05"), (12, "12:05"), (19, "7:05")] {
+        let home = Screen {
+            ride: .{}, local: .Some(.{ weekday: 3, day: 30, month: 9, hour, minute: 5 }),
+        }
+        let (_, hits) = capture_frame(home, 7)
+        assert has_text(hits, "Wednesday 30 Sep") && has_text(hits, time)
+    }
+}
+
+// Rust's gallery view with the THRESHOLD fixture from screens/workout.rs
+// and three sensors. Focus order is the widget, Today, then Just ride.
+test "Home Today matches Rust with sensors focused or either start selected" {
+    let band: [u16; 1920] = [0; 1920]
+    let workout = vana.workout.Workout.from_preset(.Threshold)
+    let stops: [(bool, Start, u64, u64); 3] = [
+        (true, .Today, 0x7afcbad4bb9af3d6, 0x9929b8a6b7907a24),
+        (false, .Today, 0x1a5253ce364ef5b6, 0x372a3d0c849c8310),
+        (false, .JustRide, 0x2c5bcdb8f374b07e, 0xfc3407ea381e1054),
+    ]
+    for light in [false, true] {
+        let home = gallery_home(light)
+        home.gps_off = false
+        home.gps_fix = true
+        home.home_sensors.push(.{ kind: .Heart, live: true, battery: .Some(.Critical) })
+        home.home_sensors.push(.{ kind: .Power })
+        home.home_sensors.push(.{ kind: .Cadence, live: true })
+        for (detail, focus, night, day) in stops {
+            home.today = .Some(Today.prepare(workout, focus))
+            home.home_detail = detail
+            paint_all_bands_silent_zero_alloc(home, mut band)
+            let (frame, hits) = capture_frame(home, 8)
+            assert gallery_hash(frame) == if light { day } else { night }
+            assert has_text(hits, "THRESHOLD 4X8") && has_text(hits, "Today's workout")
+            assert has_text(hits, "1:10") && has_text(hits, "Just ride")
+        }
+    }
+}
+
+test "Home sensor dots follow live batteries and mark a stale sensor as waiting" {
+    for light in [false, true] {
+        let theme = theme_for(light)
+        let home = Screen { ride: .{}, light }
+        home.home_sensors.push(.{ kind: .Heart, live: true, battery: .Some(.Critical) })
+        home.home_sensors.push(.{ kind: .Power, live: true, battery: .Some(.Low) })
+        home.home_sensors.push(.{ kind: .Cadence, live: true })
+        let (live, _) = capture_frame(home, 8)
+        assert live[126 * 240 + 80] == theme.bad
+        assert live[123 * 240 + 102] == theme.warn
+        assert live[124 * 240 + 130] == theme.good
+        home.home_sensors.items[0].live = false
+        home.home_sensors.items[1].battery = .Some(.Good)
+        let (stale, _) = capture_frame(home, 8)
+        assert stale[126 * 240 + 80] == theme.warn
+        assert stale[123 * 240 + 102] == theme.good
+    }
+}
+
+test "an untimed workout omits duration and draws open and distance steps in proportion" {
+    let assert .Ok(plan) = try vana.workout.Plan.build("MIX", [
+        vana.workout.Step { length: .Open, target: .HeartZone(3) },
+        vana.workout.Step { length: .Distance(700), target: .Cadence { low: 85, high: 95 } },
+    ], [], .None)
+    let workout = vana.workout.Workout.new()
+    let assert .Ok(_) = try workout.load(plan)
+    let home = Screen { ride: .{}, today: .Some(Today.prepare(workout, .Today)) }
+    let (frame, hits) = capture_frame(home, 8)
+    assert has_text(hits, "MIX") && !has_text(hits, "0:00")
+    assert frame[225 * 240 + 165] == workout_zone(3, DARK)
+    assert frame[242 * 240 + 166] == DARK.on_fill
+    assert frame[238 * 240 + 167] == workout_zone(1, DARK)
+    assert frame[237 * 240 + 167] == DARK.on_fill
+}

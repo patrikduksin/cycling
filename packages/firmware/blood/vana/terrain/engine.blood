@@ -1,0 +1,157 @@
+namespace vana.terrain
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Status { NoPack, Working, Idle, OffMap }
+
+priv const READ_FAILURES: u8 = 8
+
+@derive(Copy, Eq)
+priv enum MapWork { Busy, Idle, Load(TileKey), Failed(TileKey) }
+
+/// One owner's read-only view of a mounted pack. Keep serving the last whole
+/// prediction while new tiles arrive, even if a fix supersedes an unfinished walk.
+pub struct Engine {
+    priv header: Header,
+    priv cache: Cache,
+    priv track: Track = .{},
+    priv matcher: Matcher = Matcher.new(),
+    priv need: Option<TileKey> = .None,
+    priv last_error: Option<CacheError> = .None,
+    priv map: MapWork = .Busy,
+    priv failures: u8 = 0,
+    priv reloads: u64 = 0,
+    priv match_due: bool = false,
+    priv predict_due: bool = false,
+    priv published: Option<(Matched, Prediction)> = .None,
+    priv predicted_at: u64 = 0,
+    priv generation: u32 = 0,
+    priv heights: Vec<i16> = Vec.filled<i16>(MAX_SAMPLES, 0),
+    priv behind: [i16; 11] = [0; 11],
+}
+
+pub fn Engine.new(header: Header, bytes: u32) -> Engine {
+    .{ header, cache: Cache.new(bytes) }
+}
+
+pub fn Engine.error(e: Engine) -> Option<CacheError> { e.last_error }
+pub fn Engine.loads(e: Engine) -> u32 { e.cache.loads() }
+pub fn Engine.generation(e: Engine) -> u32 { e.generation }
+pub fn Engine.published(e: Engine) -> Option<(Matched, Prediction)> { e.published }
+
+pub fn Engine.heights(e: Engine) -> [i16] from { e } {
+    let n: u64 = if e.published is .Some((_, p)) { p.len } else { 0 }
+    e.heights[..n]
+}
+
+pub fn Engine.behind(e: Engine) -> [i16] from { e } {
+    let n: u64 = if e.published is .Some((_, p)) { p.behind } else { 0 }
+    e.behind[..n]
+}
+
+pub fn Engine.fix(mut e: Engine, here: Point, now: u64) {
+    if track_fix(mut e.track, here, now) {
+        e.match_due = true
+        e.map = .Busy
+    }
+}
+
+priv fn Engine.withdraw(mut e: Engine) {
+    if e.published.take().is_some() { e.generation = e.generation.wrapping_add(1) }
+    e.predict_due = false
+}
+
+pub fn Engine.lost(mut e: Engine) {
+    e.track = Track {}
+    e.matcher.reset()
+    e.need = .None
+    e.map = .Busy
+    e.match_due = false
+    e.reloads = 0
+    e.withdraw()
+}
+
+priv fn Engine.request(mut e: Engine, key: TileKey) -> bool {
+    e.reloads += 1
+    if e.reloads > 2 * e.cache.capacity() + 16 { e.reloads = 0; return false }
+    e.need = .Some(key)
+    true
+}
+
+priv fn Engine.search(mut e: Engine, here: Point) -> Status {
+    let heading: Option<f32> = if e.track.heading is .Some((degrees, _)) { .Some(degrees) } else { .None }
+    let next = find_road(mut e.cache, mut e.matcher, e.header, here, heading) catch {
+        key => {
+            if e.request(key) { return .Working }
+            e.match_due = false
+            e.withdraw()
+            return .Idle
+        }
+    }
+    e.match_due = false
+    e.reloads = 0
+    let .Some(m) = next else { e.withdraw(); return .Working }
+    let same = e.published is .Some((old, _)) && m.tile == old.tile && m.edge == old.edge
+    if !same || e.track.at.saturating_sub(e.predicted_at) >= 2000 { e.predict_due = true }
+    .Working
+}
+
+@inline(never)
+priv fn Engine.walk(mut e: Engine, road: Matched) -> Status {
+    let heights: [i16; 501] = [0; 501]
+    let behind: [i16; 11] = [0; 11]
+    let prediction = predict(mut e.cache, e.header, road, 10000.0, mut heights, mut behind) catch {
+        Need.Match => {
+            e.matcher.reset()
+            e.match_due = true
+            return .Working
+        },
+        Need.Tile(k) => {
+            if e.request(k) { return .Working }
+            Prediction { len: 0, behind: 0, behind_m: 0.0, end: .Memory, end_m: 0.0, confidence: 0 }
+        },
+    }
+    let _ = std.slice.copy_from(mut e.heights.view_of_mut(), heights[..prediction.len])
+    e.behind = behind
+    e.published = .Some((road, prediction))
+    e.generation = e.generation.wrapping_add(1)
+    e.predicted_at = e.track.at
+    e.predict_due = false
+    e.reloads = 0
+    .Working
+}
+
+/// At most one directory entry, one tile chunk, one match or one walk.
+pub fn Engine.step(mut e: Engine) -> Status needs { Source } {
+    if e.failures >= READ_FAILURES { return .NoPack }
+    if e.need is .Some(key) {
+        let ready = e.cache.load(e.header, key) catch {
+            err => {
+                e.last_error = .Some(err)
+                e.failures += 1
+                if e.failures < READ_FAILURES { return .Working }
+                e.withdraw()
+                return .NoPack
+            }
+        }
+        if ready { e.failures = 0; e.last_error = .None; e.need = .None }
+        return .Working
+    }
+    let .Some(here) = latest_point(e.track) else { return .Idle }
+    if e.header.key(here.lat, here.lon).is_none() {
+        e.matcher.reset()
+        e.match_due = false
+        e.withdraw()
+        return .OffMap
+    }
+    if e.match_due { return e.search(here) }
+    if e.predict_due && e.matcher.current() is .Some(road) { return e.walk(road) }
+    if e.map is .Load(key) {
+        let done = e.cache.load(e.header, key) catch {
+            CacheError.Read | CacheError.Corrupt => { e.map = .Failed(key); return .Working }
+        }
+        e.map = if done { .Busy } else { .Idle }
+        return .Working
+    }
+    e.map = .Idle
+    .Idle
+}

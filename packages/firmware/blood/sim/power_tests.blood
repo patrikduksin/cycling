@@ -1,0 +1,39 @@
+namespace sim
+
+test "standby renders charge, blanks at twenty seconds and wakes without starting a ride" {
+    let trace = provide { std.sys.Host } { std.sys.Fs.read_text("scenarios/standby.trace")? }
+    provide { CardImage, vana.app.Ram(16), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        provide { ConfigFlash, NorImage(false) } { ride_boot(mut app)? }
+        let _ = replay(mut app, trace)?
+        let rows: Vec<Snapshot> = []
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        for line in std.text.lines(out) {
+            if !line.is_empty() { rows.push(std.json.decode<Snapshot>(line)?) }
+        }
+        assert rows.len() == 10 && rows[0].backlight == 15
+        assert rows[1].labels[0].text == "64%" && rows[1].labels[1].text == "ON USB POWER"
+        assert rows[2].labels[1].text == "CHARGING"
+        assert rows[2].rgb565_crc32 != rows[3].rgb565_crc32
+        assert rows[4].backlight == 75 && rows[4].labels[1].text == "ON USB POWER"
+        let black = std.hash.crc32(Vec.filled<u8>(153600, 0))
+        for row in rows[5..7] {
+            assert row.backlight == 0 && row.labels.is_empty()
+            assert row.rgb565_crc32 == std.text.fmt_hex_u64(black.to_u64(), 8)
+            assert row.transition.state == .Charging
+        }
+        for row in rows[7..9] { assert row.phase == "home" && row.slots == 0 && row.backlight == 75 }
+        assert rows[7].transition.state == .Recovering && rows[8].transition.ready
+        assert rows[9].phase == "recording" && rows[9].backlight == 75 && app.standby() == .Awake
+    }
+}
+
+test "standby cannot cover an uncertain journal after a lost write reply" {
+    provide { CardImage, vana.app.Ram(16), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, "0 FAIL ACK\n10 ACT\n20 POWER SLEEP\n21000 SHOW\n")?
+        assert app.summary().phase == .Home && app.error().is_some()
+        assert app.standby() == .Awake && app.brightness() > 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("MediaError.Write")
+    }
+}

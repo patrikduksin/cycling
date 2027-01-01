@@ -1,0 +1,112 @@
+namespace vana.sensors
+
+@derive(Copy, Eq, Hash)
+priv enum ReportsStep {
+    Note(u8, BatteryStatus),
+    Clear,
+}
+
+@derive(Copy, Eq, Hash)
+priv struct ReportsState {
+    priv reports: BatteryReports = BatteryReports.new(),
+    /// Reference severity per identifier 0..6 (255 = absent).
+    priv truth: [u8; 6] = [255; 6],
+}
+
+@derive(Copy)
+priv struct ReportsModel { priv evict_first: bool }
+
+priv fn ref_worst(truth: [u8; 6]) -> Option<u8> {
+    let worst: Option<u8> = .None
+    for s in truth {
+        if s == 255 { continue }
+        worst = match worst {
+            .None => .Some(s),
+            .Some(cur) if s > cur => .Some(s),
+            .Some(cur) => .Some(cur),
+        }
+    }
+    worst
+}
+
+priv fn note_broken(mut r: BatteryReports, battery: Battery) {
+    for i in 0..r.slots.len() {
+        if r.slots[i] is .Some(held) && held.identifier == battery.identifier {
+            r.slots[i] = .Some(battery)
+            return
+        }
+    }
+    for i in 0..r.slots.len() {
+        if r.slots[i].is_none() {
+            r.slots[i] = .Some(battery)
+            return
+        }
+    }
+    // Deliberate defect: evict slot 0 instead of healthiest.
+    r.slots[0] = .Some(battery)
+}
+
+impl verify.Model<ReportsState, ReportsStep> for ReportsModel {
+    fn init(_m: Self, mut out: Vec<ReportsState>) { out.push(ReportsState {}) }
+
+    fn actions(_m: Self, _s: ReportsState, mut out: Vec<ReportsStep>) {
+        // 6 identifiers (> 4-slot capacity): up to 2 weak cells (0, 1) plus 4 healthy peers (2..6).
+        // Healthiest eviction must never drop a weak cell, while recovery on 0 and 1 must clear it.
+        for id in 0u8..2 {
+            out.push(.Note(id, .Good))
+            out.push(.Note(id, .Low))
+            out.push(.Note(id, .Critical))
+        }
+        for id in 2u8..6 {
+            out.push(.Note(id, .Good))
+        }
+        out.push(.Clear)
+    }
+
+    fn step(m: Self, s: ReportsState, a: ReportsStep) -> Option<ReportsState> {
+        let next = s
+        match a {
+            .Clear => {
+                next.reports = BatteryReports.new()
+                next.truth = [255; 6]
+            },
+            .Note(id, status) => {
+                let bat = Battery { status, millivolts: .None, identifier: id }
+                if m.evict_first {
+                    note_broken(mut next.reports, bat)
+                } else {
+                    next.reports.note(bat)
+                }
+                next.truth[id.to_u64()] = battery_severity(status)
+            },
+        }
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: ReportsState, mut broken: Vec<verify.FailureId>) {
+        let got = s.reports.worst().map { move b => battery_severity(b.status) }
+        let want = ref_worst(s.truth)
+        if want is .Some(w) {
+            let .Some(g) = got else {
+                broken.push(verify.FailureId.invariant("battery_reports", .Custom("missing worst")))
+                return
+            }
+            if g < w {
+                broken.push(verify.FailureId.invariant("battery_reports", .Custom("masked worse battery")))
+            } else if g > w {
+                broken.push(verify.FailureId.invariant("battery_reports", .Custom("stale worse battery")))
+            }
+        } else if got.is_some() {
+            broken.push(verify.FailureId.invariant("battery_reports", .Custom("phantom battery")))
+        }
+    }
+}
+
+test "multi-battery worst eviction never masks a worse battery beyond slot capacity" {
+    let sound = verify.spec<ReportsModel, ReportsState, ReportsStep>(ReportsModel { evict_first: false }).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.is_exhausted() && sound.space.states_len() > 100
+    let broken = verify.spec<ReportsModel, ReportsState, ReportsStep>(ReportsModel { evict_first: true }).try_explore(.{})
+    verify.breaks("evicting slot 0 hides weak battery", broken.verdict,
+        op: .Some("battery_reports"), kind: .Some(.Custom("masked worse battery"))).assert_caught()
+}

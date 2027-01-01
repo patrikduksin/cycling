@@ -1,0 +1,43 @@
+namespace vana.radar
+
+test "markers match Rust Track through delayed, repeated and replacement reports" {
+    let r = Radar.new()
+    let m = Motion.new()
+    // Wire range, speed, receipt, pass and the marker at 0, 40, 120 and 300 ms.
+    let reports: [(u8, u8, u64, u64, [u32; 4]); 5] = [
+        (32, 4,   0,   0, [100000, 99514, 98541, 96352]),
+        (31, 4, 245, 250, [96960, 96392, 95355, 93227]),
+        (31, 4, 495, 500, [93775, 94977, 95355, 93227]),
+        (35, 0, 610, 610, [95456, 103189, 109375, 109375]),
+        (43, 0, 740, 740, [134375, 134375, 134375, 134375]),
+    ]
+    for (range, speed, received, now, expected) in reports {
+        r.receive([0x30, 1, 0, range, 0, 0, speed, 0], received)
+        m.take(r, now)
+        assert m.marker_mm(0, now) == .Some(expected[0])
+        assert m.marker_mm(0, now + 40) == .Some(expected[1])
+        assert m.marker_mm(0, now + 120) == .Some(expected[2])
+        assert m.marker_mm(0, now + 300) == .Some(expected[3])
+        assert m.marker_mm(0, now + 1000) == .Some(expected[3])
+    }
+}
+
+test "each half closes on its own clock without crossing the warning edge or the rider" {
+    let r = Radar.new()
+    let m = Motion.new()
+    r.receive([0x30, 1, 0, 13, 0, 0, 1, 0], 0)
+    m.take(r, 0)
+    r.receive([0x31, 1, 0, 1, 0, 0, 15, 0], 240)
+    m.take(r, 240)
+    assert m.marker_mm(0, 240) == .Some(40001)
+    assert m.marker_mm(4, 240) == .Some(3125)
+    assert m.marker_mm(4, 310) == .Some(0)
+    r.receive([0x30, 1, 0, 12, 0, 0, 1, 0], 320)
+    m.take(r, 320)
+    assert m.marker_mm(0, 320) == .Some(39713)
+    m.take(r, 2240)
+    assert m.marker_mm(4, 2240).is_none() && m.marker_mm(0, 2240).is_some()
+    r.receive([0x57, 0, 0, 0, 0, 0, 0, 0], 2250)
+    m.take(r, 2250)
+    assert m.marker_mm(0, 2250).is_none()
+}

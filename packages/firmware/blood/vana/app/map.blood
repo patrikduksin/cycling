@@ -1,0 +1,90 @@
+namespace vana.app
+
+@derive(Copy, Eq)
+priv struct ViewKey {
+    priv revision: u64,
+    priv heading: Option<u16>,
+    priv left: u32,
+    priv live: bool,
+    priv following: bool,
+    priv loaded: bool,
+    priv route: (u64, u32, u32),
+}
+
+priv fn has_trail(app: App) -> bool {
+    app.navigation is .Some(nav) && !nav.view().trail.crumbs().is_empty()
+}
+
+priv fn visible_map(app: App) -> Option<(ViewKey, vana.ride.Pose)> {
+    if app.page() != .Map { return .None }
+    let .Some(nav) = app.navigation else { return .None }
+    let pose = nav.view().last?
+    let left = if app.radar_paired { vana.ui.RADAR_WIDTH } else { 0u32 }
+    .Some((.{ revision: nav.view().revision, heading: pose.heading, left,
+        route: app.course.map_key(), following: app.course.following(),
+        loaded: app.course.loaded(), live: app.ride.pose().is_some() }, pose))
+}
+
+priv fn request_streets(mut map: Lookahead, app: App) {
+    let .Some((key, pose)) = visible_map(app) else {
+        if map.requested.is_some() {
+            map.streets.reset()
+            map.requested = .None
+        }
+        return
+    }
+    if map.requested == .Some(key) { return }
+    map.requested = .Some(key)
+    if !key.live { return }
+    let .Some(nav) = app.navigation else { return }
+    let camera = vana.ui.Projection.new(nav.view().zoom, pose, key.left)
+    map.streets.request(mut map.engine, pose.origin, pose.east_per_e7, camera.corners(), camera.town())
+}
+
+priv fn draw_ground(mut nav: Navigation, app: App, pose: vana.ride.Pose,
+                    camera: vana.ui.Projection, place: vana.course.Placement, route: Option<vana.course.RouteStart>,
+                    marker: Option<vana.course.MapMarker>) {
+    nav.frame.clear()
+    if app.terrain.road is .Some(road) {
+        for s in road.view().streets.segments(.Some(pose.origin)) {
+            nav.frame.street(camera, s.a, s.b, s.major)
+        }
+    }
+    if route is .Some(start) {
+        nav.frame.course(camera, app.course, place, start, marker)
+    } else {
+        nav.frame.ridden(camera, nav.trail.crumbs())
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn prepare_map(mut app: App) {
+    let visible = visible_map(app)
+    let .Some(boxed) = app.navigation.take() else { return }
+    let track = boxed.view_of_mut()
+    if visible is .Some((key, pose)) {
+        let stamp = (key, app.terrain.changes)
+        let camera = vana.ui.Projection.new(track[0].zoom, pose, key.left)
+        let place = app.course.place(pose.origin, pose.east_per_e7)
+        let left_m: Option<u32> = .None
+        let has_track = track[0].trail.crumbs().len() >= 2
+        if track[0].drawn != .Some(stamp) {
+            let route = app.course.route_start(place, pose)
+            let marker: Option<vana.course.MapMarker> = if key.live { app.course.map_marker(place) } else { .None }
+            draw_ground(mut track[0], app, pose, camera, place, route, marker)
+            if route is .Some(start) {
+                has_track = true
+                if key.following { left_m = .Some(start.remaining.round().to_u32_sat()) }
+            }
+            track[0].drawn = .Some(stamp)
+        } else if track[0].view is .Some(previous) {
+            left_m = previous.left_m
+            has_track = previous.has_track
+        }
+        track[0].view = .Some(.{
+            rider: camera.rider(), bar: camera.scale_bar(), live: key.live, left_m,
+            has_track,
+        })
+    } else { track[0].view = .None }
+    app.navigation = .Some(move boxed)
+}

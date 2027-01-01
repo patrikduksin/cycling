@@ -1,0 +1,98 @@
+namespace vana.ble
+
+/// Fragments must belong to a single ATT notification.
+pub struct Notification {
+    priv bytes: [u8; 60] = [0; 60],
+    priv length: u64,
+    priv used: u64 = 0,
+}
+
+pub fn Notification.new(mtu: u16, length: u64) -> Option<Notification> {
+    if mtu < 23 || length == 0 || length > 60 || length + 3 > mtu.to_u64() { return .None }
+    .Some(Notification { length })
+}
+
+pub fn Notification.append(mut n: Notification, fragment: [u8]) {
+    if fragment.len() > n.length - n.used {
+        n.length = 0
+        n.used = 0
+        return
+    }
+    for byte in fragment {
+        n.bytes[n.used] = byte
+        n.used += 1
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Measurement {
+    Heart(HeartRate),
+    Csc { wheel: Option<(u32, u16)>, crank: Option<(u16, u16)> },
+}
+
+@derive(Copy, Eq, Show)
+pub struct HeartRate {
+    pub bpm: u16,
+    pub contact: Option<bool> = .None,
+    pub energy: Option<u16> = .None,
+    pub rr: [u16; 4] = [0; 4],
+    pub rr_len: u64 = 0,
+    pub rr_dropped: u8 = 0,
+}
+
+pub fn HeartRate.usable(value: HeartRate) -> Option<u16> {
+    if value.contact == .Some(false) { .None } else { .Some(value.bpm) }
+}
+
+pub fn Notification.finish(move n: Notification, characteristic: u16) -> Option<Measurement> {
+    if n.used != n.length || n.used == 0 { return .None }
+    let r = std.bytes.Reader.new(n.bytes[0..n.used])
+    let .Some(flags) = r.u8() else { return .None }
+    match characteristic {
+        0x2a37 => {
+            if flags & 0xe0 != 0 || flags & 6 == 2 { return .None }
+            let bpm = if flags & 1 != 0 {
+                let .Some(wide) = r.u16_le() else { return .None }
+                wide
+            } else {
+                let .Some(low) = r.u8() else { return .None }
+                low.to_u16()
+            }
+            let heart = HeartRate { bpm }
+            if flags & 4 != 0 { heart.contact = .Some(flags & 2 != 0) }
+            if flags & 8 != 0 {
+                heart.energy = r.u16_le()
+                if heart.energy.is_none() { return .None }
+            }
+            if (flags & 16 != 0) == r.is_empty() { return .None }
+            while !r.is_empty() {
+                let .Some(interval) = r.u16_le() else { return .None }
+                if heart.rr_len < heart.rr.len() {
+                    heart.rr[heart.rr_len] = interval
+                    heart.rr_len += 1
+                } else {
+                    heart.rr_dropped += 1
+                }
+            }
+            .Some(.Heart(heart))
+        },
+        0x2a5b => {
+            if flags == 0 || flags > 3 { return .None }
+            let wheel: Option<(u32, u16)> = .None
+            let crank: Option<(u16, u16)> = .None
+            if flags & 1 != 0 {
+                let .Some(count) = r.u32_le() else { return .None }
+                let .Some(ticks) = r.u16_le() else { return .None }
+                wheel = .Some((count, ticks))
+            }
+            if flags & 2 != 0 {
+                let .Some(count) = r.u16_le() else { return .None }
+                let .Some(ticks) = r.u16_le() else { return .None }
+                crank = .Some((count, ticks))
+            }
+            if !r.is_empty() { return .None }
+            .Some(.Csc { wheel, crank })
+        },
+        _ => .None,
+    }
+}

@@ -1,0 +1,271 @@
+namespace vana.card
+
+priv const PACK_DATA: u32 = 8
+pub const PACK_MAX_WRITE_SECTORS: u32 = 8
+pub const PACK_MAX_VERIFY_SECTORS: u32 = 256
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum PackState { Writing, Ready }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum TerrainError {
+    Io,
+    State,
+    Range,
+    Mismatch,
+    Stale,
+    Foreign,
+    Uninitialized,
+    Corrupt,
+    Empty,
+}
+
+@derive(Eq)
+pub struct PackSpec {
+    pub length: u64,
+    pub crc: u32,
+    pub tag: [u8; 16] = [0; 16],
+    pub digest: [u8; 32] = [0; 32],
+    pub stamp: u64,
+}
+
+@derive(Eq)
+pub struct PackHeader {
+    pub state: PackState,
+    pub generation: u64,
+    pub length: u64,
+    pub crc: u32,
+    pub tag: [u8; 16] = [0; 16],
+    pub digest: [u8; 32] = [0; 32],
+    pub stamp: u64,
+}
+
+@derive(Eq)
+pub struct PackStatus {
+    pub capacity: u64,
+    pub header: Option<PackHeader>,
+}
+
+@derive(Eq)
+pub struct TerrainPack {
+    priv extent: Extent,
+    priv header: PackHeader,
+}
+
+@derive(Eq)
+priv struct LocatedPack {
+    priv header: PackHeader,
+    priv copy: u32,
+}
+
+priv enum PackReplica {
+    Invalid,
+    Foreign,
+    Corrupt,
+    Valid(PackHeader),
+}
+
+priv fn pack_sector_count(length: u64) -> u64 {
+    length / 512 + (if length % 512 == 0 { 0 } else { 1 })
+}
+
+priv fn pack_sector_used(length: u64, index: u64) -> u64 {
+    std.num.min(512u64, length - index * 512)
+}
+
+priv fn map_card_error(error: Error) -> TerrainError {
+    match error {
+        .Io => .Io,
+        .Foreign => .Foreign,
+        .Corrupt => .Corrupt,
+        .Range => .Range,
+    }
+}
+
+priv fn decode_pack_header(b: [u8], capacity: u64) -> PackReplica {
+    if b[0..12] != b"CYCLING-PACK" || !zero(b[12..16]) || !sealed(b) {
+        return .Invalid
+    }
+    let state: PackState = match b[18] {
+        1 => .Writing,
+        2 => .Ready,
+        _ => return .Foreign,
+    }
+    if b[16] != 2 || b[17] != 0 || !zero(b[19..24]) || !zero(b[44..48]) || !zero(b[104..508]) {
+        return .Foreign
+    }
+    let length = std.bytes.load_u64_le(b, 32)
+    if length > capacity {
+        return .Corrupt
+    }
+    let header = PackHeader {
+        state,
+        generation: std.bytes.load_u64_le(b, 24),
+        length,
+        crc: std.bytes.load_u32_le(b, 40),
+        stamp: std.bytes.load_u64_le(b, 96),
+    }
+    let _ = std.slice.copy_bytes(mut header.tag, b[48..64])
+    let _ = std.slice.copy_bytes(mut header.digest, b[64..96])
+    .Valid(header)
+}
+
+priv fn arbitrate_pack_located(first: PackReplica, second: PackReplica) -> Option<LocatedPack>
+    fails { TerrainError } {
+    if first is .Foreign || second is .Foreign { fail .Foreign }
+    if first is .Corrupt || second is .Corrupt { fail .Corrupt }
+    match (first, second) {
+        (.Valid(a), .Valid(b)) => {
+            if a.generation == b.generation && a != b { fail .Corrupt }
+            if b.generation > a.generation {
+                .Some(LocatedPack { header: b, copy: 1 })
+            } else {
+                .Some(LocatedPack { header: a, copy: 0 })
+            }
+        },
+        (.Valid(a), .Invalid) => .Some(LocatedPack { header: a, copy: 0 }),
+        (.Invalid, .Valid(b)) => .Some(LocatedPack { header: b, copy: 1 }),
+        (.Invalid, .Invalid) => .None,
+        _ => fail .Corrupt,
+    }
+}
+
+priv fn pack_capacity(extent: Extent) -> u64 { (extent.sectors - PACK_DATA).to_u64() * 512 }
+
+priv fn terrain_extent(mode: MountMode, mut a: [u8], mut b: [u8]) -> Extent
+    needs { Blocks } fails { TerrainError } {
+    let size_in_sectors = Blocks.sectors().to_u64()
+    if size_in_sectors < 2 { fail .Range }
+    Blocks.read(0, mut a) catch { e => fail map_card_error(e) }
+    Blocks.read(1, mut b) catch { e => fail map_card_error(e) }
+    let first = table(a, size_in_sectors) catch { e => fail map_card_error(e) }
+    let second = table(b, size_in_sectors) catch { e => fail map_card_error(e) }
+    let chosen: Table = match (first, second) {
+        (.None, .None) => {
+            if zero(a) && zero(b) { fail .Uninitialized }
+            fail .Corrupt
+        },
+        (.Some(x), .Some(y)) => {
+            if mode == .Append && (a != b || std.bytes.load_u64_le(a, 24) == 0
+                || std.bytes.load_u64_le(a, 32) != size_in_sectors) { fail .Corrupt }
+            if x.generation == y.generation && a != b { fail .Corrupt }
+            if y.generation > x.generation { y } else { x }
+        },
+        (.Some(x), .None) => {
+            if mode == .Append { fail .Corrupt }
+            x
+        },
+        (.None, .Some(y)) => {
+            if mode == .Append { fail .Corrupt }
+            y
+        },
+    }
+    let .Some(extent) = chosen.terrain else { fail .Uninitialized }
+    if extent.sectors < PACK_DATA || extent.start < 2
+        || extent.start.to_u64() + extent.sectors.to_u64() > size_in_sectors {
+        fail .Range
+    }
+    extent
+}
+
+priv fn read_pack_located(extent: Extent, mut a: [u8], mut b: [u8]) -> Option<LocatedPack>
+    needs { Blocks } fails { TerrainError } {
+    let capacity = pack_capacity(extent)
+    Blocks.read(extent.start, mut a) catch { e => fail map_card_error(e) }
+    let first = decode_pack_header(a, capacity)
+    Blocks.read(extent.start + 1, mut b) catch { e => fail map_card_error(e) }
+    let second = decode_pack_header(b, capacity)
+    if first is .Foreign || second is .Foreign { fail .Foreign }
+    if first is .Valid(h) && h.generation == 0 { fail .Corrupt }
+    if second is .Valid(h) && h.generation == 0 { fail .Corrupt }
+    if first is .Invalid && second is .Invalid {
+        if !zero(b) || (!zero(a) && !interrupted_begin(a, capacity)) { fail .Corrupt }
+    }
+    arbitrate_pack_located(first, second)?
+}
+
+priv fn interrupted_begin(a: [u8], capacity: u64) -> bool {
+    a[..12] == b"CYCLING-PACK" && zero(a[12..16]) && a[16] == 2 && a[17] == 0
+        && a[18] == 1 && zero(a[19..24]) && std.bytes.load_u64_le(a, 24) == 1
+        && std.bytes.load_u64_le(a, 32) <= capacity && zero(a[44..48]) && zero(a[104..])
+}
+
+pub fn PackHeader.sectors(header: PackHeader) -> u64 { pack_sector_count(header.length) }
+
+pub fn PackHeader.spec(header: PackHeader) -> PackSpec {
+    PackSpec {
+        length: header.length,
+        crc: header.crc,
+        tag: header.tag,
+        digest: header.digest,
+        stamp: header.stamp,
+    }
+}
+
+/// Read-only status of the TERRAIN volume: capacity plus the current Writing or Ready header.
+pub fn TerrainPack.status() -> PackStatus needs { Blocks } fails { TerrainError } {
+    let a: [u8; 512] = [0; 512]
+    let b: [u8; 512] = [0; 512]
+    let extent = terrain_extent(.Read, mut a, mut b)?
+    let capacity = pack_capacity(extent)
+    let located = read_pack_located(extent, mut a, mut b)?
+    let header: Option<PackHeader> = match located {
+        .Some(found) => .Some(found.header),
+        .None => .None,
+    }
+    PackStatus { capacity, header }
+}
+
+/// A newer Writing header hides the previous Ready pack before any data changes.
+pub fn TerrainPack.open() -> Option<TerrainPack> needs { Blocks } fails { Error } {
+    let .Some(extent) = volumes(.Read)?.terrain else { return .None }
+    if extent.sectors < PACK_DATA { fail .Range }
+    let capacity = pack_capacity(extent)
+    let sector: [u8; 512] = [0; 512]
+    Blocks.read(extent.start, mut sector)?
+    let first = decode_pack_header(sector, capacity)
+    Blocks.read(extent.start + 1, mut sector)?
+    let second = decode_pack_header(sector, capacity)
+    let located = arbitrate_pack_located(first, second) catch {
+        TerrainError.Foreign => fail .Foreign,
+        _ => fail .Corrupt,
+    }
+    let .Some(found) = located else { return .None }
+    if found.header.state == .Writing { return .None }
+    .Some(TerrainPack { extent, header: found.header })
+}
+
+pub fn TerrainPack.header(pack: TerrainPack) -> PackHeader { pack.header.clone() }
+pub fn TerrainPack.len(pack: TerrainPack) -> u64 { pack.header.length }
+
+pub fn TerrainPack.capacity(pack: TerrainPack) -> u64 { pack_capacity(pack.extent) }
+pub fn TerrainPack.sectors(pack: TerrainPack) -> u64 { pack_sector_count(pack.len()) }
+
+/// The host compares whole sectors, including the actual padding of the last one.
+pub fn TerrainPack.read_sector(pack: TerrainPack, index: u64, mut out: [u8]) needs { Blocks } fails { Error } {
+    if out.len() != 512 || index >= pack.sectors()
+        || pack.extent.start.to_u64() + pack.extent.sectors.to_u64() > Blocks.sectors().to_u64() {
+        fail .Range
+    }
+    Blocks.read(pack.extent.start + PACK_DATA + index.to_u32(), mut out)?
+}
+
+/// At most 2 KiB per call, spanning up to five sectors when unaligned.
+pub fn TerrainPack.read_exact(pack: TerrainPack, offset: u64, mut out: [u8]) needs { Blocks } fails { Error } {
+    if out.len() > 2048 || offset > pack.len() || out.len() > pack.len() - offset { fail .Range }
+    let scratch: [u8; 512] = [0; 512]
+    let done: u64 = 0
+    while done < out.len() {
+        let pos = offset + done
+        let rel = pos / 512
+        let within = pos % 512
+        let chunk = std.num.min(512 - within, out.len() - done)
+        if within == 0 && chunk == 512 {
+            pack.read_sector(rel, mut out[done..done + 512])?
+        } else {
+            pack.read_sector(rel, mut scratch)?
+            let _ = std.slice.copy_bytes(mut out[done..done + chunk], scratch[within..within + chunk])
+        }
+        done += chunk
+    }
+}

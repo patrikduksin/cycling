@@ -1,0 +1,107 @@
+namespace vana.ui
+
+@budget(max_heap_allocs: 0)
+priv fn sheet_frame(screen: Screen, sheet: Sheet, mut frame: [u16]) {
+    provide { Text.Silent } { paint_sheet(screen, sheet, 0, mut frame) }
+}
+
+priv fn capture_sheet(screen: Screen, sheet: Sheet) -> (Vec<u16>, Vec<u16>, Vec<TextHit>) {
+    let (under, _) = capture_frame(screen, 8)
+    let full = under.clone()
+    sheet_frame(screen, sheet, mut full)
+    let bands = under.clone()
+    let capture = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    provide { CaptureText(capture) } {
+        for i in 0..40 {
+            paint_sheet(screen, sheet, i.to_u32() * 8, mut bands.items.slice_mut(i * 1920, (i + 1) * 1920))
+        }
+    }
+    let hits = unwrap_hits(move capture)
+    assert full == bands
+    (move under, move full, move hits)
+}
+
+test "the sheet dims the ride beneath the controls and paints the same pixels in panel bands" {
+    for light in [true, false] {
+        let screen = sample_recording(.Volatile, false, light)
+        let sheet = Sheet { level: 50, light, recording: true }
+        let (under, full, hits) = capture_sheet(screen, sheet)
+        assert has_text(hits, if light { "Day" } else { "Night" })
+        assert has_text(hits, "Sensors") && has_text(hits, "Phone") && has_text(hits, "Not paired")
+        assert_no_duplicate_hits(hits)
+        let theme = theme_for(light)
+        assert full[54 * 240 + 119] == theme.info && full[54 * 240 + 120] == theme.raised
+        for i in 211 * 240..300 * 240 { assert full[i] == mix565(under[i], 0, 8) }
+    }
+}
+
+test "the sheet shows up to three sensors with live, low and critical dots" {
+    let glance = SheetGlance {}
+    glance.push(.{ kind: .Power, live: true, battery: .Some(.Low) })
+    glance.push(.{ kind: .Heart, live: true, battery: .Some(.Critical) })
+    glance.push(.{ kind: .Radar, live: false })
+    glance.push(.{ kind: .Speed, live: true })
+    assert glance.count == 3
+    for light in [true, false] {
+        let screen = sample_recording(.Volatile, false, light)
+        let sheet = Sheet { level: 60, light, glance, paired: true, recording: true }
+        let (_, full, hits) = capture_sheet(screen, sheet)
+        assert has_text_containing(hits, "Sens")
+        assert has_text(hits, "Paired")
+        assert_no_duplicate_hits(hits)
+        let theme = theme_for(light)
+        assert full[102 * 240 + 34] == theme.warn
+        assert full[105 * 240 + 58] == theme.bad
+        assert full[104 * 240 + 86] == theme.warn
+    }
+}
+
+// Rust screens::sheet::Over on C606 with a uniform 0x5555 underlay.
+test "the C606 control sheet matches Rust while unpaired, paired on a ride, and connected" {
+    let glance = SheetGlance {}
+    glance.push(.{ kind: .Heart })
+    glance.push(.{ kind: .Power, live: true })
+    glance.push(.{ kind: .Combined, live: true })
+    for light in [false, true] {
+        let cases: [(Sheet, u64, u64); 3] = [
+            (.{ level: 50, light, phone: true }, 0xc3247e9629ff1a97, 0xd3d1068383c00b61),
+            (.{ level: 60, light, paired: true, recording: true, glance }, 0x6020e798cb0e7659, 0x6768a2d628065dff),
+            (.{ level: 100, light, phone: true, paired: true, connected: true }, 0x5ccd75ca8e7641ce, 0x8afe25ee829dad3e),
+        ]
+        for (sheet, night, day) in cases {
+            let frame = Vec.filled<u16>(76800, 0x5555)
+            sheet_frame(Screen { ride: .{} }, sheet, mut frame)
+            assert gallery_hash(frame.view_of()) == if light { day } else { night }
+        }
+        let screen = Screen { ride: .{}, light }
+        let (_, frame, hits) = capture_sheet(screen, .{ level: 100, light, phone: true, paired: true, connected: true })
+        assert has_text(hits, "Phone") && !has_text(hits, "Not paired") && !has_text(hits, "Paired")
+        assert frame[155 * 240 + 34] == theme_for(light).good
+    }
+}
+
+test "the sheet routes taps only to the C606 tiles and bottom key targets" {
+    assert sheet_at(10, 30) == .Some(.Level(10))
+    assert sheet_at(120, 54) == .Some(.Level(50))
+    assert sheet_at(229, 77) == .Some(.Level(100))
+    assert sheet_level(0) == 10 && sheet_level(240) == 100
+    assert sheet_level(130) == 50 && sheet_level(131) == 60
+    assert sheet_at(10, 86) == .Some(.Sensors)
+    assert sheet_at(169, 137) == .Some(.Sensors)
+    assert sheet_at(178, 86) == .Some(.DayNight)
+    assert sheet_at(229, 137) == .Some(.DayNight)
+    assert sheet_at(120, 166) == .None
+    assert sheet_at(10, 146, true) == .Some(.Phone)
+    assert sheet_at(229, 185, true) == .Some(.Phone)
+    for (x, y) in [(9u16, 54u16), (230, 54), (100, 78), (170, 112), (120, 145), (230, 166), (120, 186), (120, 210)] {
+        assert sheet_at(x, y, true) == .None
+    }
+    assert sheet_at(120, 211) == .Some(.Close)
+    assert sheet_at(28, 280) == .Some(.Dimmer)
+    assert sheet_at(75, 319) == .Some(.Dimmer)
+    assert sheet_at(76, 319) == .Some(.Close)
+    assert sheet_at(163, 280) == .Some(.Brighter)
+    assert sheet_at(210, 319) == .Some(.Brighter)
+    assert sheet_at(211, 319) == .Some(.Close)
+    assert sheet_at(187, 320) == .None
+}

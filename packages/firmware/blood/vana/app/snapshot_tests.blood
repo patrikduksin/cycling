@@ -1,0 +1,31 @@
+namespace vana.app
+
+priv layer TestPanel(reject: u32): Display {
+    fn submit(y: u32, _pixels: [u16]) fails { PanelError } {
+        if y == reject { fail PanelError { row: y } }
+    }
+}
+
+test "USB reads one complete panel frame even as the rider sees newer pixels" {
+    let pixel: [u8; 2] = [0; 2]
+    provide { TestPanel(320), Snapshot(true) } {
+        Capture.begin()
+        for i in 0..40 { Display.submit(i.to_u32() * 8, [0x07e0; 1920])? }
+        assert !vana.harness.Frame.read(0, mut pixel)
+        Capture.freeze()
+        for i in 0..40 { Display.submit(i.to_u32() * 8, [0x001f; 1920])? }
+        assert vana.harness.Frame.read(0, mut pixel) && pixel == [224, 7]
+        Capture.begin()
+        assert !vana.harness.Frame.read(0, mut pixel)
+        for i in 0..40 { Display.submit(i.to_u32() * 8, [0x001f; 1920])? }
+        Capture.freeze()
+        assert vana.harness.Frame.read(153598, mut pixel) && pixel == [31, 0]
+    }
+    provide { TestPanel(312), Snapshot(true) } {
+        Capture.begin()
+        for i in 0..39 { Display.submit(i.to_u32() * 8, [0; 1920])? }
+        assert (try Display.submit(312, [0; 1920])).is_err()
+        Capture.freeze()
+        assert !vana.harness.Frame.read(0, mut pixel)
+    }
+}

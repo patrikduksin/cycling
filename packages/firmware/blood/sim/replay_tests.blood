@@ -1,0 +1,294 @@
+namespace sim
+
+priv fn step(mut app: vana.app.App, now: u64, event: vana.app.Event) needs { vana.app.Storage } {
+    let _ = try app.pass(now, event)
+}
+
+priv fn started() -> vana.app.App needs { vana.app.Slots, vana.app.Storage } fails { vana.app.MediaError } {
+    let app = vana.app.App.mount(0)?
+    assert app.pass(0, .Button(.Act))? is .Some(.Start)
+    assert app.pass(10, .Tick)? is .Some(.Sample)
+    app
+}
+
+test "a commit with no acknowledgement must not run twice" {
+    provide { vana.app.Ram(16), Interruptions, vana.app.Storage.Ram } {
+        let app = vana.app.App.mount(0)?
+        Media.fault(.LostReply)
+        step(mut app, 0, .Button(.Act))
+        assert app.error() == .Some(.Write)
+        assert app.summary().phase == .Home
+        let assert .Err(.Uncertain) = try app.pass(1000, .Button(.Act))
+        assert app.error() == .Some(.Write)
+        assert Media.dump().len() == 256
+        let recovered = vana.app.App.mount(2000)?
+        assert recovered.summary().phase == .Paused
+        assert recovered.used() == 1
+        assert recovered.pass(2200, .Button(.Act))? is .Some(.Resume)
+        assert recovered.pass(2210, .Tick)? is .Some(.Sample)
+        assert recovered.summary().active_ms == 10
+    }
+}
+
+test "torn slots cost space without exposing uncommitted riding time" {
+    for fault in [Fault.Body, Fault.Commit] {
+        provide { vana.app.Ram(16), Interruptions, vana.app.Storage.Ram } {
+            let app = started()?
+            for i in 1..5 { step(mut app, i * 1000, .Tick) }
+            assert app.used() == 2
+            Media.fault(fault)
+            step(mut app, 4500, .Button(.Act))
+            assert app.error() == .Some(.Write)
+            let recovered = vana.app.App.mount(100000)?
+            assert recovered.summary().phase == .Paused
+            assert recovered.summary().active_ms == 3000
+            assert recovered.used() == 3
+            assert recovered.gaps() == 1
+            assert recovered.pass(100010, .Button(.Move))? is .None
+            assert recovered.pass(100020, .Button(.Act))? is .Some(.Finish)
+            assert recovered.rides() == 1
+            assert recovered.used() == 4
+        }
+    }
+}
+
+test "resuming an interrupted stretch journals its stop at the last durable instant" {
+    provide { vana.app.Ram(12), Interruptions, vana.app.Storage.Ram } {
+        let app = vana.app.App.mount(0)?
+        step(mut app, 0, .Clock(1700000000000))
+        step(mut app, 0, .Button(.Act))
+        step(mut app, 10, .Tick)
+        for i in 1..4 { step(mut app, i * 1000, .Tick) }
+        let resumed = vana.app.App.mount(10000)?
+        step(mut resumed, 10000, .Clock(1700000010000))
+        assert resumed.pass(11000, .Button(.Act))? == .Some(.Resume)
+        let raw = Media.dump()
+        assert raw.len() == 4 * 256
+        let assert .Some(stop) = vana.record.decode(raw[512..768])
+        let assert .Some(start) = vana.record.decode(raw[768..1024])
+        assert stop.kind == .Pause && start.kind == .Resume
+        assert stop.active_ms == 3000 && start.active_ms == 3000
+        step(mut resumed, 11010, .Tick)
+        step(mut resumed, 12000, .Button(.Act))
+        assert resumed.summary().paused_ms == 8000
+        let reopened = vana.app.App.mount(13000)?
+        assert reopened.summary().active_ms == 4000
+        assert reopened.summary().paused_ms == 8000
+    }
+}
+
+test "a late date after resume accounts for powered off time only once" {
+    provide { vana.app.Ram(12), Interruptions, vana.app.Storage.Ram } {
+        let app = vana.app.App.mount(0)?
+        step(mut app, 0, .Clock(1700000000000))
+        step(mut app, 0, .Button(.Act))
+        step(mut app, 10, .Tick)
+        step(mut app, 500, .Button(.Act))
+        let resumed = vana.app.App.mount(50)?
+        step(mut resumed, 1050, .Button(.Act))
+        step(mut resumed, 1060, .Tick)
+        assert resumed.summary().paused_ms == 1000
+        step(mut resumed, 2050, .Clock(1700003602500))
+        assert resumed.summary().paused_ms == 3601000
+        step(mut resumed, 3050, .Clock(1700003603500))
+        step(mut resumed, 3450, .Button(.Act))
+        assert resumed.summary().paused_ms == 3601000
+        let mounted = vana.app.App.mount(0)?
+        assert mounted.summary() == resumed.summary()
+    }
+}
+
+test "speed at the last stored sample carries to pause unless a pending lap takes a new one" {
+    for lap in [false, true] {
+        provide { vana.app.Ram(8), Interruptions, vana.app.Storage.Ram } {
+            let app = vana.app.App.mount(0)?
+            step(mut app, 0, .Speed(.Measured(.Wheel, 10000)))
+            step(mut app, 0, .Button(.Act))
+            step(mut app, 10, .Tick)
+            step(mut app, 1000, .Tick)
+            step(mut app, 1500, .Speed(.Measured(.Wheel, 0)))
+            if lap { step(mut app, 1600, .Button(.Back)) }
+            assert app.pass(1900, .Button(.Act))? == .Some(.Pause)
+            let reopened = vana.app.App.mount(2000)?
+            assert app.summary() == reopened.summary()
+            let expected: u64 = if lap { 10000 } else { 19000 }
+            assert app.summary().distance_mm == expected
+        }
+    }
+}
+
+test "initial and deferred ride samples use the recorded speed and active interval" {
+    provide { vana.app.Ram(16), Interruptions, vana.app.Storage.Ram } {
+        let app = vana.app.App.mount(0)?
+        step(mut app, 0, .Button(.Act))
+        assert app.pass(10, .Speed(.Measured(.Wheel, 8540)))? == .Some(.Sample)
+        assert app.pass(1000, .Button(.Back))? == .Some(.Lap)
+        assert app.pass(1010, .Speed(.Measured(.Wheel, 6100)))? == .Some(.Sample)
+        assert app.pass(1900, .Button(.Act))? == .Some(.Pause)
+        let reopened = vana.app.App.mount(2000)?
+        assert app.summary() == reopened.summary()
+        assert app.summary().distance_mm == 85 + 6100 + 5429
+        assert app.pass(2500, .Button(.Act))? == .Some(.Resume)
+        assert app.pass(2750, .Button(.Act))? == .Some(.Pause)
+        assert app.summary().distance_mm == reopened.summary().distance_mm
+    }
+}
+
+test "a lap just before pause still starts a sample on the active clock" {
+    provide { vana.app.Ram(4), Interruptions, vana.app.Storage.Ram } {
+        let app = started()?
+        step(mut app, 150, .Heart(142))
+        step(mut app, 200, .Button(.Back))
+        step(mut app, 400, .Button(.Act))
+        assert app.summary().phase == .Paused
+        let raw = Media.dump()
+        let assert .Some(batch) = vana.record.decode(raw[256..512])
+        assert batch.count == 2 && batch.samples[1].lap == .Some(.Manual)
+        assert batch.samples[1].active_ms == 400 && batch.samples[1].heart_bpm == .Some(142)
+        let reopened = vana.app.App.mount(800)?
+        assert reopened.summary().laps == 1
+        step(mut reopened, 1000, .Button(.Back))
+        step(mut reopened, 1200, .Button(.Act))
+        assert reopened.summary().phase == .Done && reopened.used() == 4
+    }
+}
+
+test "a full sample area seals the ride on the next flush and freezes the active clock" {
+    provide { vana.app.Ram(4), Interruptions, vana.app.Storage.Ram } {
+        let app = started()?
+        step(mut app, 20, .Automatic(true))
+        for i in 1..11 { step(mut app, i * 1000, .Tick) }
+        assert app.used() == 3 && app.error().is_none() && app.summary().phase == .Recording
+        assert app.pass(11000, .Speed(.Measured(.Wheel, 0)))?.is_none()
+        assert app.summary().active_ms == 11000 && app.summary().phase == .Done
+        assert app.error() == .Some(.Full) && app.rides() == 1 && app.used() == 4
+        step(mut app, 12000, .Tick)
+        assert app.summary().phase == .Done && app.summary().active_ms == 11000
+        assert app.error() == .Some(.Full)
+        let bytes = Media.dump()
+        let assert .Some(batch) = vana.record.decode(bytes[512..768])
+        assert batch.kind == .Samples && batch.count == 4 && batch.active_ms == 7000
+        let assert .Some(last) = vana.record.decode(bytes[768..1024])
+        assert last.kind == .Full && last.active_ms == 11000 && last.sequence == 3
+        let reopened = vana.app.App.mount(12500)?
+        assert reopened.rides() == 1 && reopened.gaps() == 0
+    }
+}
+
+test "a torn or unacknowledged Full is a write error until the journal is inspected" {
+    for fault in [Fault.Body, .Commit, .LostReply] {
+        provide { vana.app.Ram(3), Interruptions, vana.app.Storage.Ram } {
+            let app = started()?
+            for i in 1..7 { step(mut app, i * 1000, .Tick) }
+            Media.fault(fault)
+            assert (try app.pass(7000, .Tick)) == .Err(.Write)
+            assert app.error() == .Some(.Write) && app.rides() == 0 && app.used() == 2
+            let bytes = Media.dump()
+            assert (try app.pass(8000, .Tick)) == .Err(.Uncertain) && Media.dump() == bytes
+            let reopened = vana.app.App.mount(9000)?
+            if fault == .LostReply {
+                assert reopened.rides() == 1 && reopened.gaps() == 0
+            } else {
+                assert reopened.rides() == 0 && reopened.gaps() == 1 && reopened.summary().phase == .Paused
+            }
+        }
+    }
+}
+
+test "auto-pause drains a partial batch into the last sample slot and can still finish" {
+    provide { vana.app.Ram(5), Interruptions, vana.app.Storage.Ram } {
+        let app = started()?
+        step(mut app, 20, .Automatic(true))
+        for i in 1..4 { step(mut app, i * 1000, .Tick) }
+        step(mut app, 4000, .Speed(.Measured(.Wheel, 0)))
+        assert app.summary().active_ms == 4000
+        step(mut app, 4999, .Tick)
+        assert app.summary().phase == .Recording
+        assert app.pass(5000, .Tick)? == .Some(.Pause)
+        assert app.summary().phase == .AutoPaused && app.used() == 4
+        step(mut app, 5200, .Button(.Move))
+        assert app.pass(5300, .Button(.Act))? == .Some(.Finish)
+        assert app.summary().phase == .Done && app.used() == 5 && app.error().is_none()
+    }
+}
+
+test "workout guidance follows fresh and expired power until the last batch overflows" {
+    provide { vana.app.Ram(4), Interruptions, vana.app.Storage.Ram } {
+        let app = started()?
+        step(mut app, 20, .Workout(.Some(.FtpRamp)))
+        step(mut app, 1000, .Power(50))
+        for i in 2..4 { step(mut app, i * 1000, .Tick) }
+        assert app.training().reading == .Some(50)
+        assert app.pass(4000, .Power(170))? == .Some(.Sample)
+        for i in 5..7 { step(mut app, i * 1000, .Tick) }
+        assert app.error().is_none() && app.used() == 2
+        assert app.training().reading == .Some(170)
+        for i in 7..10 { step(mut app, i * 1000, .Tick) }
+        assert app.training().reading.is_none() && app.training().compliance.is_none()
+        for i in 10..12 { step(mut app, i * 1000, .Tick) }
+        assert app.summary().phase == .Done && app.used() == 4 && app.error() == .Some(.Full)
+    }
+}
+
+test "a refused resume or pause stops with the final slot available to recovery" {
+    provide { vana.app.Ram(4), Interruptions, vana.app.Storage.Ram } {
+        let app = started()?
+        step(mut app, 1000, .Button(.Act))
+        assert app.summary().phase == .Paused
+        step(mut app, 2000, .Button(.Act))
+        assert app.error() == .Some(.Full)
+        assert app.summary().phase == .Done && app.used() == 3
+        let reopened = vana.app.App.mount(2200)?
+        assert reopened.summary().phase == .Paused
+        step(mut reopened, 2500, .Button(.Back))
+        step(mut reopened, 3000, .Button(.Act))
+        assert reopened.summary().phase == .Done && reopened.used() == 4 && reopened.error().is_none()
+    }
+    provide { vana.app.Ram(3), Interruptions, vana.app.Storage.Ram } {
+        let app = vana.app.App.mount(0)?
+        step(mut app, 0, .Button(.Act))
+        step(mut app, 10, .Tick)
+        assert app.error().is_none()
+        step(mut app, 20, .Button(.Act))
+        assert app.error() == .Some(.Full) && app.summary().phase == .Done && app.used() == 2
+        let reopened = vana.app.App.mount(25)?
+        step(mut reopened, 30, .Button(.Move))
+        step(mut reopened, 40, .Button(.Act))
+        assert reopened.summary().phase == .Done && reopened.used() == 3
+    }
+}
+
+test "foreign slots refuse mounting and two simulator runs share no medium" {
+    provide { vana.app.Ram(8), Interruptions, vana.app.Storage.Ram } {
+        let bytes: [u8; 256] = [3; 256]
+        assert Media.load(bytes)
+        let refused = false
+        let _ = vana.app.App.mount(0) catch {
+            vana.app.MediaError.Foreign => {
+                refused = true
+                vana.app.App.empty()
+            },
+            _ => ?
+        }
+        assert refused
+        assert Media.dump().len() == 256
+    }
+    provide { vana.app.Ram(8), Interruptions, vana.app.Storage.Ram } { assert Media.dump().len() == 0 }
+}
+
+test "PNG channels match cargo dev screenshot on the C606 light palette" {
+    let pixels = rgb565(b"\x9e\xf7\x5c\x03\x47\x1c").pixels
+    assert pixels[..] == b"\xf6\xf2\xf6\xff\x00\x69\xe6\xff\x18\x89\x39\xff"
+}
+
+test "snapshot text and pixels come from the same paint" {
+    provide { CardImage, vana.app.Ram(8), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let frame = replay(mut app, "0 WHEEL 8540\n0 ACT\n1000 SHOW\n")?
+        let row = std.sys.Stdio.Capture.stdout_text()?
+        assert frame.pixels.len() == 153600
+        assert std.text.contains(row, "30.7")
+        assert std.text.contains(row, "SPD KM/H")
+        assert std.text.contains(row, std.text.fmt_hex_u64(std.hash.crc32(frame.pixels).to_u64(), 8))
+    }
+}

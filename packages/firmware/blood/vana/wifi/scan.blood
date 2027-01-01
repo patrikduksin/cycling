@@ -1,0 +1,212 @@
+namespace vana.wifi
+
+priv const RECOVER_TIMEOUT_MS: u64 = 1000
+priv const START_TIMEOUT_MS: u64 = 2000
+priv const SCAN_TIMEOUT_MS: u64 = 12000
+priv const DRAIN_GRACE_MS: u64 = 2000
+priv const DRAIN_LIMIT: u64 = 4
+priv const MAX_REPORTS: u32 = 256
+
+@derive(Copy, Eq)
+pub enum Phase { Idle, Recovering, Starting, Scanning, Done, Cancelled, Failed }
+
+@derive(Copy, Eq)
+pub enum Fault { None, StartTimeout, ScanTimeout, RadioError, CancelError }
+
+@derive(Copy, Eq)
+pub enum Backpressure { Clear, Saturated }
+
+@derive(Eq)
+pub struct Status {
+    pub phase: Phase = .Idle,
+    pub fault: Fault = .None,
+    pub backpressure: Backpressure = .Clear,
+    pub reports: u32 = 0,
+    pub drops: u32 = 0,
+    pub invalid: u32 = 0,
+    pub retries: u32 = 0,
+    pub summary: Summary = Summary {},
+}
+
+pub struct Scan {
+    priv station: Station = .Setup(.Network),
+    priv phase: Phase = .Idle,
+    priv fault: Fault = .None,
+    priv since: u64 = 0,
+    priv reports: u32 = 0,
+    priv invalid: u32 = 0,
+    priv drops: u32 = 0,
+    priv retries: u32 = 0,
+    priv summary: Summary = Summary {},
+    priv found: [Discovery; 8] = [Discovery {}; 8],
+}
+
+pub fn Scan.new() -> Scan { Scan {} }
+
+pub fn Scan.status(s: Scan) -> Status {
+    let bp: Backpressure = if s.drops > 0 { .Saturated } else { .Clear }
+    Status {
+        phase: s.phase,
+        fault: s.fault,
+        backpressure: bp,
+        reports: s.reports,
+        drops: s.drops,
+        invalid: s.invalid,
+        retries: s.retries,
+        summary: s.summary,
+    }
+}
+
+priv fn phase_name(phase: Phase) -> str {
+    match phase {
+        .Idle => "idle",
+        .Recovering => "recovering",
+        .Starting => "starting",
+        .Scanning => "scanning",
+        .Done => "done",
+        .Cancelled => "cancelled",
+        .Failed => "failed",
+    }
+}
+
+priv fn fault_name(fault: Fault) -> str {
+    match fault {
+        .None => "none",
+        .StartTimeout => "start_timeout",
+        .ScanTimeout => "scan_timeout",
+        .RadioError => "radio_error",
+        .CancelError => "cancel_error",
+    }
+}
+
+priv fn backpressure_name(bp: Backpressure) -> str {
+    match bp {
+        .Clear => "clear",
+        .Saturated => "saturated",
+    }
+}
+
+priv fn scan_reply(s: Scan, status: str) -> vana.console.Reply {
+    let st = s.status()
+    let a = st.summary
+    vana.console.Reply {
+        status: status.clone(),
+        data: "passive=${phase_name(st.phase)} fault=${fault_name(st.fault)} backpressure=${backpressure_name(st.backpressure)} reports=${st.reports} dropped=${st.drops} invalid=${st.invalid} valid=${a.valid} open=${a.open} wpa2=${a.wpa2} wpa3=${a.wpa3} other=${a.other_auth} strong=${a.strong} mid=${a.medium} weak=${a.weak} ch1=${a.ch1} ch6=${a.ch6} ch11=${a.ch11} ch_other=${a.ch_other}",
+    }
+}
+
+pub fn Scan.active(s: Scan) -> bool { scan_active(s) }
+
+priv fn scan_active(s: Scan) -> bool {
+    s.phase is .Recovering || s.phase is .Starting || s.phase is .Scanning
+}
+
+priv fn fail_scan(mut s: Scan, fault: Fault) {
+    s.phase = .Failed
+    s.fault = fault
+}
+
+priv fn reset_scan(mut s: Scan, now: u64) {
+    let phase: Phase = if s.phase is .Failed && !(s.station is .Ready) { .Recovering } else { .Starting }
+    s = Scan { station: s.station, phase, since: now }
+}
+
+pub fn Scan.command(mut s: Scan, text: str, now_ms: u64) -> vana.console.Reply needs { Radio } {
+    match text {
+        "WIFI SCAN" => {
+            if scan_active(s) { return scan_reply(s, "BUSY") }
+            reset_scan(mut s, now_ms)
+            s.poll(now_ms)
+            if s.phase is .Failed { return scan_reply(s, "ERROR") }
+        },
+        "WIFI CANCEL" => {
+            if scan_active(s) {
+                if !cancel(mut s.station, now_ms) {
+                    s.fault = .CancelError
+                    return scan_reply(s, "ERROR")
+                }
+                s.phase = .Cancelled
+                s.fault = .None
+            }
+        },
+        "WIFI STATUS" => {},
+        _ => return vana.console.unsupported(),
+    }
+    scan_reply(s, "OK")
+}
+
+pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
+    let cleanup = s.station is .Cancelling(_) && (s.phase is .Cancelled || s.fault is .ScanTimeout)
+    if !scan_active(s) && !cleanup { return }
+    if s.phase is .Recovering {
+        if now_ms.saturating_sub(s.since) >= RECOVER_TIMEOUT_MS {
+            fail_scan(mut s, .CancelError)
+            return
+        }
+        if !cancel(mut s.station, now_ms) {
+            s.retries = s.retries.saturating_add(1)
+            return
+        }
+        s.phase = .Starting
+        s.since = now_ms
+    }
+    let event: Event = if s.station is .Setup(_) { .None } else { Radio.event() }
+    advance_scan(mut s, now_ms, event)
+}
+
+priv fn advance_scan(mut s: Scan, now_ms: u64, event: Event) needs { Radio } {
+    let elapsed = now_ms.saturating_sub(s.since)
+    if !settle(mut s.station, now_ms, event) {
+        fail_scan(mut s, .RadioError)
+        return
+    }
+
+    if s.phase is .Starting {
+        if elapsed >= START_TIMEOUT_MS {
+            if s.station is .Starting { let _ = stop(mut s.station) }
+            fail_scan(mut s, .StartTimeout)
+            return
+        }
+        match start(mut s.station) {
+            .Started => {
+                s.phase = .Scanning
+                s.since = now_ms
+            },
+            .Busy => { s.retries = s.retries.saturating_add(1) },
+            .Failed => fail_scan(mut s, .RadioError),
+        }
+        return
+    }
+    if !(s.phase is .Scanning) { return }
+    if s.station is .Draining(count) {
+        s.drops = count.saturating_sub(MAX_REPORTS)
+        let limit = std.num.min(count, MAX_REPORTS)
+        for _ in 0..DRAIN_LIMIT {
+            if s.reports == limit { break }
+            let ssid: [u8; 32] = [0; 32]
+            let .Some(ap) = Radio.read(mut ssid) else {
+                let _ = clear(mut s.station)
+                fail_scan(mut s, .RadioError)
+                return
+            }
+            s.reports += 1
+            if observe(mut s.summary, ap) { keep(mut s.found, ssid, ap) } else { s.invalid += 1 }
+        }
+        if s.reports == limit {
+            if !clear(mut s.station) {
+                fail_scan(mut s, .RadioError)
+                return
+            }
+            s.phase = .Done
+            s.fault = .None
+            return
+        }
+        if elapsed < SCAN_TIMEOUT_MS + DRAIN_GRACE_MS { return }
+    }
+    if elapsed >= SCAN_TIMEOUT_MS {
+        if !cancel(mut s.station, now_ms) && s.station is .Scanning {
+            let _ = stop(mut s.station)
+        }
+        fail_scan(mut s, .ScanTimeout)
+    }
+}

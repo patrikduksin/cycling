@@ -1,0 +1,183 @@
+namespace vana.terrain
+
+priv const GRID: Header = Header {
+    tile: 15625, south: 0, west: 0, rows: 1, cols: 65, directory: 512, data: 1032,
+    total: 1048576, tiles: 65, created: 0, attribution_offset: 0, attribution_len: 0, directory_crc: 0,
+}
+
+priv fn column(col: u16) -> TileKey { TileKey { row: 0, col } }
+
+priv fn cache_image(lengths: [u64]) -> Vec<u8> {
+    let at = GRID.data.to_u64()
+    let bytes = Vec.filled<u8>(at, 0)
+    for i in 0..lengths.len() {
+        let n = lengths[i]
+        if n == 0 { continue }
+        bytes.resize_u8(at + n, 0)
+        let entry = GRID.directory.to_u64() + i * 8
+        std.bytes.store_u32_le_slice(mut bytes, entry, at.to_u32())
+        std.bytes.store_u32_le_slice(mut bytes, entry + 4, n.to_u32())
+        bytes[at] = 'V'
+        bytes[at + 1] = 'T'
+        bytes[at + 2] = 1
+        bytes[at + 6] = i.to_u8()
+        std.bytes.store_u16_le_slice(mut bytes, at + 8, ((n - 32) / 8).to_u16())
+        bytes[at + 16] = 1
+        let crc = std.hash.crc32(bytes[at..at + n])
+        std.bytes.store_u32_le_slice(mut bytes, at + 24, crc)
+        at += n
+    }
+    bytes
+}
+
+priv service CacheReads {
+    fn count() -> u64
+    fn last() -> (u64, u64)
+    fn stall()
+}
+
+priv layer CacheImage(bytes: Vec<u8>): Source, CacheReads {
+    let calls: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    let start: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    let size: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    let fault: std.cell.Cell<bool> = std.cell.Cell.new(false)
+
+    fn count() -> u64 { calls.get() }
+    fn last() -> (u64, u64) { (start.get(), size.get()) }
+    fn stall() { fault.set(true) }
+    fn read(offset: u64, mut out: [u8]) fails { CacheError } {
+        assert out.len() > 0 && out.len() <= 2048
+        calls.set(calls.get() + 1)
+        start.set(offset)
+        size.set(out.len())
+        let _ = std.slice.copy_bytes(mut out, bytes[offset..offset + out.len()])
+        if fault.get() {
+            fault.set(false)
+            fail .Read
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn load_step(mut cache: Cache, col: u16) -> bool needs { Source, CacheReads } {
+    let before = CacheReads.count()
+    let assert .Ok(done) = try cache.load(GRID, column(col))
+    assert CacheReads.count() <= before + 1
+    done
+}
+
+@budget(max_heap_allocs: 0)
+priv fn load_tile(mut cache: Cache, col: u16, length: u64) -> u64 needs { Source, CacheReads } {
+    let key = column(col)
+    assert !load_step(mut cache, col)
+    assert CacheReads.last() == (512 + 8 * col.to_u64(), 8)
+    let done: u64 = 0
+    while done < length {
+        assert cache.absent(key) && cache.get(key) is .Absent && cache.pages(key) == 1
+        let take = std.num.min(2048, length - done)
+        done += take
+        assert load_step(mut cache, col) == (done == length)
+        let (_, n) = CacheReads.last()
+        assert n == take
+    }
+    let assert .Ready(tile, position) = cache.get(key)
+    assert tile.id.key == key && tile.length() == length
+    assert (try Tile.parse(cache.bytes(position, length), key, GRID.tile)) == .Ok(tile)
+    assert cache.bytes(position, length + 1).is_empty()
+    position
+}
+
+test "cache reads one entry then at most four sectors per call and checks the final chunk" {
+    let cache = Cache.new(49152)
+    provide { CacheImage(cache_image([49152, 49160, 0])) } {
+        let pos = load_tile(mut cache, 0, 49152)
+        assert cache.pages(column(0)) == 6 && cache.loads() == 1
+        assert CacheReads.count() == 25 && CacheReads.last() == (1032 + 23 * 2048, 2048)
+        assert load_step(mut cache, 0) && CacheReads.count() == 25
+        for col in [1u16, 2] {
+            assert load_step(mut cache, col) && load_step(mut cache, col)
+            assert cache.get(column(col)) is .Missing && !cache.absent(column(col))
+        }
+        assert CacheReads.count() == 27 && cache.loads() == 1
+        cache.clear()
+        assert cache.absent(column(0)) && cache.absent(column(1)) && cache.absent(column(2))
+        assert cache.bytes(pos, 49152).is_empty() && cache.loads() == 1
+    }
+}
+
+test "cache retries failed reads from the directory and discards abandoned chunks" {
+    let cache = Cache.new(8192)
+    provide { CacheImage(cache_image([2056, 40])) } {
+        let key = column(0)
+        CacheReads.stall()
+        assert (try cache.load(GRID, key)) == .Err(.Read) && cache.absent(key)
+        assert !load_step(mut cache, 0) && !load_step(mut cache, 0)
+        CacheReads.stall()
+        assert (try cache.load(GRID, key)) == .Err(.Read)
+        assert CacheReads.last() == (3080, 8) && cache.absent(key) && cache.loads() == 0
+        assert !load_step(mut cache, 0) && CacheReads.last() == (512, 8)
+        assert !load_step(mut cache, 0)
+        let _ = load_tile(mut cache, 1, 40)
+        let _ = load_tile(mut cache, 0, 2056)
+        assert cache.loads() == 2
+    }
+}
+
+test "cache distinguishes malformed directory entries from corrupt tiles" {
+    let bytes = cache_image([40, 40])
+    std.bytes.store_u32_le_slice(mut bytes, 512, std.u32.MAX)
+    bytes[1111] = 1
+    let cache = Cache.new(8192)
+    provide { CacheImage(bytes) } {
+        assert (try cache.load(GRID, column(65))) == .Err(.Corrupt) && CacheReads.count() == 0
+        assert (try cache.load(GRID, column(0))) == .Err(.Corrupt) && cache.absent(column(0))
+        assert !load_step(mut cache, 1) && load_step(mut cache, 1)
+        assert cache.get(column(1)) is .Missing && load_step(mut cache, 1)
+        assert CacheReads.count() == 3 && cache.loads() == 0
+    }
+}
+
+test "cache trims to whole pages and bounds negative lookups even with no arena" {
+    assert Cache.new(std.u32.MAX).capacity() == 96
+    let empty = Cache.new(8191)
+    let small = Cache.new(16383)
+    assert empty.capacity() == 0 && small.capacity() == 1
+    provide { CacheImage(cache_image([8200])) } {
+        for i in 0..65 { assert load_step(mut empty, i.to_u16()) }
+        assert empty.absent(column(0)) && !empty.absent(column(1)) && CacheReads.count() == 0
+        assert load_step(mut small, 0) && small.get(column(0)) is .Missing
+        assert CacheReads.count() == 1
+    }
+}
+
+test "cache evicts whole tiles by the newest use in each run and rejects stale positions" {
+    let cache = Cache.new(5 * 8192)
+    provide { CacheImage(cache_image([8200, 40, 8192, 40, 8200, 8200])) } {
+        let old = load_tile(mut cache, 0, 8200)
+        let _ = load_tile(mut cache, 1, 40)
+        let _ = load_tile(mut cache, 2, 8192)
+        let _ = load_tile(mut cache, 3, 40)
+        assert cache.get(column(0)) is .Ready(_, _) && cache.pages(column(1)) == 1
+        let _ = load_tile(mut cache, 4, 8200)
+        assert cache.absent(column(1)) && cache.absent(column(2))
+        assert cache.pages(column(0)) == 2 && !cache.absent(column(3))
+        let _ = load_tile(mut cache, 5, 8200)
+        assert cache.absent(column(0)) && cache.bytes(old, 8200).is_empty()
+        assert cache.bytes(std.u64.MAX, std.u64.MAX).is_empty()
+    }
+}
+
+test "cache invalidates an entire overlapping tile before reading its replacement" {
+    let cache = Cache.new(3 * 8192)
+    provide { CacheImage(cache_image([40, 8200, 8200])) } {
+        let _ = load_tile(mut cache, 0, 40)
+        let pos = load_tile(mut cache, 1, 8200)
+        assert !load_step(mut cache, 2)
+        assert cache.absent(column(0)) && cache.absent(column(1))
+        assert !load_step(mut cache, 2) && cache.bytes(pos, 8200).is_empty()
+        cache.clear()
+        let _ = load_tile(mut cache, 0, 40)
+        let _ = load_tile(mut cache, 1, 8200)
+        assert cache.bytes(pos, 8200).is_empty()
+    }
+}

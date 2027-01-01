@@ -21,7 +21,8 @@ pub const OPS: &[&str] = &[
 
 pub const USAGE: &str =
     "  workout-load FILE          put a workout JSON on the device as today's workout (--dry-run)
-  screenshot [PNG]           the next frame sent to the panel (--scale N, --press BUTTON...)
+  screenshot [PNG]           the next frame sent to the panel (--scale N, --press BUTTON..., --settle-ms N)
+                             Blood: repeat --vana EVENT before presses
   latency                    press-to-frame time and idle frame rate (--press, --count, --setup)
   harness run [NAME]         a harness scenario (--scenario FILE): input-screen, frames
   devices --check            compare the unit's FITTED reply with its packages/firmware/*/device.toml
@@ -47,6 +48,24 @@ fn file_arg(words: &mut std::vec::IntoIter<String>, what: &str) -> Result<String
     words.next().ok_or(format!("{what} is missing"))
 }
 
+pub(crate) fn vana_commands(args: &mut Args) -> Result<Vec<String>> {
+    args.take_values("vana")?
+        .into_iter()
+        .map(|event| {
+            if event.trim().is_empty()
+                || event.starts_with("--")
+                || event.chars().any(char::is_control)
+            {
+                return Err("--vana needs one nonempty, printable event".into());
+            }
+            let command = format!("VANA {event}");
+            crate::console::check_command(&command, i64::from(u32::MAX))
+                .map_err(|error| format!("--vana: {error}"))?;
+            Ok(command)
+        })
+        .collect()
+}
+
 pub fn run(
     paths: &Paths,
     op: &str,
@@ -66,6 +85,11 @@ pub fn run(
         );
         return Ok(ExitCode::SUCCESS);
     }
+    let vana = if op == "screenshot" {
+        vana_commands(&mut args)?
+    } else {
+        Vec::new()
+    };
     let lock = DeviceLock::acquire(paths)?;
     let resolve = || lock.port(port.as_deref(), paths);
     match op {
@@ -123,6 +147,7 @@ pub fn run(
                     &mut harness,
                     &output,
                     scale,
+                    &vana,
                     &presses,
                     Duration::from_millis(settle),
                 )
@@ -365,4 +390,67 @@ fn workout_bytes(path: &str) -> Result<Vec<u8>> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let workout: Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
     workout::encode(&workout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screenshot_keeps_event_order_and_leaves_press_and_output_arguments() {
+        let mut args = Args {
+            words: [
+                "--vana=ACT",
+                "--press",
+                "center",
+                "--vana",
+                "MOVE",
+                "frame.png",
+                "--vana=NMEA $GNRMC,...",
+                "--settle-ms",
+                "0",
+            ]
+            .map(str::to_owned)
+            .into(),
+        };
+        assert_eq!(
+            vana_commands(&mut args).unwrap(),
+            ["VANA ACT", "VANA MOVE", "VANA NMEA $GNRMC,..."]
+        );
+        assert_eq!(
+            args.words,
+            ["--press", "center", "frame.png", "--settle-ms", "0"]
+        );
+    }
+
+    #[test]
+    fn screenshot_rejects_bad_lines_without_echoing_them() {
+        let parse = |event: &str| {
+            vana_commands(&mut Args {
+                words: vec!["--vana=ACT".into(), "--vana".into(), event.into()],
+            })
+        };
+        assert!(parse(&"A".repeat(236)).is_ok());
+        for event in [
+            "",
+            "  ",
+            "--press",
+            "ACT\nRESTART",
+            "ACT\r",
+            "ACT\t",
+            "ACT\x7f",
+            "é",
+            &"A".repeat(237),
+        ] {
+            let error = parse(event).unwrap_err();
+            assert!(error.contains("--vana"));
+            assert!(event.trim().is_empty() || !error.contains(event));
+        }
+        assert!(
+            vana_commands(&mut Args {
+                words: vec!["--vana".into()]
+            })
+            .is_err()
+        );
+    }
 }

@@ -1,0 +1,203 @@
+namespace vana.app
+
+@derive(Copy, Eq, Hash, Show)
+priv enum WorkoutUiAction { Move, Back, Act, Advance, Wait }
+
+@derive(Copy, Eq, Hash)
+priv struct WorkoutUiHistory {
+    start_on_climb: bool,
+    steps: [WorkoutUiAction; 4] = [.Wait; 4],
+    count: u64 = 0,
+}
+
+@derive(Copy, Eq)
+priv enum WorkoutUiMutant { None, SkipPageReturn, YankOtherPage }
+
+@derive(Copy)
+priv struct WorkoutUiModel { mutant: WorkoutUiMutant = .None }
+
+impl verify.Model<WorkoutUiHistory, WorkoutUiAction> for WorkoutUiModel {
+    fn init(_m: Self, mut out: Vec<WorkoutUiHistory>) {
+        out.push(.{ start_on_climb: false })
+        out.push(.{ start_on_climb: true })
+    }
+
+    fn actions(_m: Self, h: WorkoutUiHistory, mut out: Vec<WorkoutUiAction>) {
+        if h.count == h.steps.len() { return }
+        for act in [WorkoutUiAction.Move, .Back, .Act, .Advance, .Wait] { out.push(act) }
+    }
+
+    fn step(_m: Self, h: WorkoutUiHistory, input: WorkoutUiAction) -> Option<WorkoutUiHistory> {
+        let next = h
+        next.steps[h.count] = input
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: WorkoutUiHistory, mut broken: Vec<verify.FailureId>) {
+        provide { Ram(64), Storage.Ram } {
+            if !(check_workout_ui_history(h, m.mutant) ?? false) {
+                broken.push(verify.FailureId.invariant("workout_ui", .Custom("broken workout UI transition")))
+            }
+        }
+    }
+}
+
+priv fn two_step_plan_bytes(mut out: [u8]) -> u64 {
+    let assert .Ok(plan) = try vana.workout.Plan.build("MODEL", [
+        .{ intensity: .Work, length: .Time(2), target: .Free },
+        .{ intensity: .Cooldown, length: .Time(2), target: .Free },
+    ], [], .None)
+    let assert .Some(len) = vana.workout.encode(plan, mut out)
+    len
+}
+
+priv fn next_ride_page(page: Page) -> Page {
+    match page {
+        .Main => .Climb,
+        .Climb => .Map,
+        .Map => .Workout,
+        _ => .Main,
+    }
+}
+
+priv fn check_workout_ui_history(h: WorkoutUiHistory, mutant: WorkoutUiMutant) -> bool
+    needs { Storage } fails { MediaError } {
+    let app = App.empty()
+    let bytes: [u8; 475] = [0; 475]
+    let n = two_step_plan_bytes(mut bytes)
+    let assert .Ok(_) = try app.load_workout(bytes[..n])
+    let _ = app.pass(0, .AutoLap(.Off))?
+    let _ = app.pass(0, .Button(.Act))?
+    if h.start_on_climb {
+        let _ = app.pass(10, .Button(.Move))?
+        let _ = app.pass(20, .Button(.Move))?
+        if app.page() != .Climb { return false }
+    } else if app.page() != .Workout { return false }
+
+    let now: u64 = 100
+    let feedback_at: Option<(u64, vana.ui.Notice)> = .None
+    let lap_at: Option<(u64, u16)> = .None
+    for i in 0..h.count {
+        let action = h.steps[i]
+        let before_phase = app.summary().phase
+        let before_draining = app.elevation.draining
+        let before_page = app.page
+        let before_steps = app.training.stats().steps_done
+        let before_done = app.training.done()
+        let before_laps = app.summary().laps
+
+        let dt: u64 = match action {
+            .Advance => 2000,
+            .Wait => 1000,
+            .Back if before_phase == .Recording => 3000,
+            .Move | .Act | .Back => 500,
+        }
+        now += dt
+        let event: Event = match action {
+            .Move => .Button(.Move),
+            .Back => .Button(.Back),
+            .Act => .Button(.Act),
+            .Advance | .Wait => .Tick,
+        }
+        let mark = app.pass(now, event)?
+        let after_phase = app.summary().phase
+        let after_steps = app.training.stats().steps_done
+        let after_done = app.training.done()
+        let after_laps = app.summary().laps
+        let stepped = after_steps > before_steps
+
+        if (before_phase == .Paused || before_phase == .AutoPaused) && !before_draining
+            && (action == .Advance || action == .Wait) {
+            if stepped { return false }
+        }
+
+        let page_after_input: Page = if before_phase == .Recording && action == .Move {
+            next_ride_page(before_page)
+        } else if mark == .Some(.Start) {
+            .Workout
+        } else if before_phase == .Done && after_phase == .Home {
+            .Main
+        } else {
+            before_page
+        }
+
+        let got_page = app.page
+        if stepped && after_done && !before_done {
+            if mutant == .SkipPageReturn && page_after_input == .Workout { got_page = .Workout }
+            if mutant == .YankOtherPage && page_after_input != .Workout { got_page = .Main }
+        }
+
+        let want_page: Page = if stepped && after_done && !before_done && page_after_input == .Workout {
+            .Main
+        } else {
+            page_after_input
+        }
+        if got_page != want_page { return false }
+        if after_phase == .Recording && app.page() != got_page { return false }
+
+        if mark == .Some(.Start) || mark == .Some(.Finish) || after_phase == .Confirm || after_phase == .Done || after_phase == .Home {
+            feedback_at = .None
+            lap_at = .None
+        } else if stepped {
+            let show = after_phase == .Recording || after_phase == .Paused || after_phase == .AutoPaused
+            if show {
+                let notice: vana.ui.Notice = if after_done {
+                    .WorkoutDone
+                } else {
+                    let .Some(played) = app.training.current() else { return false }
+                    .WorkoutStep(.{
+                        intensity: played.step.intensity,
+                        repetition: played.repetition,
+                        repeats: played.of,
+                        length: played.step.length,
+                    })
+                }
+                feedback_at = .Some((now, notice))
+            }
+        } else if after_laps > before_laps {
+            lap_at = .Some((now, after_laps.to_u16()))
+        }
+
+        let want_lap: Option<u16> = match lap_at {
+            .Some((at, n)) if now.saturating_sub(at) < TOAST_MS
+                && (after_phase == .Recording || after_phase == .Paused || after_phase == .AutoPaused) => .Some(n),
+            _ => .None,
+        }
+        let want_feedback: Option<vana.ui.Notice> = match feedback_at {
+            .Some((at, notice)) if now.saturating_sub(at) < 2000 => .Some(notice),
+            _ => .None,
+        }
+        let got_notice: Option<vana.ui.Notice> = match app.notice() {
+            .Some(.Transition(.Recording | .Resumed) | .RecordingLeft(_)) if after_phase == .Recording => .None,
+            other => other,
+        }
+        if want_lap is .Some(n) {
+            if !(got_notice is .Some(.Lap(lap)) && lap.number == n) { return false }
+        } else if got_notice != want_feedback {
+            return false
+        }
+        if (after_phase == .Confirm || after_phase == .Done || after_phase == .Home) && got_notice.is_some() {
+            return false
+        }
+    }
+    true
+}
+
+test "all four-step workout UI histories prove step cues, completion page return, pause freeze and post-done free laps" {
+    let good = verify.spec<WorkoutUiModel, WorkoutUiHistory, WorkoutUiAction>(WorkoutUiModel {}).try_explore(.{})
+    good.verdict.assert_proved()
+    assert good.space.is_exhausted() && good.space.states_len() == 1562
+
+    let skip_return = verify.spec<WorkoutUiModel, WorkoutUiHistory, WorkoutUiAction>(
+        WorkoutUiModel { mutant: .SkipPageReturn },
+    ).try_explore(.{})
+    verify.breaks("skipped Workout -> Main return on WORKOUT DONE", skip_return.verdict,
+        op: .Some("workout_ui"), kind: .Some(.Custom("broken workout UI transition"))).assert_caught()
+
+    let yank_other = verify.spec<WorkoutUiModel, WorkoutUiHistory, WorkoutUiAction>(
+        WorkoutUiModel { mutant: .YankOtherPage },
+    ).try_explore(.{})
+    verify.breaks("yanked Climb -> Main on WORKOUT DONE", yank_other.verdict,
+        op: .Some("workout_ui"), kind: .Some(.Custom("broken workout UI transition"))).assert_caught()
+}

@@ -1,0 +1,182 @@
+namespace vana.card
+
+priv const DATA: u32 = 16
+priv const RING: u64 = 8
+priv const REPLAY: u32 = 32
+
+@derive(Copy, Eq)
+priv enum MountMode { Read, Append }
+
+@derive(Copy, Eq)
+priv struct Epoch {
+    priv store: u64,
+    priv generation: u64,
+    priv capacity: u32,
+}
+
+priv fn epoch_copy(rides: Extent, b: [u8]) -> Option<Epoch> fails { Error } {
+    if b[0..4] != b"SLOG" || b[4] != 1 || !sealed(b) {
+        return .None
+    }
+    let store = std.bytes.load_u64_le(b, 8)
+    let capacity = std.bytes.load_u64_le(b, 24)
+    if b[5] != 2 || std.bytes.load_u16_le(b, 6) != 28 || store == 0
+        || capacity == 0 || capacity > (rides.sectors - DATA).to_u64()
+        || b[32..42] != b"VANA-RIDES" || !zero(b[42..47]) || b[47] != 2
+        || std.bytes.load_u64_le(b, 48) != DATA.to_u64()
+        || std.bytes.load_u32_le(b, 56).to_u64() != RING { fail .Foreign }
+    let copy = Epoch { store, generation: std.bytes.load_u64_le(b, 16), capacity: capacity.to_u32() }
+    .Some(copy)
+}
+
+priv fn epoch(rides: Extent, mode: MountMode, mut b: [u8]) -> Epoch needs { Blocks } fails { Error } {
+    let best: Option<Epoch> = .None
+    for i in 0..2 {
+        Blocks.read(rides.start + i.to_u32(), mut b)?
+        let .Some(copy) = epoch_copy(rides, b)? else {
+            if mode == .Append { fail .Corrupt }
+            continue
+        }
+        if mode == .Append && (copy.generation == 0 || !zero(b[60..508])) { fail .Corrupt }
+        if best is .Some(previous) {
+            if mode == .Append && previous != copy { fail .Corrupt }
+            if previous.generation > copy.generation { continue }
+            if previous.generation == copy.generation && previous != copy { fail .Corrupt }
+        }
+        best = .Some(copy)
+    }
+    let .Some(current) = best else { fail .Corrupt }
+    current
+}
+
+priv fn belongs(b: [u8], store: u64) -> bool {
+    b[0..4] == b"SLOG" && std.bytes.load_u64_le(b, 8) == store && sealed(b)
+}
+
+@derive(Copy)
+priv struct Checkpoint {
+    priv sequence: u64 = 0,
+    priv head: u32 = 0,
+}
+
+priv fn checkpoint(rides: Extent, current: Epoch, mode: MountMode, mut b: [u8]) -> Checkpoint needs { Blocks } fails { Error } {
+    let ring: [Checkpoint; 8] = [Checkpoint {}; 8]
+    let newest: u64 = 0
+    for i in 0..RING {
+        Blocks.read(rides.start + 2 + i.to_u32(), mut b)?
+        if !belongs(b, current.store) { continue }
+        let sequence = std.bytes.load_u64_le(b, 16)
+        let head = std.bytes.load_u64_le(b, 24)
+        if b[4] != 2 || b[5] != 2 || std.bytes.load_u16_le(b, 6) != 400 || sequence % RING != i
+            || head > current.capacity.to_u64() { fail .Corrupt }
+        if mode == .Append {
+            if !zero(b[432..508]) { fail .Corrupt }
+            let _ = resume(b[32..432], rides.start + DATA, current, head.to_u32(), mode)?
+        }
+        ring[i] = Checkpoint { sequence, head: head.to_u32() }
+        newest = std.num.max(newest, sequence)
+    }
+    if newest < RING { fail .Corrupt }
+    let best = ring[newest % RING]
+    let later = best.head
+    let required = match mode { .Read => RING - 1, .Append => RING }
+    for age in 1..required {
+        let earlier = ring[(newest - age) % RING]
+        if earlier.sequence != newest - age || earlier.head > later || later - earlier.head > REPLAY {
+            fail .Corrupt
+        }
+        later = earlier.head
+    }
+
+    Blocks.read(rides.start + 2 + (newest % RING).to_u32(), mut b)?
+    if !belongs(b, current.store) || b[4] != 2 || b[5] != 2 || std.bytes.load_u16_le(b, 6) != 400
+        || std.bytes.load_u64_le(b, 16) != newest
+        || std.bytes.load_u64_le(b, 24) != best.head.to_u64() { fail .Corrupt }
+    best
+}
+
+priv fn record(c: Catalog, index: u32, mut b: [u8]) -> Option<vana.record.Entry> needs { Blocks } fails { Error } {
+    Blocks.read(c.data + index, mut b)?
+    if !belongs(b, c.store) { return .None }
+    .Some(payload(b, index)?)
+}
+
+priv fn payload(b: [u8], index: u32) -> vana.record.Entry fails { Error } {
+    if b[4] != 3 || b[5] != 2 || std.bytes.load_u16_le(b, 6) != 256
+        || std.bytes.load_u64_le(b, 16) != index.to_u64() { fail .Corrupt }
+    vana.record.decode(b[32..288]) ?? fail .Corrupt
+}
+
+priv fn boundary(scan: Replay, saved: Checkpoint, mut b: [u8]) needs { Blocks } fails { Error } {
+    if saved.head == 0 { return }
+    let .Some(entry) = record(scan.catalog, saved.head - 1, mut b)? else { fail .Corrupt }
+    if !zero(b[288..508]) || std.bytes.load_u64_le(b, 24) != saved.sequence - 1 { fail .Corrupt }
+    if scan.catalog.open is .Some(ride) {
+        if entry.ride_id != ride.ride_id || entry.active_ms != ride.active_ms
+            || entry.sequence != scan.sequence - 1 || (entry.kind == .Start) != (entry.sequence == 0)
+            || (entry.kind == .Samples && scan.sampled_ms != entry.active_ms) || terminal(entry.kind) { fail .Corrupt }
+    } else {
+        let .Some(last) = scan.catalog.last else { fail .Corrupt }
+        if entry.ride_id != last.ride_id || entry.active_ms != last.active_ms
+            || entry.sequence == 0 || entry.sequence >= saved.head || !terminal(entry.kind)
+            || last.recovered != (entry.kind == .Recovered) || last.full != (entry.kind == .Full) { fail .Corrupt }
+        let .Some(prior) = record(scan.catalog, saved.head - 2, mut b)? else { fail .Corrupt }
+        if prior.ride_id != entry.ride_id || prior.sequence != entry.sequence - 1
+            || prior.active_ms > entry.active_ms || terminal(prior.kind) { fail .Corrupt }
+    }
+}
+
+/// At most 77 reads: two tables, two superblocks, eight ring slots,
+/// the selected checkpoint, then two checkpoint intervals. A hole with
+/// later records or a missing intervening checkpoint is never a clean end.
+pub fn inspect() -> Catalog needs { Blocks } fails { Error } {
+    let log = mount(.Read)?
+    log.scan.catalog
+}
+
+priv fn probe_end(head: u32, capacity: u32) -> u32 {
+    std.num.min(capacity, head.saturating_add(2 * REPLAY))
+}
+
+priv fn mount(mode: MountMode) -> Log needs { Blocks } fails { Error } {
+    let rides = volume(mode)?
+    let b: [u8; 512] = [0; 512]
+    let current = epoch(rides, mode, mut b)?
+    let saved = checkpoint(rides, current, mode, mut b)?
+    let scan = resume(b[32..432], rides.start + DATA, current, saved.head, mode)?
+    if mode == .Append { boundary(scan, saved, mut b)? }
+    let end = probe_end(saved.head, current.capacity)
+    let target: Option<u32> = .None
+    for offset in 0..(end - saved.head).to_u64() {
+        let index = saved.head + offset.to_u32()
+        let .Some(entry) = record(scan.catalog, index, mut b)? else {
+            if mode == .Append {
+                check_free(b, index, scan.catalog, saved)?
+                if index == scan.catalog.slots { target = .Some(sector_fingerprint(b)) }
+            }
+            continue
+        }
+        if mode == .Append && !zero(b[288..508]) { fail .Corrupt }
+        if index != scan.catalog.slots || offset >= REPLAY.to_u64()
+            || std.bytes.load_u64_le(b, 24) != saved.sequence { fail .Corrupt }
+        accept(mut scan, entry)?
+        scan.catalog.slots += 1
+    }
+    scan.catalog.limit = scan.catalog.slots
+    scan.catalog.sectors = rides.sectors
+    Log { scan, saved, target, checked: end }
+}
+
+/// Read one zero-based, committed 256-byte slot. No bytes escape on error.
+pub fn Catalog.read(catalog: Catalog, index: u32, mut out: [u8]) needs { Blocks } fails { Error } {
+    if out.len() != 256 || index >= catalog.limit { fail .Range }
+    let b: [u8; 512] = [0; 512]
+    if record(catalog, index, mut b)?.is_none() { fail .Corrupt }
+    let _ = std.slice.copy_bytes(mut out, b[32..288])
+}
+
+pub fn Catalog.entry(catalog: Catalog, index: u32) -> vana.record.Entry needs { Blocks } fails { Error } {
+    if index >= catalog.limit { fail .Range }
+    let b: [u8; 512] = [0; 512]
+    record(catalog, index, mut b)? ?? fail .Corrupt
+}

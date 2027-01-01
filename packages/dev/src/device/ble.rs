@@ -2,7 +2,12 @@
 //! client cannot raise the link's security on its own. Each report carries
 //! the link's key size: 0 means unencrypted.
 
+mod companion;
+mod sensor;
+mod usb_pair;
+
 use std::future::Future;
+use std::io::Read as _;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -23,6 +28,10 @@ const PAIR: Duration = Duration::from_secs(40);
 const LEAVE: Duration = Duration::from_secs(5);
 const REMINDER: Duration = Duration::from_secs(45);
 const PHONE_FRAME: usize = 256;
+// A 251-byte data packet also carries the L2CAP header and SDU length.
+const PHONE_PIECE: usize = 251 - 4 - 2;
+const MAX_BODY: usize = 4 * 1024 * 1024;
+const HTTP_MTU: u16 = 512;
 const METHODS: &[&str] = &["GET", "HEAD", "PUT", "POST", "DELETE", "OPTIONS"];
 const CHARACTERISTICS: &[(&str, &str)] = &[("0002", "psm"), ("0003", "revision"), ("0004", "ack")];
 
@@ -31,7 +40,20 @@ pub const USAGE: &str = "  ble-security STEP          refused | pair [--forget-f
                              --address-type random|public)
   ble-http METHOD PATH [BODY|@FILE]...
                              HTTP over the bonded, encrypted L2CAP channel as the phone sends it
-                             (--piece N, --mtu N, --timeout S, --body, --keep, --adapters)";
+                             (--piece N, --mtu N, --timeout S, --body, --keep, --adapters)
+  ble-http --usb-pair [--card|--library] METHOD PATH [BODY|@FILE]...
+                             Verify a fresh test peer over USB, send HTTP requests (bodies up to
+                             4 MiB), and remove the temporary pairing afterwards. Defaults to RAM
+                             (PHONE OPEN); --card opens eMMC (PHONE OPEN CARD) for card rides,
+                             /api/course and /api/workouts. --library includes internal flash rides
+  ble-http --usb-pair --companion [--library|--card [recent|id]]
+                             One native sync pass over JSON lines on stdin and stdout.
+                             --card offers the latest eMMC ride, recent offers up to 32, id selects one
+                             --library offers up to 32 rides per durable journal, newest first
+  ble-sensor hr|csc          Advertise one temporary public HR (180D/2A37) or CSC (1816/2A5B)
+                             test peripheral, connect the C606 over USB, send deterministic
+                             notifications, verify BLE SENSOR STATUS and RIDE STATUS, and disconnect
+                             (--timeout S). Add --battery PCT to expose 180F/2A19 and check the read";
 
 fn sync_service() -> Uuid {
     Uuid::parse_str(SYNC_SERVICE).expect("the sync service is a UUID")
@@ -65,10 +87,10 @@ async fn peer(adapter: &Adapter, args: &mut Args, limit: Duration) -> Result<(Pe
             .map_err(|_| format!("{address} is not a Bluetooth address"))?;
         return Ok((Peer { address, kind }, "address"));
     }
-    Ok((discover(adapter, limit).await?, "service"))
+    Ok((discover(adapter, limit, None).await?, "service"))
 }
 
-async fn discover(adapter: &Adapter, limit: Duration) -> Result<Peer> {
+async fn discover(adapter: &Adapter, limit: Duration, target: Option<Address>) -> Result<Peer> {
     let service = sync_service();
     let filter = bluer::DiscoveryFilter {
         transport: bluer::DiscoveryTransport::Le,
@@ -90,6 +112,9 @@ async fn discover(adapter: &Adapter, limit: Duration) -> Result<Peer> {
         async {
             loop {
                 for address in adapter.device_addresses().await.unwrap_or_default() {
+                    if target.is_some_and(|target| target != address) {
+                        continue;
+                    }
                     let Ok(device) = adapter.device(address) else {
                         continue;
                     };
@@ -488,7 +513,7 @@ async fn security(mut args: Args) -> Result<ExitCode> {
         json!({"step": step, "device": peer.address.to_string(), "service": SYNC_SERVICE});
     if forget_first {
         report["forgot"] = json!(adapter.remove_device(peer.address).await.is_ok());
-        peer = discover(&adapter, DISCOVERY).await?;
+        peer = discover(&adapter, DISCOVERY, None).await?;
     }
     if step == "pair" {
         let paired = pair(&session, &adapter, peer).await?;
@@ -528,7 +553,24 @@ async fn security(mut args: Args) -> Result<ExitCode> {
     })
 }
 
-fn requests(words: &[String]) -> Result<Vec<(String, String, Vec<u8>)>> {
+type Request = (String, String, Vec<u8>);
+
+fn read_body(path: &str) -> Result<Vec<u8>> {
+    if path.is_empty() {
+        return Err("expected a file path after @".into());
+    }
+    let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BODY as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{path}: {e}"))?;
+    if bytes.len() > MAX_BODY {
+        return Err(format!("{path}: request body exceeds {MAX_BODY} bytes"));
+    }
+    Ok(bytes)
+}
+
+fn requests(words: &[String]) -> Result<Vec<Request>> {
     let mut found = Vec::new();
     let mut words = words.iter().peekable();
     while let Some(method) = words.next() {
@@ -536,10 +578,13 @@ fn requests(words: &[String]) -> Result<Vec<(String, String, Vec<u8>)>> {
         let path = words.next().filter(|_| METHODS.contains(&method.as_str()));
         let path = path.ok_or_else(|| format!("expected METHOD PATH, got {method}"))?;
         let body = match words.next_if(|word| !METHODS.contains(&word.to_uppercase().as_str())) {
-            Some(file) if file.starts_with('@') => {
-                std::fs::read(&file[1..]).map_err(|e| format!("{}: {e}", &file[1..]))?
+            Some(file) if file.starts_with('@') => read_body(&file[1..])?,
+            Some(text) => {
+                if text.len() > MAX_BODY {
+                    return Err(format!("request body exceeds {MAX_BODY} bytes"));
+                }
+                text.as_bytes().to_vec()
             }
-            Some(text) => text.as_bytes().to_vec(),
             None => Vec::new(),
         };
         found.push((method, path.clone(), body));
@@ -563,42 +608,67 @@ fn request_bytes(method: &str, path: &str, body: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn sdus(request: &[u8], piece: usize) -> (usize, Vec<Vec<u8>>) {
-    let parts: Vec<&[u8]> = request.chunks(PHONE_FRAME - 2).collect();
+fn phone_frames(request: &[u8]) -> Vec<u8> {
     let mut wire = Vec::new();
-    for part in &parts {
+    for part in request.chunks(PHONE_FRAME - 2) {
         wire.extend((part.len() as u16).to_le_bytes());
-        wire.extend(*part);
+        wire.extend(part);
     }
-    (
-        parts.len(),
-        wire.chunks(piece).map(<[u8]>::to_vec).collect(),
-    )
+    wire
 }
 
-fn take_frame(stream: &[u8]) -> Option<(Vec<u8>, usize)> {
+fn take_frame(stream: &[u8]) -> Option<&[u8]> {
     let length = usize::from(u16::from_le_bytes([*stream.first()?, *stream.get(1)?]));
-    let frame = stream.get(2..2 + length)?;
-    Some((frame.to_vec(), 2 + length))
+    stream.get(..2 + length)
 }
 
 struct Channel {
     channel: SeqPacket,
-    stream: Vec<u8>,
     sent: usize,
     received: usize,
     reply: Duration,
 }
 
 impl Channel {
-    async fn frame(&mut self) -> Result<Vec<u8>> {
-        loop {
-            if let Some((frame, used)) = take_frame(&self.stream) {
-                self.stream.drain(..used);
-                self.received += 1;
-                return Ok(frame);
+    fn new(channel: SeqPacket, reply: Duration) -> Self {
+        Self {
+            channel,
+            sent: 0,
+            received: 0,
+            reply,
+        }
+    }
+
+    async fn transfer(
+        &mut self,
+        wire: &[u8],
+        piece: usize,
+        mut receive: impl FnMut(&[u8]) -> Result<()>,
+    ) -> Result<Duration> {
+        for sdu in wire.chunks(piece) {
+            let sent = within(self.reply, "the request's send", self.channel.send(sdu))
+                .await?
+                .map_err(|e| format!("send: {e}"))?;
+            if sent != sdu.len() {
+                return Err("short L2CAP send".into());
             }
-            let mut buffer = vec![0; 4096];
+        }
+        let started = Instant::now();
+        let mut stream = Vec::new();
+        let mut buffer = vec![0; 4096];
+        loop {
+            while let Some(frame) = take_frame(&stream) {
+                self.received += 1;
+                receive(frame)?;
+                let used = frame.len();
+                stream.drain(..used);
+                if used == 2 {
+                    if !stream.is_empty() {
+                        return Err(format!("{} bytes after the end frame", stream.len()));
+                    }
+                    return Ok(started.elapsed());
+                }
+            }
             let read = within(
                 self.reply,
                 "the device's response frame",
@@ -609,7 +679,7 @@ impl Channel {
             if read == 0 {
                 return Err("the device closed the channel".into());
             }
-            self.stream.extend(&buffer[..read]);
+            stream.extend(&buffer[..read]);
         }
     }
 
@@ -618,26 +688,16 @@ impl Channel {
         request: &[u8],
         piece: usize,
     ) -> Result<(Vec<u8>, usize, Duration)> {
-        let (frames, pieces) = sdus(request, piece);
-        self.sent += frames;
-        for sdu in &pieces {
-            within(self.reply, "the request's send", self.channel.send(sdu))
-                .await?
-                .map_err(|e| format!("send: {e}"))?;
-        }
-        let started = Instant::now();
+        let wire = phone_frames(request);
+        self.sent += request.len().div_ceil(PHONE_FRAME - 2);
         let mut response = Vec::new();
-        loop {
-            let frame = self.frame().await?;
-            if frame.is_empty() {
-                break;
-            }
-            response.extend(frame);
-        }
-        if !self.stream.is_empty() {
-            return Err(format!("{} bytes after the end frame", self.stream.len()));
-        }
-        Ok((response, pieces.len(), started.elapsed()))
+        let took = self
+            .transfer(&wire, piece, |frame| {
+                response.extend_from_slice(&frame[2..]);
+                Ok(())
+            })
+            .await?;
+        Ok((response, wire.len().div_ceil(piece), took))
     }
 }
 
@@ -664,15 +724,54 @@ fn number<T: std::str::FromStr>(args: &mut Args, name: &str, default: T) -> Resu
         .map(|value| value.unwrap_or(default))
 }
 
-async fn http(mut args: Args) -> Result<ExitCode> {
-    if args.take_flag("adapters") {
+struct Http {
+    piece: usize,
+    mtu: u16,
+    reply: Duration,
+    whole: bool,
+}
+
+fn check_usb_pair_flags(args: &Args, usb_pair: bool, companion: bool) -> Result<()> {
+    if companion && !usb_pair {
+        return Err("--companion requires --usb-pair".into());
+    }
+    if !usb_pair
+        && args
+            .words
+            .iter()
+            .any(|word| matches!(word.split('=').next(), Some("--card" | "--library")))
+    {
+        return Err("--card and --library require --usb-pair".into());
+    }
+    Ok(())
+}
+
+async fn http(
+    mut args: Args,
+    paths: &Paths,
+    lock: &usb::DeviceLock,
+    port: Option<&str>,
+) -> Result<ExitCode> {
+    let usb_pair = args.take_flag("usb-pair");
+    let companion = args.take_flag("companion");
+    check_usb_pair_flags(&args, usb_pair, companion)?;
+    if !usb_pair && args.take_flag("adapters") {
         say(adapters());
         return Ok(ExitCode::SUCCESS);
     }
-    let piece = number(&mut args, "piece", 48usize)?.max(1);
-    let mtu = number(&mut args, "mtu", 512u16)?;
-    let reply = Duration::from_secs_f64(number(&mut args, "timeout", 20.0f64)?.max(0.1));
-    let whole = args.take_flag("body");
+    let http = Http {
+        piece: number(&mut args, "piece", PHONE_PIECE)?.max(1),
+        mtu: number(&mut args, "mtu", HTTP_MTU)?,
+        reply: Duration::try_from_secs_f64(number(&mut args, "timeout", 20.0f64)?)
+            .map_err(|_| "invalid --timeout")?
+            .max(Duration::from_millis(100)),
+        whole: args.take_flag("body"),
+    };
+    let mode = if usb_pair {
+        Some(usb_pair::mode(&args, &http, companion)?)
+    } else {
+        None
+    };
     let keep = args.take_flag("keep");
     let session = bluer::Session::new()
         .await
@@ -685,29 +784,48 @@ async fn http(mut args: Args) -> Result<ExitCode> {
         .set_powered(true)
         .await
         .map_err(|e| format!("{}: {e}", adapter.name()))?;
+    if let Some(mode) = mode {
+        let port = lock.port(port, paths)?;
+        return usb_pair::run(&session, &adapter, &port, http, mode).await;
+    }
     let (peer, found_by) = peer(&adapter, &mut args, Duration::from_secs(15)).await?;
     let requests = requests(&args.rest()?)?;
     let _agent = agent(&session).await?;
     let started = Instant::now();
-    let opened = open(peer, SecurityLevel::High, PSM, 0, Some(mtu)).await?;
+    let opened = open(peer, SecurityLevel::High, PSM, 0, Some(http.mtu)).await?;
     say(
         json!({"device": peer.address.to_string(), "found_by": found_by, "connect_ms": started.elapsed().as_millis()}),
     );
-    let mut channel = Channel {
-        channel: opened,
-        stream: Vec::new(),
-        sent: 0,
-        received: 0,
-        reply,
-    };
+    let code = send(opened, http, &requests, say).await;
+    if !keep {
+        say(json!({ "left": leave(&adapter, peer).await }));
+    }
+    Ok(code)
+}
+
+impl Http {
+    fn request_piece(&self, mtu: Option<usize>) -> usize {
+        self.piece.min(mtu.filter(|&n| n > 0).unwrap_or(48))
+    }
+}
+
+async fn send(
+    opened: SeqPacket,
+    http: Http,
+    requests: &[Request],
+    mut emit: impl FnMut(Value),
+) -> ExitCode {
+    let piece = http.request_piece(opened.send_mtu().ok());
+    let mut channel = Channel::new(opened, http.reply);
     let mut code = ExitCode::SUCCESS;
-    for (method, path, body) in &requests {
+    for (method, path, body) in requests {
         let mut report = json!({ "request": format!("{method} {path}") });
         if !body.is_empty() {
             report["request_body_bytes"] = json!(body.len());
         }
         let frames =
             |channel: &Channel| json!({"sent": channel.sent, "received": channel.received});
+        let start = Instant::now();
         let (response, sdus, took) = match channel
             .exchange(&request_bytes(method, path, body), piece)
             .await
@@ -716,11 +834,13 @@ async fn http(mut args: Args) -> Result<ExitCode> {
             Err(error) => {
                 report["error"] = json!(error);
                 report["frames"] = frames(&channel);
-                say(report);
+                emit(report);
                 code = ExitCode::FAILURE;
                 break;
             }
         };
+        report["total_ms"] = json!(start.elapsed().as_millis());
+        report["piece"] = json!(piece);
         let split = response.windows(4).position(|w| w == b"\r\n\r\n");
         let (head, body) = match split {
             Some(at) => (&response[..at], &response[at + 4..]),
@@ -735,27 +855,24 @@ async fn http(mut args: Args) -> Result<ExitCode> {
         report["body_sha256"] = json!(hex(&Sha256::digest(body)));
         report["ms"] = json!(took.as_millis());
         report["frames"] = frames(&channel);
-        if whole || body.len() <= 600 {
+        if http.whole || body.len() <= 600 {
             report["body"] = json!(String::from_utf8_lossy(body));
         }
-        say(report);
+        emit(report);
     }
-    drop(channel);
-    if !keep {
-        say(json!({ "left": leave(&adapter, peer).await }));
-    }
-    Ok(code)
+    code
 }
 
-pub fn run(paths: &Paths, op: &str, args: Args) -> Result<ExitCode> {
-    let _lock = usb::DeviceLock::acquire(paths)?;
+pub fn run(paths: &Paths, op: &str, args: Args, port: Option<&str>) -> Result<ExitCode> {
+    let lock = usb::DeviceLock::acquire(paths)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("tokio: {e}"))?;
     match op {
         "ble-security" => runtime.block_on(security(args)),
-        _ => runtime.block_on(http(args)),
+        "ble-sensor" => runtime.block_on(sensor::run(args, paths, &lock, port)),
+        _ => runtime.block_on(http(args, paths, &lock, port)),
     }
 }
 
@@ -792,26 +909,167 @@ mod tests {
         assert!(requests(&[]).is_err());
     }
 
+    fn check_frames(request: &[u8]) {
+        let wire = phone_frames(request);
+        assert_eq!(wire.len(), request.len() + 2 * request.len().div_ceil(254));
+        let mut wire = wire.as_slice();
+        let mut read = Vec::new();
+        while let Some(frame) = take_frame(wire) {
+            assert!((3..=PHONE_FRAME).contains(&frame.len()));
+            read.extend_from_slice(&frame[2..]);
+            wire = &wire[frame.len()..];
+        }
+        assert!(wire.is_empty());
+        assert_eq!(read, request);
+    }
+
+    #[test]
+    fn phone_request_fragments_follow_the_send_mtu_and_piece_limit() {
+        let mut http = Http {
+            piece: PHONE_FRAME,
+            mtu: 23,
+            reply: Duration::from_secs(1),
+            whole: false,
+        };
+        assert_eq!(http.request_piece(None), 48);
+        assert_eq!(http.request_piece(Some(0)), 48);
+        assert_eq!(http.request_piece(Some(23)), 23);
+        assert_eq!(http.request_piece(Some(512)), PHONE_FRAME);
+        http.piece = PHONE_PIECE;
+        assert_eq!(http.request_piece(Some(256)), 245);
+        http.piece = 17;
+        assert_eq!(http.request_piece(Some(512)), 17);
+    }
+
     #[test]
     fn a_request_travels_in_phone_frames_split_into_pieces_and_reads_back() {
         let request = request_bytes("PUT", "/api/wifi", &[b'x'; 300]);
         assert!(request.starts_with(b"PUT /api/wifi HTTP/1.1\r\nHost: vana\r\nContent-Length: 300\r\nContent-Type: application/json\r\n\r\n"));
-        let (frames, pieces) = sdus(&request, 48);
-        assert_eq!(frames, request.len().div_ceil(254));
-        assert!(pieces.iter().all(|piece| piece.len() <= 48));
-        let mut wire: Vec<u8> = pieces.concat();
-        let mut read = Vec::new();
-        while let Some((frame, used)) = take_frame(&wire) {
-            read.extend(frame);
-            wire.drain(..used);
-        }
-        assert!(wire.is_empty());
-        assert_eq!(read, request);
+        check_frames(&request);
         assert_eq!(
             take_frame(&[3, 0, 1]),
             None,
             "a frame waits for all its bytes"
         );
+    }
+
+    fn gpx_track(points: usize) -> String {
+        use std::fmt::Write as _;
+
+        let mut gpx = String::from(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><gpx version=\"1.1\"><trk><trkseg>",
+        );
+        for i in 0..points {
+            write!(
+                gpx,
+                "<trkpt lat=\"-33.{:06}\" lon=\"-70.{:06}\"><ele>620.5</ele></trkpt>",
+                300_000 + i,
+                600_000 + i
+            )
+            .unwrap();
+        }
+        gpx.push_str("</trkseg></trk></gpx>");
+        gpx
+    }
+
+    #[test]
+    fn course_uploads_preserve_gpx_and_enforce_body_limits() {
+        let dir = std::env::temp_dir().join(format!("ble-http-body-{}", crate::nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let gpx = gpx_track(4_000);
+        assert!(gpx.len() > 200_000 && gpx.len() < MAX_BODY);
+        let gpx_path = dir.join("course.gpx");
+        std::fs::write(&gpx_path, &gpx).unwrap();
+
+        let exact_path = dir.join("exact.bin");
+        std::fs::write(&exact_path, vec![b'a'; MAX_BODY]).unwrap();
+        let over_path = dir.join("over.bin");
+        std::fs::write(&over_path, vec![b'b'; MAX_BODY + 1]).unwrap();
+
+        let parsed = requests(&[
+            "PUT".into(),
+            "/api/course".into(),
+            format!("@{}", gpx_path.display()),
+            "GET".into(),
+            "/api/course".into(),
+        ])
+        .unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].0, "PUT");
+        assert_eq!(parsed[0].1, "/api/course");
+        assert_eq!(parsed[0].2, gpx.as_bytes());
+        assert!(parsed[1].2.is_empty());
+
+        check_frames(&request_bytes("PUT", "/api/course", &parsed[0].2));
+
+        let put = |body: String| requests(&["PUT".into(), "/api/course".into(), body]);
+        let exact = put(format!("@{}", exact_path.display())).unwrap();
+        assert_eq!(exact[0].2.len(), MAX_BODY);
+        for body in [
+            format!("@{}", over_path.display()),
+            "x".repeat(MAX_BODY + 1),
+        ] {
+            assert!(put(body).unwrap_err().contains(&MAX_BODY.to_string()));
+        }
+        assert!(put("@".into()).is_err());
+        assert!(put(format!("@{}", dir.join("missing.gpx").display())).is_err());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn card_and_companion_flags_require_usb_pair() {
+        let check = |words: &[&str], usb_pair, companion| {
+            let args = Args {
+                words: words.iter().map(|s| s.to_string()).collect(),
+            };
+            check_usb_pair_flags(&args, usb_pair, companion)
+        };
+        assert!(check(&["GET", "/api/course"], false, false).is_ok());
+        assert!(check(&["--library"], true, true).is_ok());
+        assert!(check(&["--library"], false, false).is_err());
+        assert!(check(&["--library=recent"], false, false).is_err());
+        assert!(check(&["--card", "GET", "/api/course"], true, false).is_ok());
+        assert!(check(&["--card", "GET", "/api/course"], false, false).is_err());
+        assert!(check(&["--card=recent", "GET", "/api/course"], false, false).is_err());
+        assert!(check(&[], false, true).is_err());
+    }
+
+    #[tokio::test]
+    async fn channel_exchange_streams_a_multi_frame_gpx_upload() {
+        use std::os::{fd::IntoRawFd, unix::net::UnixDatagram};
+
+        let (host, peer) = UnixDatagram::pair().unwrap();
+        host.set_nonblocking(true).unwrap();
+        // SAFETY: transfer ownership of a live nonblocking packet socket.
+        let socket = unsafe { SeqPacket::from_raw_fd(host.into_raw_fd()).unwrap() };
+        let mut channel = Channel::new(socket, Duration::from_secs(5));
+
+        let request = request_bytes("PUT", "/api/course", gpx_track(500).as_bytes());
+        let expected_wire = phone_frames(&request);
+        let piece = 23;
+        let expected_sdus = expected_wire.len().div_ceil(piece);
+        let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{\"loaded\":true}";
+        let reply_frame = phone_frames(reply);
+
+        let server = std::thread::spawn(move || {
+            let mut received = Vec::new();
+            let mut buf = [0u8; 64];
+            for _ in 0..expected_sdus {
+                let n = peer.recv(&mut buf).unwrap();
+                received.extend_from_slice(&buf[..n]);
+            }
+            peer.send(&reply_frame).unwrap();
+            peer.send(&[0, 0]).unwrap();
+            received
+        });
+
+        let (response, sdus, _) = channel.exchange(&request, piece).await.unwrap();
+        let received = server.join().unwrap();
+        assert_eq!(sdus, expected_sdus);
+        assert_eq!(received, expected_wire);
+        assert_eq!(response, reply);
     }
 
     #[test]

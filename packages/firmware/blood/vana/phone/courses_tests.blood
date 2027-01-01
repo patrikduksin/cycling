@@ -1,0 +1,375 @@
+namespace vana.phone
+
+@derive(Copy, Eq)
+priv enum CourseCardMode { Ready, BlankFiles, NoFiles, Absent, SplitReplica }
+
+@derive(Copy, Eq)
+priv enum WriteCut { Clean, FailIo, Torn, BadReadback }
+
+priv struct CourseDisk {
+    bytes: Vec<u8>,
+    sector_count: u32,
+    writes: u32 = 0,
+    cut_at: u32 = 0,
+    cut: WriteCut = .Clean,
+    read_fail: Option<u32> = .None,
+    bad_readback: bool = false,
+}
+
+priv service CourseProbe {
+    fn writes() -> u32
+    fn arm_write(after: u32, cut: WriteCut)
+    fn arm_read_fail(sector: Option<u32>)
+    fn flip_vcrs() -> bool
+}
+
+priv fn make_course_disk(mode: CourseCardMode) -> std.sync.Mutex<CourseDisk> {
+    if mode == .Absent {
+        return std.sync.Mutex.new(CourseDisk { bytes: [], sector_count: 0 })
+    }
+    let image = fixtures.card(b"VW")
+    let base: u64 = 100 * 512
+    match mode {
+        .Ready => {
+            image[base + 24] = 9
+            image[base + 32] = 1
+            let crc = std.hash.crc32(image[base..base + 508])
+            std.bytes.store_u32_le_slice(mut image, base + 508, crc)
+        },
+        .BlankFiles => {
+            std.slice.fill(mut image[base..], 0)
+        },
+        .NoFiles => {
+            for copy in [0u64, 512] {
+                std.slice.fill(mut image[copy + 64..copy + 508], 0)
+                std.bytes.store_u16_le_slice(mut image, copy + 18, 0)
+                let crc = std.hash.crc32(image[copy..copy + 508])
+                std.bytes.store_u32_le_slice(mut image, copy + 508, crc)
+            }
+        },
+        .SplitReplica => {
+            image[base + 24] = 9
+            image[base + 32] = 1
+            let crc = std.hash.crc32(image[base..base + 508])
+            std.bytes.store_u32_le_slice(mut image, base + 508, crc)
+            image[512 + 17] ^= 1
+        },
+        .Absent => {},
+    }
+    let count = (image.len() / 512).to_u32()
+    std.sync.Mutex.new(CourseDisk { bytes: move image, sector_count: count })
+}
+
+priv layer CourseCard(mode: CourseCardMode): vana.card.Blocks, vana.card.Write, CourseProbe {
+    let disk: std.sync.Mutex<CourseDisk> = make_course_disk(mode)
+    fn sectors() -> u32 { disk.with({ d => d.sector_count }) }
+    fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
+        let failed = disk.with({ mut d =>
+            if sector >= d.sector_count || out.len() != 512 { return true }
+            if d.read_fail == .Some(sector) { return true }
+            let at = sector.to_u64() * 512
+            for i in 0..512 { out[i] = d.bytes[at + i] }
+            if d.bad_readback && sector >= 164 {
+                out[0] ^= 1
+                d.bad_readback = false
+            }
+            false
+        })
+        if failed { fail .Io }
+    }
+    fn write(sector: u32, data: [u8]) fails { vana.card.Error } {
+        let failed = disk.with({ mut d =>
+            if sector >= d.sector_count || data.len() != 512 { return true }
+            d.writes += 1
+            let hit = if d.writes == d.cut_at { d.cut } else { WriteCut.Clean }
+            d.bad_readback = hit == .BadReadback
+            if hit == .FailIo { return true }
+            let at = sector.to_u64() * 512
+            let n: u64 = if hit == .Torn { 48 } else { 512 }
+            for i in 0..n { d.bytes[at + i] = data[i] }
+            hit == .Torn
+        })
+        if failed { fail .Io }
+    }
+    fn writes() -> u32 { disk.with({ d => d.writes }) }
+    fn arm_write(after: u32, cut: WriteCut) {
+        disk.with({ mut d =>
+            d.cut_at = d.writes + after + 1
+            d.cut = cut
+        })
+    }
+    fn arm_read_fail(sector: Option<u32>) { disk.with({ mut d => d.read_fail = sector }) }
+    fn flip_vcrs() -> bool {
+        disk.with({ mut d =>
+            for s in 164u64..d.sector_count.to_u64() {
+                let at = s * 512
+                if d.bytes[at..at + 4] == b"VCRS" {
+                    d.bytes[at + 12] ^= 1
+                    return true
+                }
+            }
+            false
+        })
+    }
+}
+
+priv fn make_vcrs(name: [u8], points: [(i32, i32)]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(38 + points.len() * 8)
+    out.push_bytes(b"VCRS")
+    out.push_byte(2)
+    out.push_byte(34)
+    out.push_byte(8)
+    out.push_byte(name.len().to_u8())
+    out.push_u16_le(points.len().to_u16())
+    out.push_bytes(name)
+    for _ in name.len()..24 { out.push_byte(0) }
+    for (lat, lon) in points {
+        out.push_u32_le(lat.to_u32())
+        out.push_u32_le(lon.to_u32())
+    }
+    let crc = std.hash.crc32(out)
+    out.push_u32_le(crc)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv const RUST_VCRS: [u8; 62] = [
+    86, 67, 82, 83, 2, 34, 8, 6, 3, 0, 84, 69, 83, 84, 45, 49,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 186, 60, 220, 240, 170, 73, 107, 0, 186, 60, 220, 16, 85, 182, 148,
+    80, 0, 61, 220, 16, 85, 182, 148, 5, 196, 113, 102,
+]
+
+priv fn check_reply(reply: (u16, str), status: u16, body: str) {
+    assert reply.0 == status && reply.1 == body
+}
+
+test "phone course put, read, replace and delete match Rust JSON and clear stale turns" {
+    provide { CourseCard(.Ready) } {
+        check_reply(read_course(), 200, "{\"store\":\"kept\",\"loaded\":false}")
+
+        let assert .Ok(_) = try write_plan_file(b"course-turns.dat", b"VTRN\x02stale")
+        let expected_first = "{\"store\":\"kept\",\"loaded\":true,\"name\":\"TEST-1\",\"points\":3,\"distance_m\":311}"
+        check_reply(put_course(RUST_VCRS), 200, expected_first)
+        check_reply(read_course(), 200, expected_first)
+        let assert .Err(.NotFound) = try vana.card.file_stat(b"course-turns.dat")
+        let assert .Ok(.Some(stored)) = try vana.card.read_kept("course.dat", vana.course.ENCODED_MAX)
+        assert stored.view_of() == RUST_VCRS[..]
+        let course = vana.course.Course.new()
+        assert course.load(stored) && course.view().total_m == 311
+
+        let assert .Ok(_) = try write_plan_file(b"course-turns.dat", b"VTRN\x02old")
+        let second = make_vcrs(
+            b"CERRO'S LOOP - V1.2_3456",
+            [(0, 0), (0, 0), (0, 9000)],
+        )
+        let expected_second = "{\"store\":\"kept\",\"loaded\":true,\"name\":\"CERRO'S LOOP - V1.2_3456\",\"points\":3,\"distance_m\":100}"
+        check_reply(put_course(second), 200, expected_second)
+        check_reply(read_course(), 200, expected_second)
+        let assert .Err(.NotFound) = try vana.card.file_stat(b"course-turns.dat")
+
+        // Empty name is valid in VCRS v2.
+        let unnamed = make_vcrs(b"", [(0, 0), (9000, 0)])
+        check_reply(put_course(unnamed), 200, "{\"store\":\"kept\",\"loaded\":true,\"name\":\"\",\"points\":2,\"distance_m\":100}")
+
+        let assert .Ok(_) = try write_plan_file(b"course-turns.dat", b"VTRN\x02again")
+        check_reply(delete_course(), 204, "")
+        check_reply(read_course(), 200, "{\"store\":\"kept\",\"loaded\":false}")
+        let assert .Err(.NotFound) = try vana.card.file_stat(b"course.dat")
+        let assert .Err(.NotFound) = try vana.card.file_stat(b"course-turns.dat")
+        let assert .Ok(.Some(today)) = try vana.card.read_kept("workouts/today.vw", 2)
+        assert today.view_of() == b"VW"
+
+        check_reply(delete_course(), 204, "")
+        let assert .Ok(_) = try write_plan_file(b"course-turns.dat", b"VTRN\x02orphan")
+        check_reply(delete_course(), 204, "")
+        let assert .Err(.NotFound) = try vana.card.file_stat(b"course-turns.dat")
+    }
+}
+
+test "phone course rejects empty, corrupt, bad-coordinate and zero-length uploads untouched" {
+    provide { CourseCard(.Ready) } {
+        let expected_first = "{\"store\":\"kept\",\"loaded\":true,\"name\":\"TEST-1\",\"points\":3,\"distance_m\":311}"
+        check_reply(put_course(RUST_VCRS), 200, expected_first)
+        let assert .Ok(_) = try write_plan_file(b"course-turns.dat", b"VTRN\x02keep")
+        let writes_before = CourseProbe.writes()
+
+        check_reply(put_course(b""), 400, "{\"error\":\"empty\"}")
+
+        let no_route = "{\"error\":\"no_route\",\"detail\":\"the file has no track or route of two points or more\"}"
+        let bad_coords = "{\"error\":\"coordinates\",\"detail\":\"a point of the track has no real latitude and longitude\"}"
+
+        check_reply(put_course(RUST_VCRS[..37]), 422, no_route)
+        check_reply(put_course(RUST_VCRS[..61]), 422, no_route)
+
+        let bad_crc = RUST_VCRS
+        bad_crc[61] ^= 1
+        check_reply(put_course(bad_crc), 422, no_route)
+
+        let bad_ver = RUST_VCRS
+        bad_ver[4] = 3
+        let crc_v = std.hash.crc32(bad_ver[..58])
+        std.bytes.store_u32_le_slice(mut bad_ver, 58, crc_v)
+        check_reply(put_course(bad_ver), 422, no_route)
+
+        let bad_name = make_vcrs(b"BAD\"NAME", [(0, 0), (9000, 0)])
+        check_reply(put_course(bad_name), 422, no_route)
+
+        let one_pt = make_vcrs(b"ONE", [(0, 0)])
+        check_reply(put_course(one_pt), 422, no_route)
+
+        let zero_len = make_vcrs(b"FLAT", [(1000, 2000), (1000, 2000)])
+        check_reply(put_course(zero_len), 422, no_route)
+
+        let oversized = Vec.filled<u8>(vana.course.ENCODED_MAX.to_u64() + 1, 0xab)
+        check_reply(put_course(oversized), 422, no_route)
+
+        let off_lat = make_vcrs(b"LAT", [(0, 0), (900000001, 0)])
+        check_reply(put_course(off_lat), 422, bad_coords)
+
+        let off_lon = make_vcrs(b"LON", [(0, -1800000001), (0, 0)])
+        check_reply(put_course(off_lon), 422, bad_coords)
+
+        assert CourseProbe.writes() == writes_before
+        check_reply(read_course(), 200, expected_first)
+        let assert .Ok(_) = try vana.card.file_stat(b"course-turns.dat")
+    }
+}
+
+test "phone course read reports damaged files and heals on replace or delete" {
+    provide { CourseCard(.Ready) } {
+        let assert .Ok(_) = try write_plan_file(b"course.dat", b"")
+        check_reply(read_course(), 200, "{\"store\":\"damaged\",\"loaded\":false}")
+
+        let assert .Ok(_) = try write_plan_file(b"course.dat", b"not a course")
+        check_reply(read_course(), 200, "{\"store\":\"damaged\",\"loaded\":false}")
+        check_reply(delete_course(), 204, "")
+
+        let oversized = Vec.filled<u8>(vana.course.ENCODED_MAX.to_u64() + 1, 0xab)
+        let assert .Ok(_) = try write_plan_file(b"course.dat", oversized)
+        check_reply(read_course(), 200, "{\"store\":\"damaged\",\"loaded\":false}")
+        check_reply(delete_course(), 204, "")
+        check_reply(read_course(), 200, "{\"store\":\"kept\",\"loaded\":false}")
+
+        let expected_first = "{\"store\":\"kept\",\"loaded\":true,\"name\":\"TEST-1\",\"points\":3,\"distance_m\":311}"
+        check_reply(put_course(RUST_VCRS), 200, expected_first)
+        assert CourseProbe.flip_vcrs()
+        check_reply(read_course(), 200, "{\"store\":\"damaged\",\"loaded\":false}")
+
+        check_reply(put_course(RUST_VCRS), 200, expected_first)
+        check_reply(read_course(), 200, expected_first)
+    }
+}
+
+test "phone course storage failures leave previous course and turns intact" {
+    let second = make_vcrs(b"SECOND", [(0, 0), (18000, 0)])
+    let first_reply = "{\"store\":\"kept\",\"loaded\":true,\"name\":\"TEST-1\",\"points\":3,\"distance_m\":311}"
+
+    provide { CourseCard(.Ready) } {
+        check_reply(put_course(RUST_VCRS), 200, first_reply)
+        let assert .Ok(_) = try write_plan_file(b"course-turns.dat", b"VTRN\x02keep")
+        let filler = Vec.filled<u8>(31 * 512, 7u8)
+        let assert .Ok(_) = try write_plan_file(b"filler.bin", filler)
+        check_reply(put_course(second), 507, "{\"error\":\"full\"}")
+        check_reply(read_course(), 200, first_reply)
+        let assert .Ok(_) = try vana.card.file_stat(b"course-turns.dat")
+    }
+
+    for (after, cut) in [(0u32, WriteCut.FailIo), (0u32, WriteCut.BadReadback), (2u32, WriteCut.Torn)] {
+        provide { CourseCard(.Ready) } {
+            check_reply(put_course(RUST_VCRS), 200, first_reply)
+            let assert .Ok(_) = try write_plan_file(b"course-turns.dat", b"VTRN\x02keep")
+            CourseProbe.arm_write(after, cut)
+            check_reply(put_course(second), 503, "{\"error\":\"storage\"}")
+            check_reply(read_course(), 200, first_reply)
+            let assert .Ok(_) = try vana.card.file_stat(b"course-turns.dat")
+        }
+    }
+
+    provide { CourseCard(.Ready) } {
+        check_reply(put_course(RUST_VCRS), 200, first_reply)
+        let assert .Ok(_) = try write_plan_file(b"course-turns.dat", b"VTRN\x02stale")
+        CourseProbe.arm_write(3, .FailIo)
+        let second_reply = "{\"store\":\"kept\",\"loaded\":true,\"name\":\"SECOND\",\"points\":2,\"distance_m\":200}"
+        check_reply(put_course(second), 200, second_reply)
+        check_reply(read_course(), 200, second_reply)
+    }
+    provide { CourseCard(.Ready) } {
+        check_reply(put_course(RUST_VCRS), 200, first_reply)
+        let assert .Ok(_) = try write_plan_file(b"course-turns.dat", b"VTRN\x02stale")
+        CourseProbe.arm_write(2, .FailIo)
+        check_reply(delete_course(), 204, "")
+        check_reply(read_course(), 200, "{\"store\":\"kept\",\"loaded\":false}")
+    }
+}
+
+priv const CORNER_GPX: [u8] = b"<trk><trkpt lat='0' lon='0'/><trkpt lat='.0027' lon='0'/><trkpt lat='.0027' lon='.0027'/></trk>"
+
+test "a cut during either file commit keeps the first pair or a scannable new course" {
+    let request = frame_chunks(raw_http("PUT", "/api/course", CORNER_GPX), 17)
+    for after in 0u32..6 {
+        provide { Journal, Link(12), CourseCard(.Ready), FromCard(true) } {
+            assert put_course(RUST_VCRS, .Some(.{})).0 == 200
+            CourseProbe.arm_write(after, .FailIo)
+            let session = Session.latest(.Bulk, 0, 0)?
+            let wire = Wire.new()
+            assert wire.feed(mut session, .Paired, .{ name: "VANA", fit_id: 606 }, request)
+            let assert .Some(bytes) = vana.card.read_kept("course.dat", vana.course.ENCODED_MAX)?
+            let assert .Some(turns) = vana.card.read_kept("course-turns.dat", vana.course.TURNS_FILE_MAX)?
+            let course = vana.course.Course.new()
+            assert course.load(bytes)
+            let replies = Received.replies()
+            if after < 3 {
+                assert std.bytes.starts_with(replies[0], b"HTTP/1.1 503")
+                assert Changed.file().is_none() && bytes.view_of() == RUST_VCRS[..]
+                assert course.use_turns(turns)
+            } else {
+                assert std.bytes.starts_with(replies[0], b"HTTP/1.1 200")
+                assert Changed.file() == .Some(.Course) && !course.use_turns(turns)
+                assert course.turns() == .Some(.{ source: .Scan, count: 0, complete: false })
+            }
+        }
+    }
+}
+
+test "phone course handles missing, unformatted, split and unreadable cards" {
+    let unavailable = "{\"error\":\"unavailable\",\"detail\":\"no formatted memory card to keep a course on\"}"
+    for mode in [CourseCardMode.Absent, .BlankFiles, .NoFiles] {
+        provide { CourseCard(mode) } {
+            check_reply(read_course(), 200, "{\"store\":\"unavailable\",\"loaded\":false}")
+            check_reply(put_course(RUST_VCRS), 503, unavailable)
+            check_reply(delete_course(), 503, "{\"error\":\"storage\"}")
+            assert CourseProbe.writes() == 0
+        }
+    }
+    provide { CourseCard(.SplitReplica) } {
+        check_reply(read_course(), 200, "{\"store\":\"kept\",\"loaded\":false}")
+        check_reply(put_course(RUST_VCRS), 503, unavailable)
+        check_reply(delete_course(), 503, "{\"error\":\"storage\"}")
+        assert CourseProbe.writes() == 0
+    }
+    provide { CourseCard(.Ready) } {
+        CourseProbe.arm_read_fail(.Some(100))
+        check_reply(read_course(), 200, "{\"store\":\"unavailable\",\"loaded\":false}")
+        check_reply(put_course(RUST_VCRS), 503, "{\"error\":\"storage\"}")
+        check_reply(delete_course(), 503, "{\"error\":\"storage\"}")
+    }
+}
+
+test "phone course distance matches Rust across dateline and saturates at u32 max" {
+    provide { CourseCard(.Ready) } {
+        let cross = make_vcrs(b"CROSS", [(0, 0), (0, 1799990000), (0, -1799990000)])
+        check_reply(put_course(cross), 200, "{\"store\":\"kept\",\"loaded\":true,\"name\":\"CROSS\",\"points\":3,\"distance_m\":20015226}")
+    }
+
+    provide { CourseCard(.Ready) } {
+        let pts = Vec.with_capacity<(i32, i32)>(2048)
+        for i in 0..2048 {
+            pts.push(if i % 2 == 0 { (0i32, 0i32) } else { (0i32, 1800000000i32) })
+        }
+        let huge = make_vcrs(b"HUGE", pts)
+        assert huge.len() == vana.course.ENCODED_MAX.to_u64()
+        let huge_reply = "{\"store\":\"kept\",\"loaded\":true,\"name\":\"HUGE\",\"points\":2048,\"distance_m\":4294967295}"
+        check_reply(put_course(huge), 200, huge_reply)
+        check_reply(read_course(), 200, huge_reply)
+    }
+}

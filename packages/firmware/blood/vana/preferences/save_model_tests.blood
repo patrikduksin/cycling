@@ -1,0 +1,164 @@
+namespace vana.preferences
+
+@derive(Copy, Eq, Hash, Show)
+priv struct Cut { at: u32, fault: Fault }
+
+@derive(Copy, Eq, Hash)
+priv struct Trial {
+    source: Option<u32>,
+    cut: Option<Cut> = .None,
+}
+
+@derive(Copy, Eq)
+priv enum Mutation { None, LoseField, Retry, BlockRotation, DropWifi, DropBond }
+
+@derive(Copy)
+priv struct Protocol { mutation: Mutation = .None }
+
+impl verify.Named<Cut> for Protocol {
+    fn action_name(_m: Self, cut: Cut) -> str { "$cut" }
+}
+
+impl verify.Model<Trial, Cut> for Protocol {
+    fn init(_m: Self, mut out: Vec<Trial>) {
+        out.push(.{ source: .None })
+        out.push(.{ source: .Some(0) })
+        out.push(.{ source: .Some(4096) })
+    }
+
+    fn actions(_m: Self, trial: Trial, mut out: Vec<Cut>) {
+        if trial.cut.is_some() { return }
+        let last: u32 = if trial.source.is_some() { 4 } else { 3 }
+        out.push(.{ at: last, fault: .Clean })
+        out.push(.{ at: last - 1, fault: .Prefix(40) })
+        out.push(.{ at: last - 1, fault: .Prefix(200) })
+        for n in [1u64, 3] { out.push(.{ at: last, fault: .Prefix(n) }) }
+        for i in 1..=last.to_u64() {
+            let at = i.to_u32()
+            for fault in [Fault.Cancel, .Torn, .Lost, .Mismatch, .Read] {
+                out.push(.{ at, fault })
+            }
+            if at >= last - 1 { out.push(.{ at, fault: .Silent }) }
+        }
+    }
+
+    fn step(_m: Self, trial: Trial, cut: Cut) -> Option<Trial> {
+        .Some(.{ source: trial.source, cut: .Some(cut) })
+    }
+
+    fn check(m: Self, trial: Trial, mut broken: Vec<verify.FailureId>) {
+        let .Some(cut) = trial.cut else { return }
+        provide { Nor } {
+            if !(survives(trial.source, cut, m.mutation) ?? false) {
+                broken.push(verify.FailureId.invariant("settings", .Custom("unsafe save or recovery")))
+            }
+        }
+    }
+}
+
+priv fn survives(source: Option<u32>, cut: Cut, mutation: Mutation) -> bool
+    needs { Reader, Writer, Probe } fails { Error } {
+    let j = Journal.new()
+    let target: u32 = 0
+    let before: [u8; 512] = [0; 512]
+    if source is .Some(base) {
+        target = 4096 - base
+        Probe.seed(base, 0xffffffff, populated())
+        Probe.seed(target, 0xfffffffe, payload(DEFAULTS))
+        Reader.read(base, mut before)?
+    }
+    let old = j.open()
+    Probe.interrupt(cut.at, cut.fault)
+    let change = Changes { day: .Some(!old.day) }
+    let peers = old.saved
+    peers.remember(peers.count().to_u8(), EXTRA)
+    let assert .Some(net) = vana.wifi.Network.new(b"indoor", b"test-only", false)
+    let wifi = if cut.fault is .Prefix(_) { WifiEdit.Set(net.clone()) } else { WifiEdit.Keep }
+    let assert .Some(phone) = Bond.decode(phone_bytes())
+    let bond = if cut.fault == .Prefix(200) {
+        if old.bond_present { BondEdit.Clear } else { BondEdit.Set(phone.clone()) }
+    } else { BondEdit.Keep }
+    let result = j.save(change, .Some(peers), wifi, bond)
+    Probe.interrupt(0, .Clean)
+    if Probe.writes() != cut.at { return false }
+    if cut.fault == .Clean {
+        if result != .Saved { return false }
+        if mutation == .LoseField && source.is_some() {
+            let damaged = expanded()
+            damaged[202 + 21 + 11] = 0
+            damaged[202 + 21 + 1] = 0
+            Probe.seed(target, 0, damaged)
+        }
+    } else {
+        if result != .Uncertain { return false }
+        if mutation == .Retry { j = Journal.new() }
+        let _ = j.open()
+        if j.save(change, .Some(peers), wifi, bond) != .Uncertain || Probe.writes() != cut.at { return false }
+    }
+
+    let last: u32 = if source.is_some() { 4 } else { 3 }
+    let committed = cut.at == last && match cut.fault {
+        .Clean | .Lost | .Read | .Mismatch => true,
+        _ => false,
+    }
+    let page: [u8; 512] = [0; 512]
+    let next = Journal.new()
+    let reboot = next.open()
+    if source is .Some(base) {
+        Reader.read(base, mut page)?
+        if page != before { return false }
+        if committed {
+            Reader.read(target, mut page)?
+            let expected = expanded()
+            expected[202 + 21 + 11] = 0
+            if page[24..322] != expected[..] || reboot.status != .Current || reboot.day { return false }
+        } else if reboot != old { return false }
+    } else if committed {
+        if reboot != (Settings { status: .Current, day: true, saved: peers }) { return false }
+    } else if reboot.status != .Empty && reboot.status != .Interrupted { return false }
+
+    if cut.fault is .Prefix(_) {
+        let retry = if mutation == .DropWifi { WifiEdit.Keep } else { wifi }
+        let retry_bond = if mutation == .DropBond { BondEdit.Keep } else { bond }
+        if next.save(change, .Some(peers), retry, retry_bond) != .Saved { return false }
+        let saved = load()
+        if saved.wifi != .Some(net) || saved.saved != peers || saved.day == old.day { return false }
+        if cut.fault == .Prefix(200) {
+            if saved.bond_present == old.bond_present { return false }
+            if saved.bond_present && saved.bond != .Some(phone) { return false }
+        }
+    }
+    if next.save(.{ brightness: .Some(60) }) != .Saved || load().brightness != 60 { return false }
+    if mutation == .BlockRotation && source.is_none() && cut.fault == .Torn && cut.at == last - 1 {
+        Probe.damage(target + 4095, 1)
+    }
+    next.save(.{ brightness: .Some(70) }) == .Saved && load().brightness == 70
+}
+
+test "every save interruption on blank or alternating NOR recovers only old or durable data" {
+    let graph = verify.spec<Protocol, Trial, Cut>(Protocol {}).try_explore(.{ deadlock: false })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 79
+}
+
+test "the save model catches lost fields, uncertain retry and blocked rotation" {
+    for mutation in [Mutation.LoseField, .Retry, .BlockRotation, .DropWifi, .DropBond] {
+        let model = Protocol { mutation }
+        let graph = verify.spec<Protocol, Trial, Cut>(model).try_explore(.{ deadlock: false })
+        let assert .Violated { witness: .Trace { steps, .. }, .. } = graph.verdict
+        assert steps.len() == 1
+        assert (steps[0].fault == .Clean) == (mutation == .LoseField)
+        if mutation == .BlockRotation { assert steps[0] == Cut { at: 2, fault: .Torn } }
+        if mutation == .DropWifi { assert steps[0] == Cut { at: 2, fault: .Prefix(40) } }
+        if mutation == .DropBond { assert steps[0] == Cut { at: 2, fault: .Prefix(200) } }
+    }
+}
+
+priv fn expanded() -> [u8; 298] {
+    let p = populated()
+    p[201] = 42
+    p[207] = 3
+    let _ = std.slice.copy_bytes(mut p[223..244], CHOSEN[16..])
+    let _ = std.slice.copy_bytes(mut p[218..223], [120, 0xcd, 0xab, 9, 2])
+    p
+}

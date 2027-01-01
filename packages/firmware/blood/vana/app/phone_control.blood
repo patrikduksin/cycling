@@ -1,0 +1,22 @@
+namespace vana.app
+
+priv fn store_phone(mut journal: vana.preferences.Journal, mut saved: Option<vana.preferences.Save>,
+                    edit: vana.preferences.BondEdit) -> bool needs { vana.preferences.Reader, vana.preferences.Writer } {
+    let result = journal.save(.{}, .None, .Keep, edit)
+    saved = .Some(result)
+    result == .Saved || result == .Unchanged
+}
+
+priv fn control_phone(mut wifi: vana.wifi.Client, mut journal: vana.preferences.Journal, now: u64,
+                      writable: bool, known: bool, mut saved: Option<vana.preferences.Save>, mut removed: bool,
+                      op: vana.phone.Control) -> (u16, str)
+    needs { vana.wifi.Radio, vana.wifi.Access, vana.preferences.Reader, vana.preferences.Writer } {
+    match op {
+        .Network(request) => phone_wifi(mut wifi, mut journal, now, writable, mut saved, request),
+        .ForgetPhone if !known => (405, ""),
+        .ForgetPhone => {
+            removed = writable && store_phone(mut journal, mut saved, .Clear)
+            if removed { (204, "") } else { (503, r#"{"error":"storage"}"#) }
+        },
+    }
+}

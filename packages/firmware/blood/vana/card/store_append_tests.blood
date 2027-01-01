@@ -1,0 +1,256 @@
+namespace vana.card
+
+priv fn append_payload(mut w: StoreAppend, bytes: [u8]) needs { Blocks, Write, PackDiskCtl } fails { Error } {
+    for _ in 0..500 {
+        let before = PackDiskCtl.writes()
+        let done = w.step(bytes)?
+        assert PackDiskCtl.writes() <= before + 1
+        if done { return }
+    }
+    fail .Range
+}
+
+priv fn trace_end(path: [u8]) -> StoreReader needs { Blocks } fails { Error } {
+    let .Some(s) = store_scan()? else { fail .Corrupt }
+    let r = StoreReader.open(s, path, 0, .None)
+    let b: [u8; 486] = [0; 486]
+    for _ in 0..600 {
+        match r.step(s, mut b)? {
+            .Record(_) | .More => {},
+            .End => return move r,
+            _ => fail .Corrupt,
+        }
+    }
+    fail .Range
+}
+
+test "STORE appends one visible record at a time across fragmented chunks and short syncs" {
+    provide { PackMem(trace_disk(false)) } {
+        let w = StoreAppend.start(0x1af)
+        assert zero(w.name())
+        let bytes = make_payload(1019, 18)
+        let start: u64 = 0
+        for stop in [35u64, 521, 525, 1011, 1019] {
+            let assert .Ok(_) = try append_payload(mut w, bytes[start..stop])
+            assert w.name()[..28] == NEW_TRACE
+            let assert .Ok(.Some(saved)) = try trace_contents(NEW_TRACE)
+            assert saved.view_of() == bytes[..stop]
+            start = stop
+        }
+        let assert .Ok(.Some(s)) = try store_scan()
+        assert s.generation == 10
+        assert PackDiskCtl.raw_read(TEST_DATA + 256) == stored_sector(121, 0, bytes[..35])
+        assert PackDiskCtl.raw_read(TEST_DATA) == stored_sector(121, 2, bytes[521..525])
+        assert PackDiskCtl.raw_read(TEST_DATA + 8) == stored_sector(121, 4, bytes[1011..])
+    }
+}
+
+test "STORE resume marks the previous chunk partial and leaves next ID intact" {
+    provide { PackMem(trace_disk(false)) } {
+        let w = StoreAppend.start(0x1af)
+        let assert .Ok(_) = try append_payload(mut w, b"header")
+        let assert .Ok(r) = try trace_end(NEW_TRACE)
+        assert r.next_record() == 1
+        let assert .Ok(next) = try StoreAppend.resume(0x1af, r)
+        let assert .Ok(_) = try append_payload(mut next, b"tail")
+        assert next.name()[..28] == NEW_TRACE
+        assert zero(PackDiskCtl.raw_read(TEST_DATA + 257))
+        assert PackDiskCtl.raw_read(TEST_DATA) == stored_sector(121, 2, b"tail")
+        let assert .Ok(.Some(saved)) = try trace_contents(NEW_TRACE)
+        assert saved.view_of() == b"headertail"
+        let assert .Ok(end) = try trace_end(NEW_TRACE)
+        assert end.next_record() == 3
+        let assert .Ok(.Some(scan)) = try store_scan()
+        assert std.bytes.load_u32_le(PackDiskCtl.raw_read(scan.base), 40) == 122
+        let assert .Ok(reboot) = try StoreAppend.resume(0x1af, end)
+        let assert .Ok(_) = try append_payload(mut reboot, b" again")
+        let assert .Ok(.Some(all)) = try trace_contents(NEW_TRACE)
+        assert all.view_of() == b"headertail again"
+    }
+}
+
+test "STORE refuses a stale end, wrong boot, deleted prefix, changed STORE or older session" {
+    for fault in 0..5 {
+        provide { PackMem(trace_disk(false)) } {
+            let w = StoreAppend.start(0x1af)
+            let assert .Ok(_) = try append_payload(mut w, b"header")
+            let assert .Ok(r) = try trace_end(NEW_TRACE)
+            let boot: u32 = if fault == 1 { 0x1ae } else { 0x1af }
+            let assert .Ok(next) = try StoreAppend.resume(boot, r)
+            match fault {
+                0 => { let assert .Ok(_) = try append_payload(mut w, b"more") },
+                1 => {},
+                2 => PackDiskCtl.raw_write(TEST_DATA + 256, [0; 512]),
+                3 => {
+                    let assert .Ok(_) = try save_trace(b"later")
+                },
+                _ => {
+                    let h = PackDiskCtl.raw_read(TEST_STORE)
+                    std.bytes.store_u64_le_slice(mut h, 24, 321)
+                    reseal(mut h)
+                    PackDiskCtl.raw_write(TEST_STORE, h)
+                },
+            }
+            let before = PackDiskCtl.writes()
+            let assert .Err(.Corrupt) = try append_payload(mut next, b"no")
+            let assert .Err(.Range) = try next.step(b"no")
+            assert PackDiskCtl.writes() == before
+        }
+    }
+}
+
+priv fn tight_store() -> PackDiskState {
+    let disk = trace_disk(false)
+    for base in [32u64, 96] {
+        disk.sectors[base][20] = 1
+        disk.sectors[base][44] = 0
+        disk.sectors[base][48] = 4
+        disk.sectors[base][52] = 1
+        std.slice.fill(mut disk.sectors[base][128..132], 0)
+        disk.sectors[base + 16][0] = 1
+        seal_directory(mut disk, base)
+    }
+    for i in 0..4 {
+        let name = disk.sectors[33][i * 64..i * 64 + 40]
+        disk.sectors[TEST_DATA.to_u64() + i] = stored_sector(i.to_u32() + 1, 0, name)
+    }
+    disk
+}
+
+test "STORE rotates by ID under chunk pressure, excluding the current session and lookalikes" {
+    provide { PackMem(tight_store()) } {
+        let keep = PackDiskCtl.raw_read(TEST_DATA)
+        let unrelated = PackDiskCtl.raw_read(TEST_DATA + 3)
+        let w = StoreAppend.start(0x1af)
+        let assert .Ok(_) = try append_payload(mut w, b"header")
+        let assert .Ok(.None) = try trace_contents(OLD_TRACE)
+        let assert .Ok(.Some(_)) = try trace_contents(b"traces/000008-77777777.trace")
+        let assert .Ok(_) = try append_payload(mut w, b"more")
+        let assert .Ok(.None) = try trace_contents(b"traces/000008-77777777.trace")
+        let before = PackDiskCtl.writes()
+        let assert .Err(.Range) = try append_payload(mut w, b"full")
+        assert PackDiskCtl.writes() == before
+        let assert .Ok(.Some(all)) = try trace_contents(NEW_TRACE)
+        assert all.view_of() == b"headermore"
+        assert PackDiskCtl.raw_read(TEST_DATA) == keep
+        assert PackDiskCtl.raw_read(TEST_DATA + 3) == unrelated
+    }
+}
+
+test "STORE session starts from first format or reformat and rejects stale post-format writes" {
+    for reformatted in [false, true] {
+        provide { PackMem(fresh_store_disk(reformatted)) } {
+            let w = StoreAppend.start(0x1af)
+            let assert .Ok(_) = try append_payload(mut w, b"header")
+            assert w.name()[..28] == b"traces/000001-000001af.trace"
+            let assert .Ok(_) = try append_payload(mut w, b"block")
+            let assert .Ok(.Some(all)) = try trace_contents(w.name()[..28])
+            assert all.view_of() == b"headerblock"
+            let before = PackDiskCtl.writes()
+            let h = PackDiskCtl.raw_read(TEST_STORE + 64)
+            h[24] += 1
+            reseal(mut h)
+            PackDiskCtl.raw_write(TEST_STORE + 64, h)
+            let assert .Err(.Corrupt) = try w.step(b"late")
+            assert PackDiskCtl.writes() == before
+        }
+    }
+}
+
+test "STORE rejects empty and oversized payloads, stale chunk tails and exhausted counters" {
+    for size in [0u64, 487] {
+        provide { PackMem(trace_disk(false)) } {
+            let w = StoreAppend.start(0x1af)
+            let assert .Err(.Range) = try w.step(make_payload(size, 0))
+            let assert .Err(.Range) = try w.step(b"x")
+            assert PackDiskCtl.writes() == 0
+        }
+    }
+    for fault in 0..4 {
+        let disk = trace_disk(false)
+        match fault {
+            0 => disk.sectors[417] = stored_sector(121, 1, b"collision"),
+            1 => {
+                let _ = std.slice.copy_bytes(mut disk.sectors[33][7..13], b"999999")
+                seal_directory(mut disk, 32)
+            },
+            2 => std.bytes.store_u32_le_slice(mut disk.sectors[32], 40, std.u32.MAX),
+            _ => {
+                disk.sectors[96] = [0; 512]
+                std.bytes.store_u64_le_slice(mut disk.sectors[32], 32, std.u64.MAX - 1)
+            },
+        }
+        reseal(mut disk.sectors[32])
+        provide { PackMem(move disk) } {
+            let w = StoreAppend.start(0x1af)
+            assert (try append_payload(mut w, b"header")).is_err()
+            assert PackDiskCtl.writes() == 0
+        }
+    }
+}
+
+test "STORE resume after a torn record keeps the prefix and reuses an empty linked chunk" {
+    for linked in [false, true] {
+        provide { PackMem(trace_disk(false)) } {
+            let w = StoreAppend.start(0x1af)
+            let assert .Ok(_) = try append_payload(mut w, b"header")
+            if linked {
+                let assert .Ok(_) = try append_payload(mut w, b"second")
+                for _ in 0..50 {
+                    let assert .Ok(false) = try w.step(b"third")
+                    let assert .Ok(.Some(scan)) = try store_scan()
+                    if scan.generation == 9 { break }
+                }
+            }
+            PackDiskCtl.interrupt(0, .Torn)
+            let assert .Err(.Io) = try w.step(b"third")
+            let assert .Ok(cursor) = try trace_end(NEW_TRACE)
+            let assert .Ok(reboot) = try StoreAppend.resume(0x1af, cursor)
+            let assert .Ok(_) = try append_payload(mut reboot, b"tail")
+            let assert .Ok(.Some(saved)) = try trace_contents(NEW_TRACE)
+            if linked { assert saved.view_of() == b"headersecondtail" }
+            else { assert saved.view_of() == b"headertail" }
+            let assert .Ok(.Some(scan)) = try store_scan()
+            assert scan.generation == 9
+            assert PackDiskCtl.raw_read(TEST_DATA) == stored_sector(121, 2, b"tail")
+        }
+    }
+}
+
+test "STORE stops before linking a stale record or wrapping the last generation" {
+    for stale in [false, true] {
+        let disk = trace_disk(false)
+        if stale { disk.sectors[160] = stored_sector(121, 2, b"collision") }
+        else {
+            disk.sectors[96] = [0; 512]
+            std.bytes.store_u64_le_slice(mut disk.sectors[32], 32, std.u64.MAX - 2)
+            reseal(mut disk.sectors[32])
+        }
+        provide { PackMem(move disk) } {
+            let w = StoreAppend.start(0x1af)
+            let assert .Ok(_) = try append_payload(mut w, b"header")
+            let assert .Ok(_) = try append_payload(mut w, b"second")
+            let before = PackDiskCtl.writes()
+            assert (try append_payload(mut w, b"third")).is_err()
+            assert PackDiskCtl.writes() == before
+            let assert .Ok(.Some(saved)) = try trace_contents(NEW_TRACE)
+            assert saved.view_of() == b"headersecond"
+        }
+    }
+}
+
+test "STORE resume refuses a fresh reader on an older boot even when the boot ID repeats" {
+    provide { PackMem(trace_disk(false)) } {
+        for _ in 0..2 {
+            let w = StoreAppend.start(0x1af)
+            let assert .Ok(_) = try append_payload(mut w, b"header")
+        }
+        let assert .Ok(r) = try trace_end(NEW_TRACE)
+        let assert .Ok(old) = try StoreAppend.resume(0x1af, r)
+        let before = PackDiskCtl.writes()
+        let assert .Err(.Corrupt) = try append_payload(mut old, b"late")
+        assert PackDiskCtl.writes() == before
+        let assert .Ok(.Some(new)) = try trace_contents(b"traces/000010-000001af.trace")
+        assert new.view_of() == b"header"
+    }
+}

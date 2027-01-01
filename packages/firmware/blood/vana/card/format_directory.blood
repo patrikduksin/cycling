@@ -1,0 +1,85 @@
+namespace vana.card
+
+priv fn directory_id(extent: Extent, traces: bool, base: u32, b: [u8])
+    -> Option<(u64, u64)> fails { Error } {
+    if traces {
+        if b[..13] != b"CYCLING-STORE" || !zero(b[13..16]) || !sealed(b) { return .None }
+        let s = decode_store(b, extent, base)?
+        return .Some((s.id, s.generation))
+    }
+    let dir = decode_directory(extent, base, b) catch { _ => fail .Foreign }
+    let .Some(d) = dir else { return .None }
+    .Some((d.id, d.generation))
+}
+
+@inline(never)
+priv fn wipe_directory(extent: Extent, traces: bool, seed: u64) needs { Blocks, Write } fails { Error } {
+    let stride: u32 = if traces { 64 } else { FILE_COPY_B }
+    if extent.sectors < stride * 2 { fail .Range }
+    let seen: [u64; 2] = [0; 2]
+    let target = extent.start
+    let generation: u64 = 0
+    let b: [u8; 512] = [0; 512]
+    for i in 0..2 {
+        let base = extent.start + i.to_u32() * stride
+        Blocks.read(base, mut b)?
+        let copy = directory_id(extent, traces, base, b) catch {
+            Error.Foreign => {
+                clear_copy(extent.start)?
+                clear_copy(extent.start + stride)?
+                seen[0] = 0
+                generation = 0
+                target = extent.start
+                break
+            },
+            e => fail e,
+        }
+        let .Some((id, seq)) = copy else { continue }
+        seen[i] = id
+        if seq >= generation {
+            generation = seq
+            target = extent.start + (1 - i.to_u32()) * stride
+        }
+    }
+    if generation == std.u64.MAX { fail .Range }
+    generation += 1
+    let id = fresh_id(seed, seen)?
+    if traces { return empty_store(extent, target, generation, id)? }
+    if extent.sectors <= FILE_DATA { fail .Range }
+    let dir = FileHeader { files: extent, base: target, id, generation, count: 0, cursor: 0 }
+    std.slice.fill(mut b, 0)
+    let empty = std.hash.crc32(b)
+    for i in 0..16 {
+        dir.crcs[i] = empty
+        clear_copy(target + 1 + i.to_u32())?
+    }
+    write_directory(target, dir, mut b) catch { _ => fail .Io }
+}
+
+priv fn empty_store(extent: Extent, target: u32, generation: u64, id: u64)
+    needs { Blocks, Write } fails { Error } {
+    let chunks = std.num.min((extent.sectors - STORE_DATA) / 512, 5120)
+    if chunks == 0 { fail .Range }
+    let tables = (chunks + 127) / 128
+    let body = (DIRECTORY + tables).to_u64()
+    let b: [u8; 512] = [0; 512]
+    let empty = std.hash.crc32(b)
+    let _ = std.slice.copy_bytes(mut b[..13], b"CYCLING-STORE")
+    b[16] = 3
+    std.bytes.store_u16_le_slice(mut b, 18, DIRECTORY.to_u16())
+    std.bytes.store_u16_le_slice(mut b, 20, tables.to_u16())
+    std.bytes.store_u64_le_slice(mut b, 24, id)
+    std.bytes.store_u64_le_slice(mut b, 32, generation)
+    std.bytes.store_u32_le_slice(mut b, 40, 1)
+    std.bytes.store_u32_le_slice(mut b, 48, chunks)
+    std.bytes.store_u32_le_slice(mut b, 52, 512)
+    for i in 0..body { std.bytes.store_u32_le_slice(mut b, 64 + i * 4, empty) }
+    // A provisional header carries the final CRC but has no magic.
+    let crc = std.hash.crc32(b[..508])
+    std.bytes.store_u32_le_slice(mut b, 508, crc)
+    std.slice.fill(mut b[..16], 0)
+    write_entries(target, b) catch { _ => fail .Io }
+    for i in 0..body { clear_copy(target + i.to_u32() + 1)? }
+    let _ = std.slice.copy_bytes(mut b[..13], b"CYCLING-STORE")
+    publish(target, mut b)?
+}

@@ -1,0 +1,109 @@
+namespace vana.harness
+
+/// The composition freezes one full RGB565LE mirror until the next request.
+pub service Frame {
+    fn read(offset: u32, mut out: [u8]) -> bool;
+}
+
+priv const SIZE: u32 = vana.ui.WIDTH * vana.ui.HEIGHT * 2
+
+@derive(Copy)
+priv enum Capture {
+    Idle,
+    Running(u64),
+    Failed,
+    Cancelled,
+    Ready { started: u64, ended: u64, crc: u32 },
+}
+
+pub fn Harness.wants_frame(h: Harness, now_ms: u64) -> bool {
+    live(h, now_ms) && h.capture is .Running(_)
+}
+
+pub fn Harness.submitted(mut h: Harness, started_ms: u64, ended_ms: u64, success: bool) needs { Frame } {
+    let .Running(requested) = h.capture else { return }
+    if started_ms < requested { return }
+    h.capture = .Failed
+    if !success || ended_ms < started_ms || !live(h, ended_ms) { return }
+    let bytes: [u8; 512] = [0; 512]
+    let crc: u32 = 0
+    let at: u32 = 0
+    while at < SIZE {
+        let n = std.num.min(512, SIZE - at)
+        if !Frame.read(at, mut bytes[0..n.to_u64()]) { return }
+        crc = std.hash.crc32_from(crc, bytes[0..n.to_u64()])
+        at += n
+    }
+    h.frame += 1
+    h.capture = .Ready { started: started_ms, ended: ended_ms, crc }
+}
+
+priv fn picture(mut h: Harness, now: u64, w: [str]) -> vana.console.Reply needs { Frame } {
+    if w.len() == 6 && w[3] == "START" {
+        let .Some(interval) = number(w[5]) else { return reply("INVALID") }
+        if w[4] != "1" || interval < 100 || interval > 10000 { return reply("INVALID") }
+        if h.capture is .Running(_) { return reply("BUSY") }
+        if !h.supported || h.frame == std.u32.MAX { return reply("UNAVAILABLE") }
+        h.interval = interval
+        h.capture = .Running(now)
+        return reply("ACCEPTED")
+    }
+    if w.len() == 4 && w[3] == "STOP" {
+        if h.capture is .Running(_) { h.capture = .Cancelled }
+        return reply("OK")
+    }
+    if w.len() == 4 && w[3] == "STATUS" {
+        let details = match h.capture {
+            .Idle => "state=idle requested=0 captured=0 frames=",
+            .Running(_) => "state=running requested=1 captured=0 frames=",
+            .Cancelled => "state=cancelled requested=1 captured=0 frames=",
+            .Failed => return reply("INCOMPLETE", "state=failed requested=1 captured=0 frames="),
+            .Ready { .. } => "state=completed requested=1 captured=1 frames=${h.frame},",
+        }
+        return reply("OK", "$details skipped=0 interval_ms=${h.interval}")
+    }
+    if !(w.len() == 5 && w[3] == "META") && !(w.len() == 7 && w[3] == "READ") { return reply("INVALID") }
+    let .Some(id) = number(w[4]) else { return reply("INVALID") }
+    let .Ready { started, ended, crc } = h.capture else { return reply("STALE_FRAME") }
+    if id != h.frame { return reply("STALE_FRAME") }
+    if w[3] == "META" {
+        return reply("OK", "frame=$id width=${vana.ui.WIDTH} height=${vana.ui.HEIGHT} format=RGB565LE bytes=$SIZE crc32=${checksum(crc)} started_ms=$started ended_ms=$ended complete=true submitted=true physical=false")
+    }
+    let .Some(offset) = number(w[5]) else { return reply("INVALID") }
+    let .Some(length) = number(w[6]) else { return reply("INVALID") }
+    if offset % 2 != 0 || length % 2 != 0 || length == 0 || length > 4096 || offset > SIZE || length > SIZE - offset {
+        return reply("INVALID")
+    }
+    let bytes = Vec.filled<u8>(length.to_u64(), 0)
+    if !Frame.read(offset, mut bytes.items.slice_mut(0, length.to_u64())) {
+        h.capture = .Failed
+        return reply("INCOMPLETE")
+    }
+    chunk(id, offset, bytes)
+}
+
+priv fn checksum(crc: u32) -> str {
+    let bytes: [u8; 4] = [0; 4]
+    std.bytes.store_u32_be_slice(mut bytes, 0, crc)
+    std.enc.hex_str(bytes)
+}
+
+priv fn chunk(id: u32, offset: u32, bytes: [u8]) -> vana.console.Reply {
+    let runs = std.bytes.Bytes.with_capacity(256)
+    let end: u64 = 0
+    while end < bytes.len() && runs.len() < 256 {
+        let start = end
+        end += 2
+        while end < bytes.len() && bytes[start] == bytes[end] && bytes[start + 1] == bytes[end + 1] {
+            end += 2
+        }
+        runs.push_u16_le(((end - start) / 2).to_u16())
+        runs.push_bytes(bytes[start..start + 2])
+    }
+    let compressed = end > 256
+    let length = if compressed { end } else { std.num.min(256, bytes.len()) }
+    let encoding = if compressed { "rle565" } else { "raw" }
+    let hex = if compressed { std.enc.hex_str(runs.view_of()) } else { std.enc.hex_str(bytes[0..length]) }
+    let crc = checksum(std.hash.crc32(bytes[0..length]))
+    reply("OK", "frame=$id offset=$offset length=$length encoding=$encoding crc32=$crc hex=$hex")
+}

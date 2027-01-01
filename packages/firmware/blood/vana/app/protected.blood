@@ -1,0 +1,45 @@
+namespace vana.app
+
+/// Keep raw table, journal and intent writes behind the wipe protocol. A fresh
+/// mount is the only way to re-admit normal writes after a wipe has started.
+pub service Maintenance {
+    fn open() -> (vana.intent.Status, Option<vana.erase.Format>)
+    fn step(mut wipe: vana.erase.Format, card: bool, seed: u64, random: u64) -> vana.erase.Result
+}
+
+pub layer Protected(enabled: bool): Maintenance, vana.card.Write, vana.preferences.Writer
+    needs { vana.intent.Reader, vana.intent.Writer, vana.preferences.Reader, vana.preferences.Writer,
+            vana.erase.Data, vana.card.Access, vana.card.Blocks, vana.card.Write, vana.card.TableWriter } {
+    let locked: std.cell.Cell<bool> = std.cell.Cell.new(true)
+
+    fn open() -> (vana.intent.Status, Option<vana.erase.Format>) {
+        if !enabled {
+            let status = vana.intent.scan()
+            locked.set(status != .Clear)
+            return (status, .None)
+        }
+        let wipe = vana.erase.Format.boot()
+        let status = wipe.status()
+        locked.set(status != .Clear)
+        (status, .Some(move wipe))
+    }
+
+    fn step(mut wipe: vana.erase.Format, card: bool, seed: u64, random: u64) -> vana.erase.Result {
+        if !enabled || wipe.state() != .Running { return .Failed }
+        locked.set(true)
+        wipe.service(card, seed, random)
+    }
+
+    fn write(sector: u32, data: [u8]) fails { vana.card.Error } {
+        if locked.get() { fail .Io }
+        vana.card.Write.write(sector, data)?
+    }
+    fn erase(offset: u32) fails { vana.preferences.Error } {
+        if locked.get() { fail .Write }
+        vana.preferences.Writer.erase(offset)?
+    }
+    fn program(offset: u32, bytes: [u8]) fails { vana.preferences.Error } {
+        if locked.get() { fail .Write }
+        vana.preferences.Writer.program(offset, bytes)?
+    }
+}

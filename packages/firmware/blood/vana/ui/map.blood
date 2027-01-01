@@ -1,0 +1,176 @@
+namespace vana.ui
+
+@derive(Copy)
+pub struct MapView {
+    pub live: bool = true,
+    pub rider: (i32, i32),
+    pub has_track: bool = true,
+    pub left_m: Option<u32> = .None,
+    pub bar: (u32, u32),
+}
+
+// Map and status-bar colours use vana-draw/look.rs. Other ride tiles
+// use the separate day and night theme palettes.
+priv fn map_ink(color: u16, light: bool) -> u16 {
+    if !light { return color }
+    let red = (color >> 11).to_i32()
+    let green = ((color >> 5) & 63).to_i32()
+    let blue = (color & 31).to_i32()
+    let r = red * 8 + red / 4
+    let g = green * 4 + green / 16
+    let b = blue * 8 + blue / 4
+    let luma = (2 * r + 5 * g + b) / 8
+    let target = 255 - luma
+    if target > 90 {
+        let chroma = std.num.max(r, std.num.max(g, b)) - std.num.min(r, std.num.min(g, b))
+        target -= std.num.min(target - 90, (target - 90) * chroma / 128)
+    }
+    let shift = target - luma
+    rgb565(std.num.clamp(r + shift, 0, 255).to_u8(), std.num.clamp(g + shift, 0, 255).to_u8(),
+           std.num.clamp(b + shift, 0, 255).to_u8())
+}
+
+priv fn map_theme(light: bool) -> Theme {
+    if !light { return DARK }
+    let t = LIGHT
+    t.on_fill = t.bg
+    t.on_tone = t.text
+    t.sub = map_ink(DARK.sub, true)
+    t.off = map_ink(DARK.off, true)
+    t.focus = map_ink(DARK.focus, true)
+    t.good = map_ink(DARK.good, true)
+    t.warn = map_ink(DARK.warn, true)
+    t.bad = map_ink(DARK.bad, true)
+    t
+}
+
+priv fn map_header(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    if band.y >= MAP_TOP { return }
+    let recording = screen.ride.phase == .Recording
+    let color = if recording { theme.bad } else { theme.warn }
+    let word = match screen.ride.phase { .AutoPaused => "AUTO", .Paused => "PAUSED", _ => "REC" }
+    if recording { fill_disc(band, mut pixels, 50, 44, 18, color) }
+    else {
+        for bar in [9u32, 14] { fill_rounded(band, mut pixels, bar, 6, bar + 3, 16, 1, color) }
+    }
+    draw_text_raw(band, mut pixels, .BodyCaption, 22, 4, 60, .Left, color, word)
+    let right: u32 = 232
+    if screen.local is .Some(clock) {
+        let time = fmt_u32(clock.hour.to_u32())
+        push_byte(mut time, ':')
+        push_u64_2d(mut time, clock.minute.to_u64())
+        right -= measure_str(.Body, buf_to_str(time))
+        draw_buf(band, mut pixels, .Body, right, 2, 60, .Left, theme.text, time)
+    }
+    if screen.battery is .Some(pct) {
+        if pct < 20 && screen.charge_step.is_none() {
+            let percent = fmt_pct(pct)
+            right -= 6 + measure_str(.BodyCaption, buf_to_str(percent))
+            draw_buf(band, mut pixels, .BodyCaption, right, 4, 40, .Left, theme.bad, percent)
+        } else {
+            right -= 25
+            let ink = if screen.charge_step.is_some() { theme.good } else if pct <= 30 { theme.warn } else { theme.text }
+            let level = min_u32(100, pct.to_u32())
+            let fill = level + (100 - level) * (screen.charge_step ?? 0).to_u32() / 3
+            fill_rounded(band, mut pixels, right, 6, right + 17, 16, 3, theme.sub)
+            fill_rounded(band, mut pixels, right + 1, 7, right + 16, 15, 2, theme.bg)
+            fill_rect(band, mut pixels, right + 18, 9, right + 19, 13, theme.sub)
+            fill_rect(band, mut pixels, right + 2, 8, right + 2 + (fill * 13 + 99) / 100, 14, ink)
+        }
+    }
+    let first = 22 + measure_str(.BodyCaption, word) + 8
+    let last = screen.pages.count.to_u32().saturating_sub(1)
+    let label = right - 6 - measure_str(.BodyCaption, "GPS")
+    let pitch: u32 = 11
+    if first + last * pitch + 12 > label { pitch = 8 }
+    if first + last * pitch + 12 > label { pitch = 7 }
+    if first + last * pitch + 12 <= label {
+        let gps = if screen.gps_fix { theme.good } else { theme.off }
+        draw_text_raw(band, mut pixels, .BodyCaption, label, 4, 40, .Left, gps, "GPS")
+    }
+    for i in 0u8..screen.pages.count {
+        let ink = if i == screen.pages.index { theme.text } else { theme.off }
+        fill_disc(band, mut pixels, ((first + 3 + i.to_u32() * pitch) * 4).to_i32(), 44, 10, ink)
+    }
+}
+
+pub fn paint_no_track(screen: Screen, y: u32, mut pixels: [u16]) needs { Text } {
+    let ui = theme_for(screen.light)
+    let .Some(band) = content_band(ui, y, mut pixels) else { return }
+    defer overlay(screen, band, mut pixels)
+    let theme = map_theme(screen.light)
+    map_header(screen, theme, band, mut pixels)
+    let left = radar_left(screen)
+    draw_text_raw(band, mut pixels, .Body, left, 140, WIDTH - left + 1, .Center, theme.text, "NO TRACK")
+    paint_radar(screen, ui, band, mut pixels)
+    ride_sign(screen, band, mut pixels, true)
+    draw_storage_pill(band, mut pixels, screen, ui, 292)
+}
+
+/// The app freezes the raster and view together before submitting bands.
+pub fn paint_map(screen: Screen, frame: MapFrame, view: Option<MapView>,
+                 y: u32, mut pixels: [u16]) needs { Text } {
+    let ui = theme_for(screen.light)
+    let .Some(band) = content_band(ui, y, mut pixels) else { return }
+    defer overlay(screen, band, mut pixels)
+    let theme = map_theme(screen.light)
+    let left = radar_left(screen)
+    map_header(screen, theme, band, mut pixels)
+    if band_end(band) > MAP_TOP && y < MAP_BOTTOM {
+        if view is .Some(map) {
+            let top = max_u32(y, MAP_TOP)
+            let bottom = min_u32(band_end(band), MAP_BOTTOM)
+            let ground = Band { y: top, rows: bottom - top }
+            let offset = ((top - y) * WIDTH).to_u64()
+            paint_ground(frame, left, screen.light, theme, ground, mut pixels[offset..])
+            map_markers(frame, map, theme, screen.light, ground, mut pixels[offset..])
+            if !map.has_track {
+                draw_text_raw(band, mut pixels, .BodyCaption, left, map.rider.1.to_u32() - 49, WIDTH - left + 1,
+                              .Center, theme.sub, "DRAWS AS YOU RIDE")
+            }
+        } else {
+            draw_text_raw(band, mut pixels, .Body, left, 140, WIDTH - left + 1, .Center, theme.text, "NO GPS YET")
+            draw_text_raw(band, mut pixels, .BodyCaption, left, 167, WIDTH - left + 1, .Center, theme.sub, "MAP STARTS WITH GPS")
+        }
+        if left > 0 {
+            fill_rect(band, mut pixels, 0, MAP_TOP, left, MAP_BOTTOM, theme.bg)
+            paint_radar(screen, ui, band, mut pixels)
+        }
+    }
+    ride_sign(screen, band, mut pixels, true)
+    if band_end(band) <= MAP_BOTTOM { return }
+    if screen.storage != .Ready && !has_toast(screen) {
+        draw_storage_chip(band, mut pixels, screen.storage, ui, screen.light, 295)
+    }
+    let .Some(map) = view else { return }
+    let metres = map.left_m.map { move m => m.to_u64() } ?? (screen.ride.distance_mm / 1000)
+    let distance = fmt_distance(std.num.min(metres, 9999900) * 1000)
+    draw_buf(band, mut pixels, .Foot20, 122, 292, 80, .Right, theme.text, distance)
+    draw_text_raw(band, mut pixels, .BodyCaption, 202, 296, 26, .Right, theme.sub, "KM")
+    if screen.storage != .Ready { return }
+    let (width, length) = map.bar
+    if width == 0 || width > 90 { return }
+    let label = fmt_u32(length)
+    push_literal(mut label, " M")
+    let x = 18 + width
+    if x + measure_str(.BodyCaption, buf_to_str(label)) + 8 <= 202 - measure_str(.Foot20, buf_to_str(distance)) {
+        fill_rounded(band, mut pixels, 12, 303, 12 + width, 306, 1, theme.sub)
+        draw_buf(band, mut pixels, .BodyCaption, x, 296, 150 - x, .Left, theme.sub, label)
+    }
+}
+
+priv fn map_markers(frame: MapFrame, map: MapView, theme: Theme, light: bool, band: Band, mut pixels: [u16]) {
+    if frame.junction is .Some(at) && visible(at, at, 13.0) {
+        let x = (4.0 * at.0).round().to_i32()
+        let y = (4.0 * at.1).round().to_i32()
+        fill_disc(band, mut pixels, x, y, 48, map_ink(MAP_GROUND, light))
+        fill_disc(band, mut pixels, x, y, 40, theme.warn)
+        fill_disc(band, mut pixels, x, y, 22, theme.on_fill)
+        fill_disc(band, mut pixels, x, y, 14, theme.on_tone)
+    }
+    let (x, y) = map.rider
+    let ink = if !map.live { theme.sub } else if frame.junction.is_some() { theme.warn } else { theme.focus }
+    fill_disc(band, mut pixels, 4 * x, 4 * y, 58, theme.on_fill)
+    fill_disc(band, mut pixels, 4 * x, 4 * y, 50, theme.on_tone)
+    paint_glyphs(band, mut pixels, .Symbol, (x - 10).to_u32(), (y - 10).to_u32(), ink, "v")
+}

@@ -1,0 +1,471 @@
+namespace sim
+
+@derive(std.Json)
+priv struct Traffic {
+    status: vana.radar.Status,
+    targets: Vec<vana.radar.Target>,
+}
+
+priv fn traffic(app: vana.app.App) -> Option<Traffic> {
+    let radar = app.traffic()?
+    let targets: Vec<vana.radar.Target> = []
+    for i in 0..8 {
+        if radar.target(i) is .Some(target) { targets.push(target) }
+    }
+    .Some(.{ status: radar.status, targets })
+}
+
+@derive(std.Json)
+priv struct SensorPanel {
+    page: vana.ui.SensorPage,
+    zero: vana.ui.ZeroNote,
+    focus: u8,
+    count: u8,
+    rows: Vec<vana.ui.SensorRow>,
+}
+
+priv fn sensor_panel(app: vana.app.App) -> Option<SensorPanel> {
+    let view = app.sensor_view()?
+    let rows: Vec<vana.ui.SensorRow> = []
+    for row in view.rows {
+        if row.number != 0 { rows.push(row) }
+    }
+    .Some(.{ page: view.page, zero: view.zero, focus: view.focus, count: view.count, rows })
+}
+
+@derive(std.Json)
+priv struct Snapshot {
+    at_ms: u64,
+    phase: str,
+    page: str,
+    backlight: u8,
+    standby: vana.app.Standby,
+    sheet: bool,
+    sensors: Option<SensorPanel>,
+    phone: Option<vana.ui.PhoneView>,
+    @std.Json(omit_empty)
+    phone_link: Option<vana.phone.LinkStatus>,
+    @std.Json(omit_empty)
+    browser: Option<vana.app.BrowserView>,
+    @std.Json(omit_empty)
+    http_status: Option<u16>,
+    @std.Json(omit_empty)
+    lose_rides: Option<u8>,
+    options: vana.app.Options,
+    settings_source: vana.preferences.Status,
+    @std.Json(omit_empty)
+    profile: Option<str>,
+    save: Option<vana.preferences.Save>,
+    wifi: vana.wifi.Connection,
+    network_time: vana.app.TimeStatus,
+    time_source: Option<vana.app.ClockSource>,
+    utc_ms: Option<u64>,
+    ble_sensor: str,
+    ble_battery_percent: Option<u8>,
+    ant_auto: bool,
+    companion_power: vana.companion.Phase,
+    transition: vana.companion.PowerStatus,
+    power_reply: Option<str>,
+    power_message: Option<str>,
+    unsaved: u8,
+    sound: vana.sound.Snapshot,
+    gnss: vana.companion.GnssStatus,
+    alert: Option<vana.alerts.Alert>,
+    radar: Option<Traffic>,
+    course_m: u32,
+    course_total_m: u32,
+    course_target_m: u32,
+    course_cue: vana.course.Cue,
+    turns: Option<vana.course.TurnProgress>,
+    navigation: Option<vana.course.GuidanceReport>,
+    workout_step: u8,
+    workout_steps: u8,
+    workout_name: str,
+    workout_save: Option<vana.app.WorkoutSave>,
+    estimated_ftp: Option<u16>,
+    metrics: vana.ride.MetricsSnapshot,
+    power_bars: Vec<u16>,
+    active_ms: u64,
+    paused_ms: u64,
+    distance_mm: u64,
+    odometer_mm: u64,
+    laps: u32,
+    motion: str,
+    speed_mm_s: Option<u32>,
+    heart_bpm: Option<u16>,
+    power_w: Option<u16>,
+    power_3s_w: Option<u16>,
+    watts_per_kg_tenths: Option<u32>,
+    avg_watts_per_kg_tenths: Option<u32>,
+    kcal: Option<u32>,
+    gradient_tenths: Option<i16>,
+    altitude_dm: Option<i32>,
+    ascent_dm: u32,
+    descent_dm: u32,
+    climb: Option<vana.climb.Summary>,
+    last_climb: Option<vana.climb.Summary>,
+    vam_m_h: Option<u32>,
+    battery: vana.battery.Status,
+    cadence_rpm: Option<u16>,
+    slots: u32,
+    medium: str,
+    moved: bool,
+    startup: Option<vana.app.Startup>,
+    terrain: Option<vana.app.TerrainReport>,
+    map: Option<vana.app.MapReport>,
+    internal: Option<vana.app.InternalStatus>,
+    intent: vana.intent.Status,
+    @std.Json(omit_empty)
+    format: Option<vana.app.FormatStatus>,
+    rides: u32,
+    gaps: u32,
+    fault: Option<str>,
+    frames: u64,
+    rgb565_crc32: str,
+    labels: Vec<Label>,
+}
+
+priv fn show(mut app: vana.app.App, m: Machine, now: u64, quiet: bool, profile: bool = false) -> Capture
+    needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe }
+    fails { std.sys.IoError, image.Error, vana.app.PanelError } {
+    app.render(.Volatile)?
+    let frame = Probe.frame()?
+    if frame.pixels.len() != 153600 { fail vana.app.PanelError { row: 320 } }
+    if quiet { return frame }
+    let ride = app.summary()
+    let motion = app.motion()
+    let speed: Option<u32> = if motion is .Measured(_, value) { .Some(value) } else { .None }
+    let fault: Option<str> = if app.error() is .Some(error) { .Some("$error") } else { .None }
+    let crc = std.hash.crc32(frame.pixels)
+    let course = app.route()
+    let workout = app.training()
+    let metrics = app.metrics()
+    let totals = app.ride_metrics()
+    let bars = app.power_bars()
+    let row = std.json.encode(Snapshot {
+        profile: if profile { .Some(app.profile_report(m.source, m.saved)) } else { .None },
+        kcal: app.kcal(), watts_per_kg_tenths: app.watts_per_kg_tenths(metrics.power_3s_watts),
+        avg_watts_per_kg_tenths: app.watts_per_kg_tenths(totals.avg_power),
+        metrics: totals, power_bars: bars.values().to_vec(),
+        odometer_mm: app.odometer_mm(),
+        at_ms: now, phase: vana.app.phase_name(ride.phase), active_ms: ride.active_ms, paused_ms: ride.paused_ms,
+        page: vana.app.page_name(app.page()), backlight: app.brightness(),
+        standby: app.standby(), sheet: app.sheet_open(), options: app.options(), settings_source: m.source, save: m.saved,
+        sensors: sensor_panel(app), phone: app.phone_view(), phone_link: m.phone.report(),
+        browser: if m.browser.active() || m.browser.view().closed.is_some() { .Some(m.browser.view()) } else { .None },
+        http_status: m.http_status, lose_rides: if app.losing_rides() { .Some(app.unsaved()) } else { .None },
+        wifi: m.wifi.status(), ble_sensor: m.ble.sensor_state(),
+        ble_battery_percent: m.ble.battery_percent(), sound: m.link.sound.snapshot(),
+        gnss: m.link.gnss_status(),
+        network_time: app.time_status(), time_source: app.time_source(), utc_ms: app.utc(now),
+        alert: app.alert(), radar: traffic(app), ant_auto: m.link.ride_sensors_enabled(),
+        companion_power: m.link.status().power,
+        transition: m.link.power_status(), unsaved: app.unsaved(),
+        power_reply: m.last_power.clone(), power_message: app.power_message(),
+        course_m: course.progress_m, course_total_m: course.total_m,
+        course_target_m: course.target_m, course_cue: course.cue,
+        turns: app.turns(), navigation: app.guidance(),
+        workout_step: workout.position, workout_steps: workout.steps,
+        workout_name: workout.name.as_str(), workout_save: app.workout_save(), estimated_ftp: app.estimated_ftp(),
+        distance_mm: ride.distance_mm, laps: ride.laps, motion: vana.app.motion_name(motion), speed_mm_s: speed,
+        heart_bpm: app.heart(), power_w: app.power(), cadence_rpm: app.cadence(),
+        battery: app.battery_status(now),
+        slots: app.used(), rides: app.rides(), gaps: app.gaps(), fault,
+        medium: if app.on_card() { "emmc" } else if app.on_internal() { "internal" } else { "ram" },
+        altitude_dm: metrics.altitude_dm, ascent_dm: metrics.ascent_dm, descent_dm: metrics.descent_dm,
+        gradient_tenths: metrics.gradient_tenths,
+        power_3s_w: metrics.power_3s_watts, climb: app.climbing(), last_climb: app.last_climb(), vam_m_h: app.vam_m_h(),
+        moved: app.moved(), startup: app.startup(), terrain: app.terrain_report(), map: app.map_report(),
+        internal: app.internal(), intent: app.intent(), format: app.format_status(),
+        frames: m.frames,
+        rgb565_crc32: std.text.fmt_hex_u64(crc.to_u64(), 8), labels: frame.labels.clone(),
+    })
+    std.sys.Stdio.write_out("$row\n")?
+    frame
+}
+
+priv fn timestamp(value: str, line: u64) -> u64 fails { Bad } {
+    std.num.parse_u64(value) catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail Bad { reason: "line $line: invalid milliseconds" }
+    }
+}
+
+priv fn advance(mut app: vana.app.App, now: u64, event: vana.app.Event, injection: bool)
+    needs { vana.trace.Sink, vana.app.Storage } fails { vana.app.MediaError } {
+    let _ = app.pass(now, event) catch {
+        error => {
+            if !injection || (error != .Write && error != .Uncertain) { fail error }
+            .None
+        }
+    }
+    app.observe_trace(now, event)
+}
+
+priv fn settle(mut m: Machine, mut app: vana.app.App, now: u64)
+    needs { vana.trace.Sink, vana.preferences.Reader, vana.preferences.Writer, vana.app.Nonce, vana.app.Storage, vana.app.Slots, vana.app.Internal,
+            vana.card.Blocks, vana.card.Write, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
+            vana.app.RamPower, vana.phone.TcpListener, vana.phone.Tcp, HttpPeer,
+            vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ntp.Udp } {
+    if app.format_locked() {
+        m.phone.suspend()
+        draw_frame(mut m, mut app, now)
+        return
+    }
+    if app.manage_sensors(mut m.link, now, m.ble.observation(), m.saved) { app.request_redraw() }
+    if m.browser.active() { browser_step(mut m, mut app, now) }
+    else if !app.power_locked() { pairing(mut m, mut app, now) }
+    let dark = app.brightness() == 0
+    app.service_power(mut m.link, mut m.wifi, mut m.ble, mut m.phone, now,
+        .{ central: true, drained: true, dark, panel_ok: true })
+    if m.link.sleep_boundary() { m.wake_at = .Some(now.saturating_add(10000)) }
+    if m.wake_at is .Some(at) && now >= at {
+        m.wake_at = .None
+        app.sleep_returned(mut m.link, now, .Timer)
+    }
+    let access: vana.app.PowerAccess = if occupied(m) { .Busy } else { .Writable }
+    if app.settle_power(mut m.settings, mut m.link, now, access) is .Some(result) {
+        if result == .Saved { m.source = .Current }
+        m.saved = .Some(result)
+    }
+    draw_frame(mut m, mut app, now)
+}
+
+priv fn ticks(mut app: vana.app.App, mut m: Machine, mut now: u64, through: u64, injected: bool)
+    needs { vana.app.Maintenance, Media, AccessPoint, Peer, PhonePeer,
+            vana.trace.Sink, vana.app.Storage, vana.card.Blocks, vana.card.Write, vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ble.Central, vana.ntp.Udp,
+            vana.preferences.Reader, vana.preferences.Writer, vana.app.Nonce, vana.app.Slots, vana.app.Internal,
+            vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
+            vana.app.RamPower, vana.phone.TcpListener, vana.phone.Tcp, HttpPeer } fails { vana.app.MediaError } {
+    while through - now >= 10 {
+        now += 10
+        if app.formatting() {
+            if app.format_step(now) {
+                vana.ntp.Udp.close()
+                Media.power_cut()
+                let (intent, wipe) = vana.app.Maintenance.open()
+                app = vana.app.App.mount(now, intent)?
+                ride_boot(mut app, move wipe)?
+                m = boot(mut app, now, true)
+            }
+            draw_frame(mut m, mut app, now)
+            continue
+        }
+        radios(mut m, mut app, now, injected)?
+        let _ = pump(mut m, mut app, now)
+        advance(mut app, now, .Tick, injected)?
+        if !app.format_locked() && !sharing(m) { app.look_ahead(now) }
+        settle(mut m, mut app, now)
+    }
+}
+
+priv fn receive(mut app: vana.app.App, mut m: Machine, now: u64, bytes: [u8], injected: bool) -> bool
+    needs { vana.trace.Sink, vana.app.Storage } fails { vana.app.MediaError } {
+    for byte in bytes {
+        m.link.push(now, byte)
+        while app.next_report(mut m.link, now) is .Some(delivery) {
+            match delivery {
+                .Drive(event) => advance(mut app, now, event, injected)?,
+                .Restart => return true,
+                .Idle => {},
+            }
+        }
+    }
+    let _ = pump(mut m, mut app, now)
+    advance(mut app, now, .Tick, injected)?
+    false
+}
+
+priv fn replay(mut app: vana.app.App, text: str, quiet: bool = false) -> Capture
+    needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write }
+    fails { Bad, std.sys.IoError, image.Error, vana.app.PanelError, vana.app.MediaError } {
+    provide { ConfigFlash, NorImage(false), NoWipes, WifiLab, vana.trace.Buffer(0, false) } {
+        let (frame, _, _) = replay_image(mut app, text, quiet, false)?
+        frame
+    }
+}
+
+priv fn replay_image(mut app: vana.app.App, text: str, quiet: bool, configured: bool) -> (Capture, Machine, u64)
+    needs { vana.trace.Sink, std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write,
+            Nor, vana.app.Internal, vana.app.Maintenance, Config, vana.preferences.Reader, vana.preferences.Writer, AccessPoint, vana.wifi.Radio, vana.wifi.Access }
+    fails { Bad, std.sys.IoError, image.Error, vana.app.PanelError, vana.app.MediaError } {
+    provide { SensorLab, TimeLab, PhoneLab, BrowserLab, ResetSlots, vana.phone.Buffered(16) } { run_trace(mut app, text, quiet, configured)? }
+}
+
+priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: bool) -> (Capture, Machine, u64)
+    needs { vana.trace.Sink, std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write,
+            Nor, vana.app.Internal, vana.app.Maintenance, Config, vana.preferences.Reader, vana.preferences.Writer, Peer, AccessPoint, vana.ble.Radio, vana.ble.Central,
+            vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, TimePeer, PhonePeer, vana.app.Nonce,
+            vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
+            vana.app.RamPower, vana.phone.TcpListener, vana.phone.Tcp, HttpPeer }
+    fails { Bad, std.sys.IoError, image.Error, vana.app.PanelError, vana.app.MediaError } {
+    let injected = false
+    let now: u64 = 0
+    let m = boot(mut app, now, configured)
+    let cut = false
+    let number: u64 = 0
+    let previous: u64 = 0
+    let pending: Vec<(u64, bool)> = []
+    for raw in std.text.lines(text) {
+        number += 1
+        let line = std.text.trim(raw)
+        if line.is_empty() || std.text.starts_with(line, "#") { continue }
+        let parts = std.text.split_once(line, " ") catch {
+            std.NotFound { .. } => fail Bad { reason: "line $number: expected milliseconds and command" }
+        }
+        let at = timestamp(parts.before, number)?
+        if at < previous || at - previous > 86400000 {
+            fail Bad { reason: "line $number: time must advance by 0 to 86400000 ms" }
+        }
+        let command = std.text.trim(parts.after)
+        previous = at
+        if command == "SHOW" || command == "PROFILE" {
+            pending.push((at, command == "PROFILE"))
+            continue
+        }
+
+        let through = if command == "BOOT" || at == now { now } else { at - 1 }
+        for (requested, profile) in pending {
+            ticks(mut app, mut m, mut now, std.num.min(requested, through), injected)?
+            let _ = show(mut app, m, now, quiet, profile)?
+        }
+        pending.clear()
+        ticks(mut app, mut m, mut now, through, injected)?
+        now = at
+        if command == "FORMAT" || command.starts_with("FORMAT ") {
+            let reply = app.format_command(command, sharing(m) || app.tracing())
+            if reply.status != "OK" && reply.status != "ACCEPTED" {
+                fail Bad { reason: "line $number: FORMAT: ${reply.status}" }
+            }
+            if app.format_locked() { m.phone.suspend() }
+            draw_frame(mut m, mut app, now)
+            continue
+        }
+        if app.format_locked() && command != "BOOT" && command != "TICK" && command != "ACT"
+            && command != "BACK" && command != "MOVE" && !command.starts_with("RX ")
+            && !command.starts_with("DOWN ") && !command.starts_with("DRAG ") && command != "UP" {
+            fail Bad { reason: "line $number: format owns storage" }
+        }
+        if command == "TRACE START" {
+            if !app.can_trace(true) { fail Bad { reason: "line $number: start capture at Home" } }
+            if app.tracing() && (app.stop_trace().is_none() || !app.start_trace(1)) {
+                fail Bad { reason: "line $number: cannot restart capture" }
+            }
+            advance(mut app, now, .Tick, injected)?
+            settle(mut m, mut app, now)
+            continue
+        }
+        let restart = command == "BOOT"
+        if observation(mut app, now, command) is .Some(delivery) {
+            if delivery is .Restart {
+                restart = true
+            } else {
+                let _ = pump(mut m, mut app, now)
+                let event = if delivery is .Drive(input) { input } else { vana.app.Event.Tick }
+                advance(mut app, now, event, injected)?
+                settle(mut m, mut app, now)
+                continue
+            }
+        }
+        if command.starts_with("RX ") && command != "RX LOSS" {
+            let bytes = std.enc.hex_decode_vec(command[3..]) catch {
+                std.Malformed { .. } => fail Bad { reason: "line $number: invalid RX hex" }
+            }
+            restart = receive(mut app, mut m, now, bytes, injected)?
+            if !restart {
+                settle(mut m, mut app, now)
+                continue
+            }
+        }
+        if restart {
+            if app.tracing() { fail Bad { reason: "a binary trace covers one boot" } }
+            if m.fail_gnss { fail Bad { reason: "line $number: unused GNSS fault before BOOT" } }
+            vana.ntp.Udp.close()
+            if injected && (!Media.fired() || !Nor.fired()) {
+                fail Bad { reason: "line $number: unused write fault before BOOT" }
+            }
+            let ride = app.startup().is_some()
+            if ride { Media.power_cut() }
+            let (intent, wipe) = vana.app.Maintenance.open()
+            app = vana.app.App.mount(at, intent)?
+            if ride { ride_boot(mut app, move wipe)? }
+            if cut && !Config.fired() { fail Bad { reason: "line $number: unused settings fault before BOOT" } }
+            HttpPeer.reset()
+            m = boot(mut app, at, configured)
+            cut = false
+            injected = false
+            continue
+        }
+        if command != "RX LOSS" { let _ = pump(mut m, mut app, now) }
+        if devices(mut m, mut app, command, now, number)? {
+            settle(mut m, mut app, now)
+            continue
+        }
+        match command {
+            "FAIL SETTINGS ERASE" | "FAIL SETTINGS BODY" | "FAIL SETTINGS COMMIT" | "FAIL SETTINGS ACK" => {
+                if cut { fail Bad { reason: "line $number: BOOT before arming another settings fault" } }
+                cut = true
+                Config.arm(match command {
+                    "FAIL SETTINGS ERASE" => .Erase, "FAIL SETTINGS BODY" => .Body,
+                    "FAIL SETTINGS COMMIT" => .Commit, _ => .Ack,
+                })
+            },
+            "CARD RECORD" => app.attach_card()?,
+            "CARD RECOVER" => app.recover_card()?,
+            "COURSE LOAD" | "WORKOUT LOAD" => {
+                let reply = app.kept_command(if command == "COURSE LOAD" { .Course } else { .Workout })
+                if reply.status != "OK" { fail Bad { reason: "line $number: $command: ${reply.data}" } }
+            },
+            "FAIL BODY" | "FAIL COMMIT" | "FAIL ACK"
+            | "FAIL INTERNAL BODY" | "FAIL INTERNAL COMMIT" | "FAIL INTERNAL ACK" => {
+                if injected { fail Bad { reason: "line $number: BOOT before arming another fault" } }
+                injected = true
+                let fault: Fault = match command {
+                    "FAIL BODY" | "FAIL INTERNAL BODY" => .Body,
+                    "FAIL COMMIT" | "FAIL INTERNAL COMMIT" => .Commit,
+                    _ => .LostReply,
+                }
+                if command.starts_with("FAIL INTERNAL ") { Nor.fault(fault) } else { Media.fault(fault) }
+            },
+            "RX LOSS" => {
+                m.link.loss(now)
+                app.reconcile(mut m.link, now)
+                advance(mut app, now, .Sensor(.Loss), injected)?
+            },
+            _ if command.starts_with("ANT CONNECT ") || command.starts_with("ANT DISCONNECT ") => {
+                let reply = app.ant_command(mut m.link, command, now)
+                if reply.status != "OK" { fail Bad { reason: "line $number: $command: ${reply.status}" } }
+                if !pump(mut m, mut app, now) { fail Bad { reason: "line $number: companion busy" } }
+                advance(mut app, now, .Tick, injected)?
+            },
+            _ if command.starts_with("GPS UART ") => {
+                let bytes = std.enc.hex_decode_vec(command[9..]) catch {
+                    std.Malformed { .. } => fail Bad { reason: "line $number: invalid GPS UART hex" }
+                }
+                let _ = app.gnss_uart(mut m.link, now, bytes)
+                advance(mut app, now, .Tick, injected)?
+            },
+            _ if std.text.starts_with(command, "NMEA ") => {
+                let sentence = std.text.strip_prefix(command, "NMEA ") ?? ""
+                if !app.inject_nmea(now, sentence) { fail Bad { reason: "line $number: invalid NMEA" } }
+                advance(mut app, now, .Tick, injected)?
+            },
+            _ => {
+                let .Some(event) = app.parse_event(command) else {
+                    fail Bad { reason: "line $number: invalid event '$command'" }
+                }
+                advance(mut app, now, event, injected)?
+            },
+        }
+        settle(mut m, mut app, now)
+    }
+    let last: Option<Capture> = .None
+    for (requested, profile) in pending {
+        ticks(mut app, mut m, mut now, requested, injected)?
+        last = .Some(show(mut app, m, now, quiet, profile)?)
+    }
+    if injected && (!Media.fired() || !Nor.fired()) { fail Bad { reason: "unused write fault at end of trace" } }
+    if m.fail_gnss { fail Bad { reason: "unused GNSS fault at end of trace" } }
+    if cut && !Config.fired() { fail Bad { reason: "unused settings fault at end of trace" } }
+    let frame = if last is .Some(capture) { capture } else { show(mut app, m, now, quiet)? }
+    (frame, m, now)
+}

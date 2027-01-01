@@ -1,0 +1,45 @@
+namespace vana.app
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Startup {
+    pub recovered: Option<u32> = .None,
+    pub fallback: Option<MediaError> = .None,
+    pub files: Option<Preload> = .None,
+}
+
+pub fn App.startup(app: App) -> Option<Startup> { app.journal.startup }
+
+/// Close an interrupted card ride before admitting new starts. A failure
+/// bars card writes for this boot. The recorder stays in RAM until a
+/// separate internal scan confirms a durable fallback.
+@inline(never)
+pub fn App.prepare_ride(mut app: App, writable: bool, free_bytes: u32 = std.u32.MAX)
+    needs { vana.card.Blocks, vana.card.Write } fails { MediaError } {
+    if app.summary().phase != .Home || app.used() != 0 || app.on_card() || app.journal.blocked()
+        || app.startup().is_some() || app.error().is_some() { fail .Busy }
+    let report = Startup {}
+    mount_rides(mut app.journal, mut report, writable && app.intent == .Clear) catch {
+        error => report.fallback = .Some(error)
+    }
+    if free_bytes >= 48 * 1024 && vana.card.Blocks.sectors() > 0 { report.files = .Some(app.preload()) }
+    if report.files.is_some() {
+        if free_bytes >= MAP_RESERVE { app.terrain.recheck = .Some(0) }
+        else { app.terrain.issue = .Some(.Memory(free_bytes)) }
+    }
+    app.journal.startup = .Some(report)
+    app.journal.nor = .Pending
+}
+
+priv fn mount_rides(mut j: Journal, mut report: Startup, writable: bool)
+    needs { vana.card.Blocks, vana.card.Write } fails { MediaError } {
+    if !writable { fail .ReadOnly }
+    let log = vana.card.Log.open() catch { e => fail .Card(e) }
+    let first: Option<u32> = .None
+    if log.recovery() is .Some(open) {
+        log.append(open.terminal()) catch { e => fail .Card(e) }
+        first = .Some(log.slots() - 1 - open.next_sequence)
+        report.recovered = .Some(open.ride_id)
+    }
+    use_card(mut j, move log)?
+    j.recovered_from = first
+}

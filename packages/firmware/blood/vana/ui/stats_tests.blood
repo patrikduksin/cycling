@@ -1,0 +1,258 @@
+namespace vana.ui
+
+priv fn capture_stats(screen: Screen, stats: Stats, band_rows: u32) -> (Vec<u16>, Vec<TextHit>) {
+    let hits = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    let frame = provide { CaptureText(hits) } {
+        paint_bands(band_rows, { y, mut buf => paint_stats(screen, stats, y, mut buf) })
+    }
+    (frame, unwrap_hits(move hits))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint_stats_all_bands_zero_alloc(screen: Screen, stats: Stats, mut band: [u16]) {
+    provide { Text.Silent } {
+        let y: u32 = 0
+        while y < HEIGHT {
+            paint_stats(screen, stats, y, mut band)
+            y += 8
+        }
+    }
+}
+
+priv fn rgb565_luma(c: u16) -> u64 {
+    let r = (((c >> 11) & 0x1f).to_u64() * 255 + 15) / 31
+    let g = (((c >> 5) & 0x3f).to_u64() * 255 + 31) / 63
+    let b = ((c & 0x1f).to_u64() * 255 + 15) / 31
+    // Linearized sRGB-approx luminance scaled by 10_000 (gamma ~ 2.0 suffices for contrast bounds).
+    (2126 * r * r + 7152 * g * g + 722 * b * b) / (255 * 255)
+}
+
+priv fn contrast_x10(fg: u16, bg: u16) -> u64 {
+    let l1 = rgb565_luma(fg)
+    let l2 = rgb565_luma(bg)
+    let hi = if l1 > l2 { l1 } else { l2 }
+    let lo = if l1 > l2 { l2 } else { l1 }
+    (hi + 500) * 10 / (lo + 500)
+}
+
+priv fn assert_stats_hits_in_bounds(hits: [TextHit], radar: bool) {
+    assert_no_duplicate_hits(hits)
+    for i in 0..hits.len() {
+        let h = hits[i]
+        assert h.x < WIDTH && h.y < HEIGHT
+        if radar && h.y >= RADAR_TOP && h.y < NEWS_TOP {
+            assert h.x >= RADAR_WIDTH
+        }
+    }
+}
+
+priv fn sample_stats() -> Stats {
+    Stats {
+        grade_tenths: .Some(87),
+        ascent_dm: 12_450,
+        normalized_power: .Some(236),
+        power_zone: .Some(4),
+        heart_zone: .Some(3),
+    }
+}
+
+test "stats grid renders all 8 fields, band parity and day/night themes accurately" {
+    let stats = sample_stats()
+    for light in [false, true] {
+        let screen = sample_recording(.Ready, true, light)
+        let (px8, hits8) = capture_stats(screen, stats, 8)
+        let (px1, _) = capture_stats(screen, stats, 1)
+        let (px17, _) = capture_stats(screen, stats, 17)
+        let (px_full, hits_full) = capture_stats(screen, stats, HEIGHT)
+        assert px8 == px1 && px8 == px17 && px8 == px_full
+        assert hits8.len() == hits_full.len()
+
+        let hv = hits8.view_of()
+        assert_stats_hits_in_bounds(hv, false)
+        for label in [
+            "PWR 3S W", "HEART BPM", "SPD KM/H", "CAD RPM",
+            "GRADE", "CLIMB M", "DIST KM", "NP W",
+            "Z4", "Z3",
+            "248", "154", "34.2", "91", "8.7%", "1245", "24.8", "236",
+        ] {
+            assert has_text(hv, label)
+        }
+        let theme = theme_for(light)
+        assert px8[30 * 240 + 2] == STATS_ZONE_FILL[3]
+        assert px8[30 * 240 + 119] == theme.rule
+        assert px8[30 * 240 + 122] == STATS_ZONE_FILL[2]
+        assert px8[104 * 240 + 2] == theme.bg
+    }
+}
+
+test "stats zone fills, foreground ink contrast and out-of-range zones match Rust" {
+    for light in [false, true] {
+        let theme = theme_for(light)
+        for z in 1u8..=7u8 {
+            let fill = STATS_ZONE_FILL[(z - 1).to_u64()]
+            assert contrast_x10(theme.on_fill, fill) >= 50
+            let screen = sample_recording(.Ready, true, light)
+            let hr_z: Option<u8> = if z <= 5 { .Some(z) } else { .None }
+            let stats = Stats { power_zone: .Some(z), heart_zone: hr_z }
+            let (px, hits) = capture_stats(screen, stats, 8)
+            assert px[30 * 240 + 2] == fill
+            assert has_text(hits.view_of(), STATS_ZONE_TAG[(z - 1).to_u64()])
+            let found_ink = false
+            for row in 50u64..88u64 {
+                for col in 8u64..90u64 {
+                    if px[row * 240 + col] == theme.on_fill { found_ink = true }
+                }
+            }
+            assert found_ink
+        }
+        let grade_ink = if light { theme.text } else { theme.warn }
+        for ink in [theme.power, theme.heart, theme.speed, theme.cadence, grade_ink, theme.text] {
+            assert contrast_x10(ink, theme.bg) >= 50
+        }
+        for bad in [(0u8, 0u8), (8u8, 6u8)] {
+            let screen = sample_recording(.Ready, true, light)
+            let stats = Stats { power_zone: .Some(bad.0), heart_zone: .Some(bad.1) }
+            let (px, hits) = capture_stats(screen, stats, 8)
+            assert px[30 * 240 + 2] == theme.bg
+            assert px[30 * 240 + 122] == theme.bg
+            assert !has_text_containing(hits.view_of(), "Z")
+        }
+    }
+}
+
+test "stats retiles cleanly beside radar, overlays and control sheet in day and night" {
+    for light in [false, true] {
+        let theme = theme_for(light)
+        let screen = sample_recording(.Full, true, light)
+        screen.radar = .Some(radar_threats())
+        screen.sign = .Turn(.Right, vana.course.Distance.from_mm(120_000))
+        screen.alert = .Some(.HeartHigh(180))
+        let stats = sample_stats()
+
+        let (px8, hits8) = capture_stats(screen, stats, 8)
+        let (px_full, _) = capture_stats(screen, stats, HEIGHT)
+        assert px8 == px_full
+        let hv = hits8.view_of()
+        assert_stats_hits_in_bounds(hv, true)
+        assert has_text(hv, "120") && has_text(hv, "M")
+        assert has_text(hv, "STORAGE FULL") && !has_text(hv, "HR HIGH 180")
+        assert has_text(hv, "DIST KM") && has_text(hv, "NP W")
+
+        for row in RADAR_TOP..NEWS_TOP {
+            assert px8[row.to_u64() * 240 + 26] == theme.bg
+            assert px8[row.to_u64() * 240 + 27] == theme.bg
+        }
+        assert px8[30 * 240 + RADAR_WIDTH.to_u64()] == TURN_FILL
+        assert px8[radar_target_y(3125).to_u64() * 240 + RADAR_CENTRE.to_u64()] == theme.bad
+
+        screen.notice = .Some(.Lap(.{ number: 4, time_secs: 312, avg_power: .Some(248) }))
+        let (_, nhits) = capture_stats(screen, stats, 8)
+        assert_stats_hits_in_bounds(nhits.view_of(), true)
+        assert has_text(nhits.view_of(), "LAP 4 05:12 248W") && !has_text(nhits.view_of(), "STORAGE FULL")
+
+        screen.notice = .None
+        screen.storage = .Ready
+        let (_, ahits) = capture_stats(screen, stats, 8)
+        assert has_text(ahits.view_of(), "HR HIGH 180")
+        screen.battery_news = .Some(.Low { percent: 15 })
+        let (_, bhits) = capture_stats(screen, stats, 8)
+        assert has_text(bhits.view_of(), "LOW BATTERY 15%")
+
+        let sheet = Sheet { level: 70, light, phone: true }
+        screen.sheet = .Some(sheet)
+        let composed = provide { Text.Silent } {
+            paint_bands(8, { y, mut buf =>
+                if y + 8 > SHEET_SOLID { paint_stats(screen, stats, y, mut buf) }
+                paint_sheet(screen, sheet, y, mut buf)
+            })
+        }
+        assert composed[10 * 240 + 120] == theme.card
+        assert composed[300 * 240 + 120] != theme.card
+    }
+}
+
+test "stats clamps huge values, handles missing metrics, respects bounds and allocates zero heap" {
+    let empty_screen = Screen {
+        ride: vana.ride.Summary { phase: .Paused },
+        motion: .Lost,
+    }
+    let (_, ehits) = capture_stats(empty_screen, Stats {}, 8)
+    assert_stats_hits_in_bounds(ehits.view_of(), false)
+    assert has_text(ehits.view_of(), "--") && has_text(ehits.view_of(), "0.0") && has_text(ehits.view_of(), "0")
+
+    let extreme = Screen {
+        ride: vana.ride.Summary {
+            phase: .Recording,
+            active_ms: std.u64.MAX,
+            distance_mm: std.u64.MAX,
+            laps: 999,
+            paused_ms: std.u64.MAX,
+        },
+        motion: .Measured(.Wheel, std.u32.MAX),
+        heart_bpm: .Some(65535),
+        cadence_rpm: .Some(65535),
+        power_w: .Some(65535),
+        battery: .Some(12),
+        storage: .Volatile,
+        sign: .OffCourse(vana.course.Distance.from_mm(12_340_000)),
+        radar: .Some(radar_threats()),
+        pages: .{ index: 1, count: 6 },
+    }
+    let extreme_stats = Stats {
+        grade_tenths: .Some(std.i16.MIN),
+        ascent_dm: std.u32.MAX,
+        normalized_power: .Some(65535),
+        power_zone: .Some(7),
+        heart_zone: .Some(5),
+    }
+    let (_, covered) = capture_stats(extreme, extreme_stats, 8)
+    assert has_text(covered, "TURN BACK") && !has_text(covered, "Z7")
+    extreme.sign = .None
+    let (_, xhits) = capture_stats(extreme, extreme_stats, 8)
+    let xhv = xhits.view_of()
+    assert_stats_hits_in_bounds(xhv, true)
+    for expected in ["99:59:59", "9999", "999", "144", "-100%", "999.9", "Z7", "Z5", "RAM ONLY"] {
+        assert has_text(xhv, expected)
+    }
+
+    let band: [u16; 1920] = [0; 1920]
+    paint_stats_all_bands_zero_alloc(extreme, extreme_stats, mut band)
+    extreme.light = true
+    extreme.notice = .Some(.AutoResume)
+    paint_stats_all_bands_zero_alloc(extreme, extreme_stats, mut band)
+
+    provide { Text.Silent } {
+        let sentinel: [u16; 120] = [0x5a5a; 120]
+        paint_stats(extreme, extreme_stats, 0, mut sentinel)
+        assert sentinel[0] == 0x5a5a
+        let oob: [u16; 1920] = [0x1234; 1920]
+        paint_stats(extreme, extreme_stats, HEIGHT, mut oob)
+        paint_stats(extreme, extreme_stats, std.u32.MAX, mut oob)
+        assert oob[0] == 0x1234
+        let tail: [u16; 1920] = [0x2468; 1920]
+        paint_stats(extreme, extreme_stats, 316, mut tail)
+        assert tail[4 * 240] == 0x2468
+    }
+
+    let nhits_m = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    let _ = provide { CaptureText(nhits_m) } {
+        paint_bands(8, { y, mut buf =>
+            let band = Band { y, rows: (buf.len() / WIDTH.to_u64()).to_u32() }
+            let st = zone_style(.Some(5), STATS_HEART_ZONES, DARK.heart, DARK, false)
+            draw_stats_cell(band, mut buf, CellRect { left: 144, top: 27, right: 240, bottom: 99 },
+                "HEART BPM", fmt_opt_u16(.Some(184)), st, true)
+        })
+    }
+    let narrow_hits = unwrap_hits(move nhits_m)
+    let title_y: u32 = 0
+    let zone_y: u32 = 0
+    let val_x: u32 = 0
+    let zone_x: u32 = 0
+    for i in 0..narrow_hits.len() {
+        let h = narrow_hits[i]
+        if h.value == "HEART BPM" { title_y = h.y }
+        if h.value == "Z5" { zone_y = h.y; zone_x = h.x }
+        if h.value == "184" { val_x = h.x }
+    }
+    assert zone_y > title_y && zone_x >= val_x + measure_str(.Digits26, "184")
+}

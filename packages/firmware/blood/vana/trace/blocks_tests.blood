@@ -1,0 +1,92 @@
+namespace vana.trace
+
+priv service Count { fn blocks() -> u64 }
+
+// Complete blocks from firmware_services::trace::{encode_header, Encoder}.
+priv layer RustBlocks: Sink, Count {
+    let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+    fn blocks() -> u64 { count.with({ mut n => n }) }
+    fn block(mut _tape: std.bytes.Bytes, bytes: [u8], _final: bool) -> Offer {
+        count.with { mut n =>
+            match n {
+                0 => assert bytes == [29, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 4, 99, 54, 48, 54, 172, 2, 0, 131, 215, 133, 25],
+                1 => assert bytes == [31, 0, 0, 0, 1, 0, 0, 44, 2, 7, 1, 128, 255, 0, 1, 2, 128,
+                    2, 0, 1, 1, 1, 0, 1, 2, 253, 3, 129, 0, 1, 2, 216, 4, 52, 122, 33, 89],
+                2 => assert bytes == [12, 0, 0, 0, 2, 172, 2, 3, 2, 3, 1, 2, 3, 131, 195, 147, 177, 224],
+                _ => assert false,
+            }
+            n += 1
+        }
+        .Accepted
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sample(mut b: Block) needs { Sink } {
+    assert b.begin(300)
+    let times: [u64; 7] = [0, 127, 255, 254, std.u64.MAX, 0, 300]
+    for ms in times { assert b.pass(ms) }
+    assert b.flush() && b.flush()
+    let w = Binary.new(300)
+    w.bytes([1, 2, 3])
+    assert b.record(3, 2, w)
+    assert b.pass(303)
+    assert b.flush() && !b.failed()
+}
+
+test "Rust v10 matches through short, long, reversed and wrapping passes and a resumed call" {
+    provide { RustBlocks } {
+        let b = Block.new()
+        sample(mut b)
+        assert Count.blocks() == 3
+    }
+}
+
+test "zigzag and optional timestamps cover both signs and the full signed range" {
+    let w = Binary.new(20)
+    w.times(.None)
+    w.times(.Some(19))
+    w.times(.Some(21))
+    w.zigzag(std.i64.MIN)
+    w.zigzag(std.i64.MAX)
+    assert w.body() == [0, 1, 2, 1, 1, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1,
+        254, 255, 255, 255, 255, 255, 255, 255, 255, 1]
+}
+
+test "an overflowing body never publishes its prefix or resumes recording" {
+    provide { RustBlocks } {
+        let b = Block.new()
+        assert b.begin(300)
+        let w = Binary.new(0)
+        w.bytes([1; 255])
+        w.varint(128)
+        assert w.failed() && w.body().len() == 0
+        assert !b.record(3, 2, w) && b.failed()
+        assert !b.pass(1) && !b.flush() && !b.begin(300)
+        assert Count.blocks() == 1
+    }
+}
+
+test "the first refused rollover stops the triggering pass and all later writes" {
+    provide { Audit(false) } {
+        let b = Block.new()
+        assert b.begin(1) && b.pass(300) && b.event(3, 2, FILL)
+        Watch.refuse()
+        assert !b.pass(1000) && b.failed()
+        assert !b.flush() && !b.event(3, 2, b"")
+        assert Watch.read().blocks == 2
+    }
+}
+
+priv const TOO_BIG: [u8; 4082] = [0; 4082]
+
+test "no record fragment escapes when the body cannot fit after RESUME" {
+    provide { Audit(false) } {
+        let b = Block.new()
+        assert b.begin(1) && b.pass(300) && b.event(3, 2, FILL)
+        // 4090 payload - 5 RESUME - 4 call prefix = 4081 bytes.
+        assert !b.event(3, 2, TOO_BIG) && b.failed() && !b.flush()
+        assert Watch.read().blocks == 2
+    }
+}

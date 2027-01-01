@@ -1,0 +1,110 @@
+namespace vana.wifi
+
+@derive(Copy, Eq, Hash)
+priv enum Signal { Joined, Address, Lost, Disconnect, Stopped, Scan, Connect, Expire }
+
+@derive(Copy, Eq, Hash)
+priv struct Trace {
+    priv signals: [Signal; 4] = [.Expire; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Ownership { priv skip_stop: bool }
+
+impl verify.Model<Trace, Signal> for Ownership {
+    fn init(_m: Self, mut out: Vec<Trace>) { out.push(Trace {}) }
+
+    fn actions(_m: Self, s: Trace, mut out: Vec<Signal>) {
+        if s.count == s.signals.len() { return }
+        out.push(.Joined)
+        out.push(.Address)
+        out.push(.Lost)
+        out.push(.Disconnect)
+        out.push(.Stopped)
+        out.push(.Scan)
+        out.push(.Connect)
+        out.push(.Expire)
+    }
+
+    fn step(_m: Self, s: Trace, a: Signal) -> Option<Trace> {
+        let next = s
+        next.signals[s.count] = a
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: Trace, mut broken: Vec<verify.FailureId>) {
+        provide { Bench } {
+            if !owns_station(s, m.skip_stop) {
+                broken.push(verify.FailureId.invariant("wifi_association", .Custom("station ownership")))
+            }
+        }
+    }
+}
+
+priv fn owns_station(s: Trace, skip_stop: bool) -> bool needs { Radio, Access, Control } {
+    let c = associating()
+    let requested = true
+    let stopping = false
+    let associated = false
+    let now: u64 = 10
+    for i in 0..s.count {
+        let prior = Control.snapshot()
+        now += 1
+        match s.signals[i] {
+            .Joined => {
+                if c.status().link == .Associating { associated = true }
+                Control.send(.Joined, 0)
+            },
+            .Address => {
+                let d = prior
+                d.has_address = true
+                Control.set(d)
+            },
+            .Lost => {
+                associated = false
+                Control.send(.Left(201), 0)
+            },
+            .Disconnect => {
+                requested = false
+                associated = false
+                let _ = c.command("WIFI DISCONNECT", now)
+            },
+            .Stopped => {
+                stopping = false
+                associated = false
+                Control.send(.Stopped, 0)
+            },
+            .Scan => {
+                if c.command("WIFI SCAN", now).status == "OK" && (requested || stopping) { return false }
+            },
+            .Connect => {
+                if c.command("WIFI CONNECT", now).status == "OK" {
+                    if requested || stopping { return false }
+                    requested = true
+                }
+            },
+            .Expire => now += 30000,
+        }
+        c.poll(now)
+        let d = Control.snapshot()
+        if d.stopping { stopping = true }
+        if skip_stop && stopping { c.state.link = .Idle }
+        let st = c.status()
+        if d.overlap || st.requested != requested { return false }
+        if stopping && (!c.active() || d.cleared > prior.cleared) { return false }
+        if !requested && (d.joins != prior.joins || st.link == .Retrying) { return false }
+        if st.link == .Address && (!requested || !associated || !d.has_address) { return false }
+    }
+    true
+}
+
+test "cancellation seals the Wi-Fi session until a stop event releases its key" {
+    let result = verify.spec<Ownership, Trace, Signal>(Ownership { skip_stop: false }).try_explore(.{})
+    result.verdict.assert_proved()
+    assert result.space.is_exhausted() && result.space.states_len() == 4681
+    let broken = verify.spec<Ownership, Trace, Signal>(Ownership { skip_stop: true }).try_explore(.{})
+    verify.breaks("release on stop request", broken.verdict,
+        op: .Some("wifi_association"), kind: .Some(.Custom("station ownership"))).assert_caught()
+}

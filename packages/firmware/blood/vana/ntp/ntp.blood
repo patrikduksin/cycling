@@ -1,0 +1,215 @@
+namespace vana.ntp
+
+pub const PACKET_LEN: u64 = 48
+pub const MAX_PACKET_LEN: u64 = 512
+pub const DEFAULT_TIMEOUT_MS: u64 = 5000
+
+priv const NTP_UNIX_EPOCH: u64 = 2208988800
+priv const NTP_ERA1_UNIX_EPOCH: u64 = 2085978496
+priv const KOD_RATE: u32 = 0x52415445
+priv const KOD_DENY: u32 = 0x44454e59
+priv const KOD_RSTR: u32 = 0x52535452
+priv const MAX_RECV_PER_POLL: u64 = 4
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Send { Sent, Pending, Failed }
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Receive { Empty, Datagram(u16, bool), Failed }
+
+/// Non-blocking UDP transport bound to one platform-configured SNTP server.
+/// `send` transmits a request to that server; `Pending` retries while the
+/// deadline remains open. `receive` copies up to `out.len()` bytes of one
+/// queued datagram and returns its full wire length and whether its source
+/// matched the server. `close` releases socket resources and is idempotent.
+pub service Udp {
+    fn send(packet: [u8]) -> Send
+    fn receive(mut out: [u8]) -> Receive
+    fn close()
+}
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum ParseError {
+    Length, Source, Version, Mode, Origin, RateLimited, Denied, Stratum, Leap, Timestamp,
+}
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum Failure {
+    Send, Receive, Timeout, RateLimited, Denied, Invalid(ParseError),
+}
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum Phase { Idle, Sending, Waiting }
+
+@derive(Copy, Eq, Show)
+pub struct Sample {
+    pub utc_ms: u64,
+    pub stratum: u8,
+    pub rtt_ms: u32 = 0,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Poll {
+    Idle,
+    Pending,
+    Sample(Sample),
+    Failed(Failure),
+}
+
+@budget(max_heap_allocs: 0)
+pub fn encode_request(origin: u64) -> [u8; 48] {
+    let packet: [u8; 48] = [0; 48]
+    packet[0] = 0x23
+    std.bytes.store_u64_be_slice(mut packet, 40, origin)
+    packet
+}
+
+priv fn ntp_to_unix_seconds(ntp_seconds: u32) -> Option<u64> {
+    let secs = ntp_seconds.to_u64()
+    if (ntp_seconds & 0x80000000) != 0 {
+        if secs < NTP_UNIX_EPOCH { return .None }
+        .Some(secs - NTP_UNIX_EPOCH)
+    } else {
+        .Some(secs + NTP_ERA1_UNIX_EPOCH)
+    }
+}
+
+priv fn decode_header(header: [u8], expected_origin: u64) -> Sample fails { ParseError } {
+    if expected_origin == 0 { fail .Origin }
+    let leap = header[0] >> 6
+    let version = (header[0] >> 3) & 7
+    let mode = header[0] & 7
+    if version < 3 || version > 4 { fail .Version }
+    if mode != 4 { fail .Mode }
+    if std.bytes.load_u64_be(header, 24) != expected_origin { fail .Origin }
+    let stratum = header[1]
+    if stratum == 0 {
+        match std.bytes.load_u32_be(header, 12) {
+            KOD_RATE => fail .RateLimited,
+            KOD_DENY | KOD_RSTR => fail .Denied,
+            _ => fail .Stratum,
+        }
+    }
+    if stratum > 15 { fail .Stratum }
+    if leap == 3 { fail .Leap }
+    if std.bytes.load_u64_be(header, 32) == 0 || std.bytes.load_u64_be(header, 40) == 0 {
+        fail .Timestamp
+    }
+    let .Some(unix_seconds) = ntp_to_unix_seconds(std.bytes.load_u32_be(header, 40)) else {
+        fail .Timestamp
+    }
+    let millis = (std.bytes.load_u32_be(header, 44).to_u64() * 1000) >> 32
+    let utc_ms = unix_seconds * 1000 + millis
+    if !vana.clock.plausible_utc(utc_ms) { fail .Timestamp }
+    Sample { utc_ms, stratum }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn decode_response(packet: [u8], expected_origin: u64, expected_source: bool) -> Sample fails { ParseError } {
+    if packet.len() < PACKET_LEN || packet.len() > MAX_PACKET_LEN { fail .Length }
+    if !expected_source { fail .Source }
+    decode_header(packet, expected_origin)?
+}
+
+@derive(Copy, Eq)
+pub struct Client {
+    priv phase: Phase = .Idle,
+    priv origin: u64 = 0,
+    priv sent_at: u64 = 0,
+    priv deadline: u64 = 0,
+}
+
+pub fn Client.new() -> Client { Client {} }
+
+pub fn Client.phase(c: Client) -> Phase { c.phase }
+
+pub fn Client.active(c: Client) -> bool { c.phase != .Idle }
+
+priv fn next_origin(previous: u64, nonce: u32) -> u64 {
+    let prev_seq = (previous >> 32).to_u32()
+    let seq = if prev_seq == std.u32.MAX { 1u32 } else { prev_seq + 1 }
+    (seq.to_u64() << 32) | nonce.to_u64()
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Client.start(mut c: Client, now: u64, nonce: u32, timeout_ms: u64 = DEFAULT_TIMEOUT_MS) -> bool {
+    if c.active() { return false }
+    c.origin = next_origin(c.origin, nonce)
+    c.sent_at = now
+    c.deadline = now.saturating_add(timeout_ms)
+    c.phase = .Sending
+    true
+}
+
+priv fn Client.finish(mut c: Client) needs { Udp } {
+    c.phase = .Idle
+    Udp.close()
+}
+
+pub fn Client.cancel(mut c: Client) needs { Udp } {
+    if c.active() { c.finish() }
+}
+
+priv fn elapsed_rtt(now: u64, sent_at: u64) -> u32 {
+    std.num.min(now.saturating_sub(sent_at), std.u32.MAX.to_u64()).to_u32()
+}
+
+pub fn Client.poll(mut c: Client, now: u64) -> Poll needs { Udp } {
+    if c.phase == .Idle { return .Idle }
+    if now >= c.deadline {
+        c.finish()
+        return .Failed(.Timeout)
+    }
+    if c.phase == .Sending {
+        let req = encode_request(c.origin)
+        match Udp.send(req) {
+            .Sent => {
+                c.sent_at = now
+                c.phase = .Waiting
+                return .Pending
+            },
+            .Pending => return .Pending,
+            .Failed => {
+                c.finish()
+                return .Failed(.Send)
+            },
+        }
+    }
+    let buf: [u8; 48] = [0; 48]
+    for _ in 0..MAX_RECV_PER_POLL {
+        match Udp.receive(mut buf) {
+            .Empty => return .Pending,
+            .Failed => {
+                c.finish()
+                return .Failed(.Receive)
+            },
+            .Datagram(wire_len, from_server) => {
+                if !from_server { continue }
+                let len = wire_len.to_u64()
+                if len < PACKET_LEN || len > MAX_PACKET_LEN {
+                    c.finish()
+                    return .Failed(.Invalid(.Length))
+                }
+                let sample = decode_header(buf, c.origin) catch {
+                    ParseError.Origin => continue,
+                    ParseError.RateLimited => {
+                        c.finish()
+                        return .Failed(.RateLimited)
+                    },
+                    ParseError.Denied => {
+                        c.finish()
+                        return .Failed(.Denied)
+                    },
+                    err => {
+                        c.finish()
+                        return .Failed(.Invalid(err))
+                    },
+                }
+                let rtt_ms = elapsed_rtt(now, c.sent_at)
+                c.finish()
+                return .Sample(Sample { utc_ms: sample.utc_ms, stratum: sample.stratum, rtt_ms })
+            },
+        }
+    }
+    .Pending
+}

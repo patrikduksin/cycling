@@ -1,0 +1,133 @@
+namespace vana.course
+
+priv struct Builder {
+    priv bytes: Vec<u8>,
+    priv finder: Option<Box<Finder>> = .None,
+    priv count: u64 = 0,
+    priv scale: f32 = 0.0,
+    priv tolerance: f32 = 4.0,
+    priv last: Option<vana.sensors.Position> = .None,
+}
+
+priv fn Builder.follow(mut b: Builder, action: |mut Finder| -> ()) {
+    let .Some(boxed) = b.finder.take() else { return }
+    let f = boxed.view_of_mut()
+    action(mut f[0])
+    b.finder = .Some(move boxed)
+}
+
+priv fn start_path(mut b: Builder, first: vana.sensors.Position) {
+    b.count = 0
+    b.scale = east_scale(first)
+    b.tolerance = 4.0
+    b.last = .None
+    b.follow { mut f =>
+        if f.count > 0 { restart_finder(mut f) }
+        give_point(mut f, Point {})
+    }
+    b.keep(first)
+}
+
+priv fn push_point(mut b: Builder, p: vana.sensors.Position) {
+    if b.finder.is_some() {
+        let at = metres(position(b.bytes, 0), p, b.scale)
+        b.follow { mut f => give_point(mut f, at) }
+    }
+    let d = metres(position(b.bytes, b.count - 1), p, b.scale)
+    b.last = .Some(p)
+    if dot(d, d) >= 25.0 { b.keep(p) }
+}
+
+priv fn Builder.write(mut b: Builder, i: u64, p: vana.sensors.Position) {
+    let at = 34 + i * 8
+    std.bytes.store_u32_le_slice(mut b.bytes, at, p.lat_e7.to_u32())
+    std.bytes.store_u32_le_slice(mut b.bytes, at + 4, p.lon_e7.to_u32())
+}
+
+priv fn Builder.keep(mut b: Builder, p: vana.sensors.Position) {
+    if b.count == MAX_POINTS { b.thin() }
+    let index = b.count
+    b.follow { mut f =>
+        f.kept_given.truncate(index)
+        f.kept_given.push((f.count - 1).to_u32())
+    }
+    b.write(b.count, p)
+    b.count += 1
+}
+
+priv fn Builder.reach(b: Builder, anchor: u64) -> u64 {
+    let origin = position(b.bytes, 0)
+    let a = metres(origin, position(b.bytes, anchor), b.scale)
+    let end = anchor + 2
+    while end < b.count && end - anchor <= 256 {
+        let d = delta(a, metres(origin, position(b.bytes, end), b.scale))
+        let length = dot(d, d)
+        for i in anchor + 1..end {
+            let p = metres(origin, position(b.bytes, i), b.scale)
+            let t = if length > 0.0 { (dot(delta(a, p), d) / length).clamp(0.0, 1.0) } else { 0.0 }
+            let at = Point { x: a.x + t * d.x, y: a.y + t * d.y }
+            if distance(p, at) > b.tolerance { return end - 1 }
+        }
+        end += 1
+    }
+    end - 1
+}
+
+priv fn Builder.thin(mut b: Builder) {
+    let target = MAX_POINTS * 3 / 4
+    let rounds = 0u32
+    while b.count > target {
+        let kept = 1u64
+        let anchor = 0u64
+        while anchor < b.count - 1 {
+            anchor = if rounds > 16 { std.num.min(anchor + 2, b.count - 1) } else { b.reach(anchor) }
+            let p = position(b.bytes, anchor)
+            b.write(kept, p)
+            b.follow { mut f =>
+                f.kept_given[kept] = f.kept_given[anchor]
+                f.kept_mm[kept] = f.kept_mm[anchor]
+            }
+            kept += 1
+        }
+        b.count = kept
+        if kept > target {
+            rounds += 1
+            b.tolerance *= 2.0
+        }
+    }
+}
+
+priv fn encode(move b: Builder, name: [u8]) -> (Vec<u8>, Option<Turns>) fails { Refusal } {
+    if b.last is .Some(last) && last != position(b.bytes, b.count - 1) { b.keep(last) }
+    if b.count < 2 { fail .Empty }
+    let origin = position(b.bytes, 0)
+    for i in 1..b.count {
+        let d = metres(origin, position(b.bytes, i), b.scale)
+        if dot(d, d) > 0.0 { break }
+    } else { fail .Empty }
+    for i in 0..4 { b.bytes[i] = b"VCRS"[i] }
+    b.bytes[4] = 2
+    b.bytes[5] = 34
+    b.bytes[6] = 8
+    std.bytes.store_u16_le_slice(mut b.bytes, 8, b.count.to_u16())
+    let len = 0u64
+    for c in name {
+        if c == ' ' && (len == 0 || b.bytes[9 + len] == ' ') { continue }
+        b.bytes[10 + len] = c
+        len += 1
+    }
+    if len > 0 && b.bytes[9 + len] == ' ' {
+        b.bytes[9 + len] = 0
+        len -= 1
+    }
+    b.bytes[7] = len.to_u8()
+    let end = 34 + b.count * 8
+    let crc = std.hash.crc32(b.bytes[..end])
+    std.bytes.store_u32_le_slice(mut b.bytes, end, crc)
+    b.bytes.truncate(end + 4)
+    let turns: Option<Turns> = if b.finder.take() is .Some(boxed) {
+        let f = boxed.view_of_mut()
+        finish_finder(mut f[0], b.bytes, b.scale)
+    } else { .None }
+    (move b.bytes, move turns)
+}

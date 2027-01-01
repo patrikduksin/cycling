@@ -1,0 +1,260 @@
+namespace sim
+
+priv fn commit_word() -> [u8; 4] {
+    let word: [u8; 4] = [0; 4]
+    std.bytes.store_u32_le_slice(mut word, 0, CONFIG_COMMIT_WORD)
+    word
+}
+
+test "ConfigFlash starts erased, validates load size and round trips Journal saves" {
+    let image = provide { ConfigFlash } {
+        let initial = Config.dump()
+        assert initial.len() == 8192 && all_erased(initial)
+        assert !Config.fired()
+        assert !Config.load([])
+        assert !Config.load(Vec.filled(8191, 255u8))
+        assert !Config.load(Vec.filled(8193, 255u8))
+
+        let j = vana.preferences.Journal.new()
+        assert j.open().status == .Empty
+
+        let first = vana.preferences.Changes {
+            brightness: .Some(65),
+            day: .Some(true),
+            display: .Some(.Saver),
+            zone: .Some(.Fixed(-12)),
+            wheel_mm: .Some(2105),
+            sounds: .Some(false),
+            auto_pause: .Some(false),
+            ftp_watts: .Some(260),
+            lthr_bpm: .Some(172),
+        }
+        assert j.save(first) == .Saved
+        let after_first = Config.dump()
+        assert j.save(first) == .Unchanged
+        assert Config.dump() == after_first
+
+        assert j.save(.{ day: .Some(false), brightness: .Some(40) }) == .Saved
+        Config.dump()
+    }
+
+    provide { ConfigFlash } {
+        assert Config.load(image)
+        assert Config.dump() == image
+        let j = vana.preferences.Journal.new()
+        let loaded = j.open()
+        assert loaded.status == .Current
+        assert !loaded.day && loaded.display == .Saver && loaded.brightness == 40
+        assert loaded.zone == .Fixed(-12) && loaded.wheel_set && loaded.manual && loaded.wheel_mm == 2105
+        assert !loaded.sounds && !loaded.auto_pause && loaded.ftp_watts == 260 && loaded.lthr_bpm == 172
+    }
+}
+
+test "ConfigFlash enforces alignment, shape, range and one-way NOR programming" {
+    provide { ConfigFlash } {
+        let page: [u8; 512] = [0; 512]
+        let short_page: [u8; 256] = [0; 256]
+        assert (try vana.preferences.Reader.read(1, mut page)) == .Err(.Read)
+        assert (try vana.preferences.Reader.read(256, mut page)) == .Err(.Read)
+        assert (try vana.preferences.Reader.read(8192, mut page)) == .Err(.Read)
+        assert (try vana.preferences.Reader.read(0, mut short_page)) == .Err(.Read)
+
+        Config.arm(.Erase)
+        assert (try vana.preferences.Writer.erase(512)) == .Err(.Write)
+        assert (try vana.preferences.Writer.erase(8192)) == .Err(.Write)
+        assert !Config.fired()
+
+        let bad_body: [u8; 324] = [0xaa; 324]
+        let good_body: [u8; 324] = [0xf0; 324]
+        std.slice.fill(mut good_body[20..24], 255)
+        let short_body: [u8; 323] = [255; 323]
+        let word = commit_word()
+
+        assert (try vana.preferences.Writer.program(0, bad_body)) == .Err(.Write)
+        assert (try vana.preferences.Writer.program(512, good_body)) == .Err(.Write)
+        assert (try vana.preferences.Writer.program(0, short_body)) == .Err(.Write)
+        assert (try vana.preferences.Writer.program(0, word)) == .Err(.Write)
+        assert (try vana.preferences.Writer.program(24, word)) == .Err(.Write)
+        assert (try vana.preferences.Writer.program(8212, word)) == .Err(.Write)
+        assert (try vana.preferences.Writer.program(20, [0, 0, 0, 0])) == .Err(.Write)
+        assert all_erased(Config.dump()) && !Config.fired()
+
+        // One-way NOR programming clears bits only until sector erase.
+        vana.preferences.Writer.program(0, good_body)?
+        let second_body: [u8; 324] = [0x3c; 324]
+        std.slice.fill(mut second_body[20..24], 255)
+        vana.preferences.Writer.program(0, second_body)?
+        vana.preferences.Reader.read(0, mut page)?
+        assert page[0] == 0x30 && page[19] == 0x30 && page[20] == 255 && page[323] == 0x30
+
+        let seeded = Config.dump()
+        seeded[4096] = 0x11
+        seeded[4096 + 3000] = 0x22
+        assert Config.load(seeded)
+        assert (try vana.preferences.Writer.erase(4096)) == .Err(.Write)
+        assert Config.fired()
+        let after_cut = Config.dump()
+        assert after_cut[4096] == 255 && after_cut[4096 + 2047] == 255
+        assert after_cut[4096 + 3000] == 0x22 && after_cut[0] == 0x30
+
+        vana.preferences.Writer.erase(4096)?
+        let after_erase = Config.dump()
+        assert all_erased(after_erase[4096..8192]) && after_erase[0] == 0x30
+    }
+}
+
+test "Cut.Erase and Cut.Body preserve the committed sector across reboot" {
+    provide { ConfigFlash } {
+        let j = vana.preferences.Journal.new()
+        assert j.open().status == .Empty
+        assert j.save(.{ day: .Some(true), brightness: .Some(80) }) == .Saved
+
+        Config.arm(.Erase)
+        assert !Config.fired()
+        assert j.save(.{ day: .Some(false) }) == .Uncertain
+        assert Config.fired()
+        let snapshot = Config.dump()
+        assert j.save(.{ day: .Some(false) }) == .Uncertain
+        assert Config.dump() == snapshot
+
+        let after_erase = vana.preferences.Journal.new()
+        let recovered = after_erase.open()
+        assert recovered.status == .Current && recovered.day && recovered.brightness == 80
+        assert Config.fired()
+
+        Config.arm(.Body)
+        assert !Config.fired()
+        assert after_erase.save(.{ brightness: .Some(35) }) == .Uncertain
+        assert Config.fired()
+        let torn = Config.dump()
+        assert torn[4096] == 'C' && all_erased(torn[4096 + 162..4096 + 324])
+        assert after_erase.open().status == .ReadError
+        assert after_erase.save(.{ brightness: .Some(55) }) == .Uncertain
+        assert Config.dump() == torn
+
+        let after_body = vana.preferences.Journal.new()
+        let still_old = after_body.open()
+        assert still_old.status == .Current && still_old.day && still_old.brightness == 80
+        assert Config.fired()
+        assert after_body.save(.{ brightness: .Some(55) }) == .Saved
+        assert std.bytes.load_u32_le(Config.dump(), 4096 + 8) == 2
+        assert after_body.save(.{ day: .Some(false) }) == .Saved
+        assert std.bytes.load_u32_le(Config.dump(), 8) == 3
+        let latest = vana.preferences.load()
+        assert latest.status == .Current && !latest.day && latest.brightness == 55
+    }
+}
+
+test "Cut.Commit targets the new record rather than the old commit reaffirmation" {
+    provide { ConfigFlash } {
+        let j = vana.preferences.Journal.new()
+        assert j.open().status == .Empty
+        assert j.save(.{ day: .Some(true), brightness: .Some(70) }) == .Saved
+
+        Config.arm(.Commit)
+        assert !Config.fired()
+        assert j.save(.{ day: .Some(false), brightness: .Some(30) }) == .Uncertain
+        assert Config.fired()
+
+        let raw = Config.dump()
+        assert std.bytes.load_u32_le(raw, 20) == CONFIG_COMMIT_WORD
+        assert raw[4096] == 'C' && raw[4116] == 0x54 && raw[4117] == 0x4d
+        assert raw[4118] == 255 && raw[4119] == 255
+
+        let rebooted = vana.preferences.Journal.new()
+        let loaded = rebooted.open()
+        assert loaded.status == .Current && loaded.day && loaded.brightness == 70
+        assert Config.fired()
+
+        assert rebooted.save(.{ brightness: .Some(55) }) == .Saved
+        assert Config.fired()
+        assert vana.preferences.load().brightness == 55
+    }
+}
+
+test "Cut.Ack retains committed bytes, refuses retries and keeps fired true through boot" {
+    provide { ConfigFlash } {
+        let j = vana.preferences.Journal.new()
+        assert j.open().status == .Empty
+        assert j.save(.{ day: .Some(true), brightness: .Some(75) }) == .Saved
+
+        Config.arm(.Ack)
+        assert !Config.fired()
+        assert j.save(.{ day: .Some(false), brightness: .Some(25) }) == .Uncertain
+        assert Config.fired()
+
+        let raw = Config.dump()
+        assert std.bytes.load_u32_le(raw, 20) == CONFIG_COMMIT_WORD
+        assert std.bytes.load_u32_le(raw, 4116) == CONFIG_COMMIT_WORD
+
+        assert j.save(.{ day: .Some(false), brightness: .Some(25) }) == .Uncertain
+        assert Config.dump() == raw
+
+        let rebooted = vana.preferences.Journal.new()
+        let loaded = rebooted.open()
+        assert loaded.status == .Current && !loaded.day && loaded.brightness == 25
+        assert Config.fired()
+
+        assert rebooted.save(.{ brightness: .Some(90) }) == .Saved
+        assert Config.fired()
+        assert vana.preferences.load().brightness == 90
+
+        Config.arm(.Body)
+        assert !Config.fired()
+    }
+}
+
+test "Cut.Body on blank flash reports Interrupted on reboot and recovers on next save" {
+    provide { ConfigFlash } {
+        let j = vana.preferences.Journal.new()
+        assert j.open().status == .Empty
+        Config.arm(.Body)
+        assert j.save(.{ day: .Some(true) }) == .Uncertain
+        assert Config.fired()
+
+        let rebooted = vana.preferences.Journal.new()
+        assert rebooted.open().status == .Interrupted
+        assert Config.fired()
+        assert rebooted.save(.{ day: .Some(true) }) == .Saved
+        let loaded = vana.preferences.load()
+        assert loaded.status == .Current && loaded.day
+        let next = vana.preferences.Journal.new()
+        assert next.open() == loaded
+        assert next.save(.{ brightness: .Some(60) }) == .Saved
+        assert std.bytes.load_u32_le(Config.dump(), 8) == 3
+        assert next.save(.{ brightness: .Some(70) }) == .Saved
+        assert std.bytes.load_u32_le(Config.dump(), 4096 + 8) == 4
+        let latest = vana.preferences.load()
+        assert latest.status == .Current && latest.day && latest.brightness == 70
+    }
+}
+
+test "malformed and stale flash images are refused without mutating bytes" {
+    provide { ConfigFlash } {
+        let bad = Vec.filled(8192, 255u8)
+        bad[0] = 0x12
+        bad[1] = 0x34
+        assert Config.load(bad)
+        let j = vana.preferences.Journal.new()
+        assert j.open().status == .Foreign
+        assert j.save(.{ day: .Some(true) }) == .Refused
+        assert Config.dump() == bad
+    }
+
+    let newer = provide { ConfigFlash } {
+        let j = vana.preferences.Journal.new()
+        assert j.open().status == .Empty
+        assert j.save(.{ brightness: .Some(50) }) == .Saved
+        assert j.save(.{ brightness: .Some(60) }) == .Saved
+        Config.dump()
+    }
+
+    provide { ConfigFlash } {
+        let j = vana.preferences.Journal.new()
+        assert j.open().status == .Empty
+        assert j.save(.{ brightness: .Some(50) }) == .Saved
+        assert Config.load(newer)
+        assert j.save(.{ brightness: .Some(70) }) == .Refused
+        assert Config.dump() == newer
+    }
+}

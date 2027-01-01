@@ -1,0 +1,51 @@
+namespace vana.app
+
+@derive(Copy, Eq)
+priv struct MoveView {
+    phase: vana.ride.Phase,
+    page: Page,
+    pause: PauseView,
+    choice: Option<vana.ui.Start>,
+}
+
+@derive(Copy)
+priv struct MovePress {
+    before: MoveView,
+    after: MoveView,
+    hold: Gesture,
+}
+
+priv fn move_view(app: App) -> MoveView {
+    .{ phase: app.summary().phase, page: app.page, pause: app.pause, choice: app.choice }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn move_press(mut app: App, gesture: Gesture, phase: vana.ride.Phase) -> vana.ride.Action {
+    if gesture != .Button(.Move) || !(phase == .Home || ride_visible(app, phase)) {
+        return page_input(mut app, gesture, phase)
+    }
+    let before = move_view(app)
+    let hold: Gesture = match app.page {
+        .Map if app.course.following() => .CourseOff,
+        .Workout if phase == .Recording && app.training.extendable() => .Extend(app.training.stats().steps_done),
+        _ => .Mark,
+    }
+    let action = page_input(mut app, gesture, phase)
+    app.controls.pressed = .Some(.{ before, after: move_view(app), hold })
+    action
+}
+
+@budget(max_heap_allocs: 0)
+priv fn held_move(mut app: App, now: u64) -> Gesture {
+    let .Some(press) = app.controls.pressed.take() else { return .Button(.Tick) }
+    let view = move_view(app)
+    let paused = press.hold == .Mark && press.after.phase == .Recording
+        && (view.phase == .Paused || view.phase == .AutoPaused)
+    if (!paused && view != press.after) || app.rest.mode != .Awake || app.sheet_open()
+        || app.menu.view.is_some() || app.phone.view.is_some() { return .Button(.Tick) }
+    app.controls.activity(now)
+    if view.page == press.after.page { app.page = press.before.page }
+    if view.pause == press.after.pause { app.pause = press.before.pause }
+    if view.choice == press.after.choice { app.choice = press.before.choice }
+    press.hold
+}

@@ -1,0 +1,78 @@
+namespace vana.ble
+
+@derive(Copy, Eq)
+pub struct Selection {
+    priv name: [u8; 32] = [0; 32],
+    priv length: u8,
+    priv address: Option<[u8; 6]>,
+}
+
+pub fn Selection.new(name: [u8], address: Option<[u8; 6]>) -> Option<Selection> {
+    if name.len() > 32 || (name.is_empty() && address.is_none()) { return .None }
+    if std.slice.any(name, { b => b == 0 }) || (try std.bytes.validate_utf8(name)).is_err() { return .None }
+    let selected = Selection { length: name.len().to_u8(), address }
+    let _ = std.slice.copy_bytes(mut selected.name, name)
+    .Some(selected)
+}
+
+@derive(Copy)
+priv struct Services {
+    priv ids: [u16; 16] = [0; 16],
+    priv count: u64 = 0,
+    priv overflow: bool = false,
+    priv hr: bool = false,
+    priv csc: bool = false,
+    priv power: bool = false,
+}
+
+priv fn Services.add(mut a: Services, id: u16) {
+    match id {
+        0x180d => a.hr = true,
+        0x1816 => a.csc = true,
+        0x1818 => a.power = true,
+        _ => {},
+    }
+    for i in 0..a.count { if a.ids[i] == id { return } }
+    if a.count == a.ids.len() {
+        a.overflow = true
+    } else {
+        a.ids[a.count] = id
+        a.count += 1
+    }
+}
+
+// AD length includes type. Reject the whole report on a malformed suffix.
+priv fn parse_ad(mut next: Services, saved: Option<Selection>, bytes: [u8], shortened: bool) -> Option<bool> {
+    let named = false
+    let ad = std.bytes.Reader.new(bytes)
+    while !ad.is_empty() {
+        let .Some(n) = ad.u8() else { return .None }
+        if n == 0 {
+            if !std.slice.all(bytes[ad.pos()..], { b => b == 0 }) { return .None }
+            break
+        }
+        let .Some(kind) = ad.u8() else { return .None }
+        let .Some(data) = ad.take(n.to_u64() - 1) else { return .None }
+        if kind == 2 || kind == 3 {
+            if data.len() % 2 != 0 { return .None }
+            for i in 0..data.len() / 2 { next.add(std.bytes.load_u16_le(data, 2 * i)) }
+        } else if (kind == 8 && shortened) || kind == 9 {
+            if saved is .Some(peer) && data == peer.name[..peer.length.to_u64()] { named = true }
+        } else if kind == 0x16 {
+            if data.len() < 2 { return .None }
+            next.add(std.bytes.load_u16_le(data, 0))
+        }
+    }
+    .Some(named)
+}
+
+priv fn observe(mut s: Scan, address: [u8; 6], bytes: [u8]) -> bool {
+    let next = s.services
+    let .Some(named) = parse_ad(mut next, s.saved, bytes, true) else { return false }
+    s.services = next
+    if s.saved is .Some(peer) && (peer.length == 0 || named)
+        && (peer.address.is_none() || peer.address == .Some(address)) {
+        s.seen = true
+    }
+    true
+}

@@ -1,0 +1,38 @@
+namespace vana.preferences
+
+test "only an explicit rider edit replaces the three Rust bytes after the sensor roster" {
+    provide { Nor } {
+        let expected = populated()
+        Probe.seed(0, 1, expected)
+        let j = Journal.new()
+        assert j.open().rider.encode() == [72, 41, 2]
+        let assert .Some(rider) = vana.ride.Rider.decode([70u8, 0, 1])
+        assert j.save(.{ rider: .Some(rider) }) == .Saved
+        expected[202 + 33] = 70
+        expected[202 + 34] = 0
+        expected[202 + 35] = 1
+        let page: [u8; 512] = [0; 512]
+        Reader.read(4096, mut page)?
+        assert page[24..322] == expected[..] && load().rider == rider
+        assert j.save(.{ rider: .Some(rider) }) == .Unchanged
+        assert j.save(.{ day: .Some(false) }, .Some(vana.companion.Saved.new())) == .Saved
+        assert load().rider == rider
+        assert j.save(.{ rider: .Some(vana.ride.Rider.new()) }) == .Saved
+        assert load().rider == vana.ride.Rider.new()
+    }
+}
+
+test "a damaged rider keeps shell settings and blocks replacement" {
+    for at in [33u64, 34, 35] {
+        provide { Nor } {
+            let damaged = populated()
+            damaged[202 + at] = 255
+            Probe.seed(0, 1, damaged)
+            let j = Journal.new()
+            let s = j.open()
+            assert s.status == .ForeignApp && s.brightness == 77 && s.rider == vana.ride.Rider.new()
+            assert j.save(.{ rider: .Some(vana.ride.Rider.new()) }) == .Refused
+            assert Probe.writes() == 0
+        }
+    }
+}

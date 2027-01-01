@@ -1,0 +1,205 @@
+namespace vana.harness
+
+priv layer Black: Frame {
+    fn read(offset: u32, mut out: [u8]) -> bool {
+        if offset.to_u64() + out.len() > 153600 { return false }
+        for i in 0..out.len() { out[i] = 0 }
+        true
+    }
+}
+
+priv layer Broken: Frame {
+    fn read(offset: u32, mut _out: [u8]) -> bool { offset == 0 }
+}
+
+priv fn op(mut h: Harness, text: str) -> vana.console.Reply needs { Frame } {
+    h.command(10, "HARNESS 4294967297 $text")
+}
+
+test "cargo dev screenshot with one press waits for actual delivery and frame" {
+    provide { Black } {
+        let h = Harness.new(1, true)
+        let caps = h.command(0, "HARNESS CAPS")
+        assert caps.data.contains("capture=supported")
+        assert caps.data.contains("buttons=0,1,2")
+        assert caps.data.contains("chunk_bytes=4096")
+        let opened = h.command(1, "HARNESS OPEN 4294967295 120000")
+        assert opened.data == "nonce=4294967295 lease_ms=120000 boot=1 session=4294967297"
+        assert op(mut h, "INPUT BEGIN 1").status == "OK"
+        assert op(mut h, "INPUT ADD 1 0 BUTTON 2").status == "ACCEPTED"
+        assert op(mut h, "INPUT RUN 1").status == "ACCEPTED"
+        assert op(mut h, "INPUT STATUS").data.contains("state=running accepted=1 delivered=0")
+        let assert .Some(2) = h.take_button(10)
+        let status = op(mut h, "INPUT STATUS")
+        assert status.data.contains("state=completed accepted=1 delivered=1 losses=0")
+        assert status.data.contains("held=false")
+        assert op(mut h, "CAPTURE START 1 100").status == "ACCEPTED"
+        assert h.wants_frame(10)
+        assert op(mut h, "CAPTURE STATUS").data.contains("state=running")
+        h.submitted(10, 10, true)
+        assert !h.wants_frame(10)
+        assert op(mut h, "CAPTURE STATUS").data.contains("state=completed requested=1 captured=1 frames=1,")
+        assert op(mut h, "CAPTURE META 1").data == "frame=1 width=240 height=320 format=RGB565LE bytes=153600 crc32=066e64a1 started_ms=10 ended_ms=10 complete=true submitted=true physical=false boot=1 session=4294967297"
+        assert op(mut h, "CAPTURE READ 1 0 4096").data == "frame=1 offset=0 length=4096 encoding=rle565 crc32=c71c0011 hex=00080000 boot=1 session=4294967297"
+        assert op(mut h, "CAPTURE READ 1 153598 2").data.contains("length=2 encoding=raw crc32=41d912ff hex=0000")
+        for bad in ["0 0", "1 2", "0 1", "0 4098", "153598 4", "4294967294 4", "0 18446744073709551616", "2 4 extra"] {
+            assert op(mut h, "CAPTURE READ 1 $bad").status == "INVALID"
+        }
+        assert op(mut h, "CAPTURE START 1 100").status == "ACCEPTED"
+        assert op(mut h, "CAPTURE META 1").status == "STALE_FRAME"
+        h.submitted(10, 10, false)
+        assert op(mut h, "CAPTURE STATUS").status == "INCOMPLETE"
+        assert op(mut h, "CAPTURE READ 1 0 2").status == "STALE_FRAME"
+        assert op(mut h, "CLOSE").data.contains("session=0")
+    }
+}
+
+test "mirror failure cannot publish or resurrect a frame" {
+    provide { Broken } {
+        let h = Harness.new(1, true)
+        assert h.command(0, "HARNESS OPEN 2 1000").status == "OK"
+        assert op(mut h, "CAPTURE START 1 100").status == "ACCEPTED"
+        h.submitted(10, 10, true)
+        assert op(mut h, "CAPTURE STATUS").status == "INCOMPLETE"
+        assert op(mut h, "CAPTURE META 1").status == "STALE_FRAME"
+    }
+}
+
+test "lease renewal, exact expiry and generation reject stale commands" {
+    provide { Black } {
+        let h = Harness.new(1, false)
+        for bad in ["OPEN 1 999", "OPEN 2 120001", "OPEN 4294967296 1000", "OPEN -1 1000", "OPEN 1 1000 extra", ""] {
+            assert h.command(0, "HARNESS $bad").status == "INVALID"
+        }
+        assert h.command(0, "HARNESS OPEN 1 1000").status == "OK"
+        assert op(mut h, "CAPTURE START 1 100").status == "UNAVAILABLE"
+        assert h.command(999, "HARNESS 4294967297 PING").status == "OK"
+        assert h.command(1998, "HARNESS OPEN 2 1000").status == "BUSY"
+        assert h.command(1999, "HARNESS 4294967297 PING").status == "STALE_SESSION"
+        assert h.command(1999, "HARNESS OPEN 2 1000").data.contains("session=4294967298")
+        assert h.command(1999, "HARNESS 4294967297 CLOSE").status == "STALE_SESSION"
+    }
+}
+
+test "non-immediate, missing, unknown or excess buttons never run" {
+    provide { Black } {
+        let h = Harness.new(1, true)
+        assert h.command(0, "HARNESS OPEN 1 1000").status == "OK"
+        assert op(mut h, "INPUT BEGIN 1").status == "OK"
+        for bad in ["1 BUTTON 0", "0 BUTTON 3", "0 BUTTON 256", "0 BUTTON", "0 DOWN 1 2"] {
+            assert op(mut h, "INPUT ADD 1 $bad").status != "ACCEPTED"
+        }
+        assert op(mut h, "INPUT RUN 1").status == "INVALID"
+        assert op(mut h, "INPUT ADD 1 0 BUTTON 0").status == "ACCEPTED"
+        assert op(mut h, "INPUT ADD 1 0 BUTTON 1").status == "OVERFLOW"
+        assert op(mut h, "INPUT RUN 1").status == "STALE_OPERATION"
+        assert h.take_button(10) is .None
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Action { Run, Take, Close, Expire, Begin }
+
+@derive(Copy, Eq, Hash)
+priv struct Script {
+    priv steps: [Action; 4] = [.Run; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct PressModel {}
+
+impl verify.Model<Script, Action> for PressModel {
+    fn init(_m: Self, mut out: Vec<Script>) { out.push(Script {}) }
+
+    fn actions(_m: Self, s: Script, mut out: Vec<Action>) {
+        if s.count < 4 {
+            for a in [Action.Run, .Take, .Close, .Expire, .Begin] { out.push(a) }
+        }
+    }
+
+    fn step(_m: Self, s: Script, a: Action) -> Option<Script> {
+        if s.count >= 4 { return .None }
+        let next = s
+        next.steps[s.count] = a
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: Script, mut broken: Vec<verify.FailureId>) {
+        provide { Black } {
+            if !delivers_once(s) {
+                broken.push(verify.FailureId.invariant("button", .Custom("missing or replayed press")))
+            }
+        }
+    }
+}
+
+priv fn delivers_once(s: Script) -> bool needs { Frame } {
+    let h = Harness.new(1, false)
+    let _ = h.command(0, "HARNESS OPEN 0 1000")
+    let _ = op(mut h, "INPUT BEGIN 1")
+    let _ = op(mut h, "INPUT ADD 1 0 BUTTON 1")
+    let now: u64 = 10
+    let pending = true
+    let running = false
+    for i in 0..s.count {
+        match s.steps[i] {
+            .Run => {
+                let accepted = h.command(now, "HARNESS 4294967297 INPUT RUN 1").status == "ACCEPTED"
+                if accepted != (pending && !running) { return false }
+                running = pending
+            },
+            .Take => {
+                let button = h.take_button(now)
+                if running {
+                    if !(button is .Some(1)) { return false }
+                    pending = false
+                    running = false
+                } else if button.is_some() { return false }
+            },
+            .Expire | .Close => {
+                if s.steps[i] is .Expire { now += 1000 }
+                else { let _ = h.command(now, "HARNESS 4294967297 CLOSE") }
+                pending = false
+                running = false
+            },
+            .Begin => {
+                if h.command(now, "HARNESS 4294967297 INPUT BEGIN 1").status == "OK" { return false }
+            },
+        }
+    }
+    true
+}
+
+test "all four-operation histories deliver a running press at most once before expiry" {
+    let result = verify.spec<PressModel, Script, Action>(PressModel {}).try_explore(.{})
+    result.verdict.assert_proved()
+    assert result.space.states_len() == 781
+}
+
+test "capture tokens survive neither cancellation nor session changes" {
+    provide { Black } {
+        let h = Harness.new(1, true)
+        assert h.command(0, "HARNESS OPEN 0 1000").status == "OK"
+        for bad in ["2 100", "1 99", "1 10001", "1 100 extra"] {
+            assert op(mut h, "CAPTURE START $bad").status == "INVALID"
+        }
+        assert op(mut h, "CAPTURE START 1 100").status == "ACCEPTED"
+        assert op(mut h, "CAPTURE START 1 100").status == "BUSY"
+        assert op(mut h, "CAPTURE STOP").status == "OK"
+        h.submitted(10, 10, true)
+        assert op(mut h, "CAPTURE STATUS").data.contains("state=cancelled")
+        assert op(mut h, "CAPTURE START 1 100").status == "ACCEPTED"
+        h.submitted(9, 10, true)
+        assert h.wants_frame(10)
+        h.submitted(10, 11, true)
+        assert h.command(12, "HARNESS 4294967297 CAPTURE META 1").status == "OK"
+        assert h.command(1012, "HARNESS OPEN 2 1000").status == "OK"
+        assert h.command(1013, "HARNESS 4294967298 CAPTURE META 1").status == "STALE_FRAME"
+        assert h.command(1014, "HARNESS 4294967298 CAPTURE START 1 100").status == "ACCEPTED"
+        h.submitted(1014, 1015, true)
+        assert h.command(1016, "HARNESS 4294967298 CAPTURE READ 1 0 2").status == "STALE_FRAME"
+        assert h.command(1017, "HARNESS 4294967298 CAPTURE META 2").status == "OK"
+    }
+}

@@ -1,0 +1,115 @@
+namespace c606
+
+priv service Trace {
+    fn calls() -> u32
+}
+
+priv layer FakeTouch(stop: u32): TouchBus, Trace {
+    let calls: std.cell.Cell<u32> = std.cell.Cell.new(0)
+    fn calls() -> u32 { calls.get() }
+    fn open() -> bool {
+        assert calls.get() == 0
+        calls.set(1)
+        stop != 1
+    }
+    fn read(command: [u8], mut out: [u8], ms: u32) -> bool {
+        assert command.len() == 2 && command[0] == 0xd0
+        let n = calls.get()
+        calls.set(n + 1)
+        if command[1] == 0x45 {
+            assert (n == 1 || n == stop) && out.len() == 4 && ms == 20
+            return stop != n + 1
+        }
+        assert (n == 2 || n == stop + 1) && command[1] == 0 && out.len() == 7 && ms == 10
+        out[0] = 6
+        out[5] = 1
+        out[6] = 0xab
+        stop != n + 1
+    }
+    fn write(command: [u8], ms: u32) -> bool {
+        let n = calls.get()
+        assert (n == 3 || n == stop + 2) && ms == 10
+        assert command.len() == 3 && command[0] == 0xd0 && command[1] == 0 && command[2] == 0xab
+        calls.set(n + 1)
+        stop != n + 1
+    }
+}
+
+test "touch stops at the first bus failure and exposes only acknowledged reports" {
+    for fault in 0..5 {
+        provide { FakeTouch(fault.to_u32()) } {
+            let t = open_touch()
+            let report = poll_touch(mut t, 0)
+            if fault == 0 { assert report is .Some(.Down { x: 0, y: 0 }) }
+            else if fault <= 2 { assert report.is_none() }
+            else { assert report == .Some(.Invalid) }
+            assert poll_touch(mut t, 29).is_none()
+            assert Trace.calls().to_u64() == (if fault == 0 { 4 } else { fault })
+        }
+    }
+}
+
+test "a missed touch probe, read or acknowledgment retries on the opened bus" {
+    for stop in 2..5 {
+        provide { FakeTouch(stop.to_u32()) } {
+            let t = open_touch()
+            let _ = poll_touch(mut t, 100)
+            assert !touch_ready(t) && t.errors == 1
+            assert poll_touch(mut t, 1099).is_none()
+            assert Trace.calls().to_u64() == stop
+            assert poll_touch(mut t, 1100) is .Some(.Down { x: 0, y: 0 })
+            assert touch_ready(t) && t.errors == 1
+        }
+    }
+}
+
+test "the manifest assigns USB and physical roles including the emergency hold" {
+    let buttons = vana.companion.SwitchMap { back: 2, act: 1, next: 0 }
+    let app = vana.app.App.empty(buttons)
+    assert buttons.role(2) == .Some(.Back)
+    assert buttons.role(3).is_none()
+    assert app.companion(0, .Button { id: 1, code: 1 }) is .Drive(.Switch(.Press(.Act)))
+    for i in 0..40 {
+        assert app.companion(i * 250, .Button { id: 2, code: 4 }) is .Idle
+    }
+    assert app.companion(10000, .Button { id: 2, code: 4 }) is .Restart
+}
+
+test "a live GPS fix reaches this pass and only an empty ring ends the discard after reopen" {
+    let line: [u8] = b"$GNRMC,123519.00,A,4807.038,N,01131.000,E,022.4,084.4,230394,,,A*4C\r\n"
+    let n = line.len().to_i32()
+    let link = vana.companion.Link.new(0)
+    let app = vana.app.App.empty()
+    let rx = GpsRx { discard: true }
+    provide { vana.app.Ram(16), vana.app.Storage.Ram } {
+        for _ in 0..5 { assert receive_gps(mut rx, mut app, mut link, 900, line, n) }
+        assert !receive_gps(mut rx, mut app, mut link, 910, line, -8)
+        assert receive_gps(mut rx, mut app, mut link, 920, line, n)
+        assert app.sentences() == 0
+        assert !receive_gps(mut rx, mut app, mut link, 930, line, 0)
+        assert receive_gps(mut rx, mut app, mut link, 1000, line, n)
+        let _ = app.pass(1000, .Tick)?
+        assert app.sentences() == 1
+        assert app.motion() == .Measured(.Gps, 11523)
+        assert rx.bytes == 7 * line.len()
+        assert !receive_gps(mut rx, mut app, mut link, 1001, line, -16)
+        assert rx.flags == 24 && rx.loss == 2 && app.motion() == .Lost
+        assert !receive_gps(mut rx, mut app, mut link, 1002, line, n + 1)
+        assert rx.loss == 3 && app.sentences() == 1
+    }
+}
+
+test "a quiet panel does not cancel a 260 ms USB tap and real input takes over" {
+    let point = vana.app.Contact.Down { x: 172, y: 270 }
+    let input = TouchInput { mode: .Ready }
+    assert live_touch(mut input, 0, .Idle) == .Some(.Idle)
+    inject_touch(mut input, 0, point)
+    assert live_touch(mut input, 260, .Idle).is_none()
+    inject_touch(mut input, 270, .Up)
+    assert live_touch(mut input, 280, .Idle) == .Some(.Idle)
+    inject_touch(mut input, 300, point)
+    assert live_touch(mut input, 400, point) == .Some(.Invalid)
+    assert live_touch(mut input, 430, point) == .Some(point)
+    inject_touch(mut input, 500, point)
+    assert live_touch(mut input, 1500, .Idle) == .Some(.Idle)
+}

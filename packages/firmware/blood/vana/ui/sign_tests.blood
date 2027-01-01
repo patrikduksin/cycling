@@ -1,0 +1,65 @@
+namespace vana.ui
+
+priv fn check_sign_row(hits: [TextHit]) {
+    assert_text_clears_radar(hits)
+    for hit in hits {
+        if hit.y < 48 || hit.y > 61 { continue }
+        assert hit.x + measure_str(.Tag, hit.value) <= WIDTH
+    }
+}
+
+test "ride directions cover only the touched rows beside radar" {
+    let d = vana.course.Distance.from_mm(1_050_000)
+    let cases: [(vana.course.NavSign, str, str); 9] = [
+        (.Turn(.Left, vana.course.Distance.from_mm(5_000)), "M", "0"),
+        (.Turn(.Right, vana.course.Distance.from_mm(90_000)), "M", "90"),
+        (.Turn(.SharpLeft, d), "KM", "1.0"),
+        (.Chip(.SharpRight, d), "KM", "1.0"),
+        (.Turn(.UTurn, d), "KM", "1.0"),
+        (.Chip(.Finish, vana.course.Distance.from_mm(12_500_000)), "KM", "12"),
+        (.OffCourse(vana.course.Distance.from_mm(995_000)), "TURN BACK", "990"),
+        (.TurnAround, "TURN", "AROUND"),
+        (.Arrived, "ARRIVED", ""),
+    ]
+    let screen = sample_recording(.Ready, false, false)
+    screen.radar = .Some(radar_threats())
+    screen.ride.laps = 123
+    let band: [u16; 1920] = [0; 1920]
+    for (sign, label, distance) in cases {
+        screen.sign = sign
+        paint_all_bands_silent_zero_alloc(screen, mut band)
+        let (pixels, hits) = capture_frame(screen, 8)
+        let (whole, _) = capture_frame(screen, HEIGHT)
+        assert pixels == whole
+        check_sign_row(hits)
+        assert has_text(hits, "NP W") && !has_text(hits, "MOVE DETAIL")
+        if sign is .Chip(_, _) {
+            assert !has_text(hits, label) && has_text(hits, "248")
+        } else {
+            assert has_text(hits, label) && !has_text(hits, "248")
+            if !distance.is_empty() { assert has_text(hits, distance) }
+        }
+        let (stats_px, stats) = capture_stats(screen, sample_stats(), 8)
+        check_sign_row(stats)
+        assert has_text(stats, "NP W") && has_text(stats, "DIST KM")
+        if banner(sign) { assert stats_px[60 * 240 + 28] == pixels[60 * 240 + 28] }
+    }
+    assert !on_sign(28, 21, true) && on_sign(28, 22, true)
+    assert on_sign(239, 103, true) && !on_sign(239, 104, true)
+}
+
+test "map signs clear the radar and map foot" {
+    let s = sample_recording(.Ready, false, true)
+    s.radar = .Some(radar_threats())
+    let frame = MapFrame.new()
+    let (base, _) = capture_map(s, frame, .Some(riding_map()))
+    s.sign = .Chip(.SharpRight, vana.course.Distance.from_mm(std.u32.MAX))
+    let (badge, labels) = capture_map(s, frame, .Some(riding_map()))
+    for text in ["4294", "REC", "KM", "100 M"] {
+        assert has_text(labels, text)
+    }
+    assert base != badge
+    for i in 0..base.len() {
+        if i < 30 * 240 || i >= 90 * 240 || i % 240 < 28 { assert badge[i] == base[i] }
+    }
+}

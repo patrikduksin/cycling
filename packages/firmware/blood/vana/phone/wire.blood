@@ -1,0 +1,258 @@
+namespace vana.phone
+
+/// True consumes one complete borrowed frame, including its little-endian length.
+pub service Channel {
+    fn send(frame: [u8]) -> bool
+}
+
+priv const FRAME_BYTES: u64 = 256
+
+pub struct Wire {
+    priv inbound: Inbound = Inbound.new(),
+    priv upload: Option<Upload> = .None,
+    priv denied: bool = false,
+}
+
+pub fn Wire.new() -> Wire { Wire {} }
+
+/// A non-idle EOF is truncated. A new channel gets a fresh Wire.
+pub fn Wire.idle(wire: Wire) -> bool { wire.inbound.idle() }
+
+/// A failed stream cannot be resumed. Keep the Session and start a fresh Wire.
+pub fn Wire.feed(mut wire: Wire, mut session: Session, access: Access, product: vana.fit.Product,
+                 bytes: [u8], info: Snapshot = .{}) -> bool
+    needs { Channel, vana.fit.Source, Plans } {
+    wire.receive(mut session, access, product, bytes, info, unavailable)
+}
+
+pub fn Wire.receive(mut wire: Wire, mut session: Session, access: Access, product: vana.fit.Product,
+                    bytes: [u8], info: Snapshot, control: Control -> (u16, str)) -> bool
+    needs { Channel, vana.fit.Source, Plans } {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let work = decode(mut wire, mut session, access, product, bytes, mut at, info)
+        let out = Output {}
+        let pending: Option<std.Box<Index>> = .None
+        while work.is_some() {
+            if !serve(mut work, out, mut session, product, std.u32.MAX, control, mut pending, 0) {
+                wire.inbound.close()
+                return false
+            }
+        }
+        if wire.inbound.closed() { return false }
+    }
+    !wire.inbound.closed()
+}
+
+priv enum Work { Control(Control), Text(u16, str), List(Option<u64>), Body(str, u64), Find(Lookup, vana.ride.Rider), Fit(std.Box<Download>) }
+
+priv fn decode(mut wire: Wire, mut session: Session, access: Access, product: vana.fit.Product,
+               bytes: [u8], mut at: u64, info: Snapshot) -> Option<Work> needs { Plans } {
+    if access == .Denied { wire.denied = true }
+    match wire.inbound.step(bytes, mut at) {
+        .NeedMore | .Closed => .None,
+        .Head(request) if request.content_length == 0 => {
+            let current: Access = if wire.denied { .Denied } else { access }
+            wire.denied = false
+            .Some(route(mut session, current, product, request, info))
+        },
+        .Head(request) if request.method == .Put || request.method == .Post => {
+            wire.upload = .Some(begin_upload(request.method, request.path, request.content_length, wire.denied, busy(session)))
+            .None
+        },
+        .Head(_) => { wire.inbound.close(); .None },
+        .Body { start, end, complete } => {
+            let pending = move wire.upload
+            wire.upload = .None
+            let .Some(item) = move pending else { wire.inbound.close(); return .None }
+            let next: Upload = if wire.denied { .Refused(401, "") }
+                else if busy(session) { .Refused(503, r#"{"error":"ride"}"#) }
+                else { append_upload(move item, bytes[start..end]) }
+            if complete {
+                wire.denied = false
+                return .Some(finish_upload(move next))
+            }
+            wire.upload = .Some(move next)
+            .None
+        },
+    }
+}
+
+priv fn route(mut session: Session, access: Access, product: vana.fit.Product, request: InboundHead, info: Snapshot) -> Work needs { Plans } {
+    if access == .Denied { return .Text(401, "") }
+    let method = request.method
+    let path = request.path
+    if wifi_path(path) {
+        if busy(session) { return .Text(503, r#"{"error":"ride"}"#) }
+        return wifi_request(method, path)
+    }
+    if method == .Options { return .Text(204, "") }
+    if method == .Get && path == "/api/status" { return .Text(200, status_json(session, product, info)) }
+    if busy(session) { return .Text(503, "{\"error\":\"ride\"}") }
+    if method == .Head { return .Text(405, "") }
+    if plan_file(path) is .Some(file) { return plan_request(method, file) }
+    if method == .Get && path == "/api/activities" { return .List(.None) }
+    if method == .Delete {
+        if path == "/api/phone" && access == .Paired { return .Control(.ForgetPhone) }
+        if path == "/api/activities" {
+            return .Text(409, if session.medium == .Bulk { "{\"error\":\"durable\"}" } else { "{\"error\":\"state\"}" })
+        }
+        if (try std.text.strip_prefix(path, "/api/activities/")) is .Ok(name) {
+            let id = std.text.strip_suffix(name, ".fit") ?? name
+            if parse_id(id).is_none() { return .Text(404, "{\"error\":\"activity\"}") }
+            return .Text(405, "{\"error\":\"append_only\",\"detail\":\"rides are kept until an export is verified and the whole journal is cleared\"}")
+        }
+        return .Text(405, "")
+    }
+    routed(plan(mut session, access, method, path, request.query), info.rider)
+}
+
+priv fn routed(move job: Plan, rider: vana.ride.Rider) -> Work {
+    match move job {
+        .Status(code) => .Text(code, ""),
+        .Find(q) => .Find(q, rider),
+        .File(file) => .Fit(std.Box.new(begin_download(file, rider))),
+    }
+}
+
+// Leave room for framing and backpressure inside the phone's 15 s timeout.
+priv const LIST_SCAN_MS: u64 = 6000
+
+priv fn serve(mut work: Option<Work>, out: Output, mut session: Session, product: vana.fit.Product,
+              budget: u32, control: Control -> (u16, str), mut pending: Option<std.Box<Index>>,
+              now: u64) -> bool needs { Channel, vana.fit.Source } {
+    provide { Response(out) } {
+        serve_step(mut work, mut session, product, budget, control, mut pending, now)
+    }
+}
+
+@inline(never)
+priv fn serve_step(mut work: Option<Work>, mut session: Session, product: vana.fit.Product,
+                   budget: u32, control: Control -> (u16, str), mut pending: Option<std.Box<Index>>,
+                   now: u64) -> bool needs { Reply, Transfer, vana.fit.Sink, vana.fit.Source } {
+    let current = move work
+    work = .None
+    match move current {
+        .None => true,
+        .Some(.Control(op)) => {
+            let (code, body) = control(op)
+            Reply.plain(code, body)
+        },
+        .Some(.Text(code, body)) => Reply.plain(code, body),
+        .Some(.List(deadline)) => {
+            let until = deadline ?? now.saturating_add(LIST_SCAN_MS)
+            let result = list_step(mut pending, session, budget, now >= until) ?? return Reply.plain(503, "")
+            let .Some(json) = result else {
+                work = .Some(.List(.Some(until)))
+                return true
+            }
+            if !Reply.list(json.len()) { return false }
+            work = .Some(.Body(move json, 0))
+            true
+        },
+        .Some(.Body(json, at)) => {
+            let end = std.num.min(json.len(), at + 8 * (FRAME_BYTES - 2))
+            let bytes: [u8] = json
+            if !Reply.part(bytes[at..end]) { return false }
+            if end == json.len() { return Transfer.finish() }
+            work = .Some(.Body(move json, end))
+            true
+        },
+        .Some(.Find(q, rider)) => {
+            work = .Some(routed(find_ride(move q, budget), rider))
+            true
+        },
+        .Some(.Fit(cursor)) => {
+            let file = cursor.view_of_mut()
+            if step_download(mut file[0], mut session, product, budget) is .Some((code, body)) {
+                return code == 200 || Reply.plain(code, body)
+            }
+            work = .Some(.Fit(move cursor))
+            true
+        },
+    }
+}
+
+priv service Reply {
+    fn list(size: u64) -> bool
+    fn part(bytes: [u8]) -> bool
+    fn plain(status: u16, body: str) -> bool
+}
+
+priv struct Output {
+    priv frame: std.cell.Cell<[u8; 256]> = std.cell.Cell.new([0u8; 256]),
+    priv used: std.cell.Cell<u64> = std.cell.Cell.new(2u64),
+    priv receipt: std.cell.Cell<Option<u32>> = std.cell.Cell.new(Option.None),
+    priv remaining: std.cell.Cell<Option<u64>> = std.cell.Cell.new(Option.None),
+}
+
+priv fn send(mut frame: [u8], used: u64) -> bool needs { Channel } {
+    std.bytes.store_u16_le_slice(mut frame, 0, (used - 2).to_u16())
+    Channel.send(frame[..used])
+}
+
+priv fn Output.begin(out: Output, status: u16, size: u64, fit: bool) -> bool needs { Channel } {
+    if out.remaining.get().is_some() { return false }
+    out.remaining.set(.Some(size))
+    let reason = http_reason(status)
+    let head = "HTTP/1.1 $status $reason\r\nContent-Length: $size\r\n"
+    if fit {
+        head.push("Content-Type: application/vnd.ant.fit\r\n")
+        if out.receipt.get() is .Some(n) { head.push("X-Receipt: $n\r\n") }
+    } else if size > 0 { head.push("Content-Type: application/json\r\n") }
+    head.push("\r\n")
+    let frame: [u8; 256] = [0; 256]
+    if head.len() > frame.len() - 2 { return false }
+    for i in 0..head.len() { frame[i + 2] = head.byte(i) }
+    send(mut frame, head.len() + 2)
+}
+
+priv fn Output.append(out: Output, bytes: [u8]) -> bool needs { Channel } {
+    let .Some(left) = out.remaining.get() else { return false }
+    if bytes.len() > left { return false }
+    out.remaining.set(.Some(left - bytes.len()))
+    let used = out.used.get()
+    let frame = out.frame.get()
+    for byte in bytes {
+        frame[used] = byte
+        used += 1
+        if used == frame.len() {
+            if !send(mut frame, used) { return false }
+            used = 2
+        }
+    }
+    if used > 2 { out.frame.set(frame) }
+    out.used.set(used)
+    true
+}
+
+priv fn Output.end(out: Output) -> bool needs { Channel } {
+    if out.remaining.get() != .Some(0) { return false }
+    let used = out.used.get()
+    if used > 2 {
+        let frame = out.frame.get()
+        if !send(mut frame, used) { return false }
+    }
+    Channel.send([0, 0])
+}
+
+priv layer Response(out: Output): Transfer, vana.fit.Sink, Reply needs { Channel } {
+    fn prepare(receipt: Option<u32>) -> bool {
+        out.receipt.set(receipt)
+        true
+    }
+    fn write(bytes: [u8]) fails { vana.fit.Error } {
+        if out.remaining.get().is_none() {
+            if bytes.len() != 14 || bytes[0] != 14 { fail .Write }
+            let size = std.bytes.load_u32_le(bytes, 4).to_u64() + 14 + 2
+            if !out.begin(200, size, true) { fail .Write }
+        }
+        if !out.append(bytes) { fail .Write }
+    }
+    fn finish() -> bool { out.end() }
+    fn list(size: u64) -> bool { out.begin(200, size, false) }
+    fn part(bytes: [u8]) -> bool { out.append(bytes) }
+    fn plain(status: u16, body: str) -> bool {
+        out.begin(status, body.len(), false) && out.append(body) && out.end()
+    }
+}

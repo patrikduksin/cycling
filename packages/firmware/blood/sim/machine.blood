@@ -1,0 +1,177 @@
+namespace sim
+
+priv struct Machine {
+    link: vana.companion.Link,
+    fail_gnss: bool = false,
+    wake_at: Option<u64> = .None,
+    last_power: Option<str> = .None,
+    cues: vana.app.Cues,
+    settings: vana.preferences.Journal,
+    source: vana.preferences.Status,
+    saved: Option<vana.preferences.Save> = .None,
+    wifi: vana.wifi.Client,
+    ble: vana.ble.Client,
+    phone: vana.app.PhoneSync,
+    browser: vana.app.Browser = vana.app.Browser.new(),
+    http_status: Option<u16> = .None,
+    frames: u64 = 0,
+}
+
+priv fn sharing(m: Machine) -> bool { m.phone.busy() || m.browser.active() }
+
+priv fn occupied(m: Machine) -> bool {
+    m.ble.scanning() || m.wifi.holds_settings() || sharing(m) || m.link.gnss_status().active()
+}
+
+priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
+    needs { vana.trace.Sink, vana.preferences.Reader, vana.wifi.Radio, vana.wifi.Access, AccessPoint, Peer, PhonePeer } {
+    AccessPoint.reset()
+    Peer.reset()
+    PhonePeer.reset()
+    let journal = vana.preferences.Journal.new()
+    let settings = journal.open()
+    app.configure(settings)
+    app.enable_map()
+    let ride = app.startup().is_some()
+    if !ride && !configured && settings.status == .Empty {
+        let profiles: [u8; 5] = [11, 120, 121, 122, 123]
+        for i in 0..profiles.len() {
+            settings.saved.remember(i.to_u8(), .{ device_type: profiles[i], number: 0x1234, transmission: 5 })
+        }
+    }
+    let m = Machine {
+        link: vana.companion.Link.new(now, settings.saved),
+        cues: vana.app.Cues.new(),
+        settings: move journal, source: settings.status,
+        wifi: vana.wifi.Client.new(std.mem.replace(mut settings.wifi, .None)),
+        ble: vana.ble.Client.new(settings.ble, settings.ble_profile),
+        phone: vana.app.PhoneSync.new(std.mem.replace(mut settings.bond, .None), settings.bond_present),
+    }
+    if ride {
+        app.connect_saved(now, mut m.wifi, mut m.ble, true)
+        app.enable_phone()
+        m.link.enable_ride_sensors()
+    }
+    let _ = pump(mut m, mut app, now)
+    draw_frame(mut m, mut app, now)
+    m
+}
+
+priv fn draw_frame(mut m: Machine, mut app: vana.app.App, now: u64) {
+    app.prepare_reveal(now, m.link.power_status().ready)
+    if app.frame_due(now) {
+        app.frame_drawn(now)
+        m.frames += 1
+    }
+}
+
+priv fn pump(mut m: Machine, mut app: vana.app.App, now: u64) -> bool needs { vana.trace.Sink } {
+    m.cues.observe(mut app, mut m.link.sound, now)
+    let sent = m.link.poll(now, app.standby() == .Awake).is_some()
+    if sent {
+        let failed = m.fail_gnss && m.link.gnss_boundary()
+        if failed { m.fail_gnss = false }
+        app.gnss_submitted(mut m.link, now, !failed)
+    }
+    app.reconcile(mut m.link, now)
+    sent
+}
+
+priv fn radios(mut m: Machine, mut app: vana.app.App, now: u64, injected: bool)
+    needs { vana.trace.Sink, vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ble.Central, vana.ntp.Udp, vana.app.Storage }
+    fails { vana.app.MediaError } {
+    m.wifi.poll(now)
+    app.poll_time(now, !app.power_locked() && m.wifi.status().link == .Address)
+    if m.ble.poll(now) is .Some(update) {
+        let input: vana.app.Event = match update {
+            .Link(up) => .BleLink(up),
+            .Reading(value) => .Notification(value),
+        }
+        advance(mut app, now, input, injected)?
+    }
+}
+
+priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, line: u64) -> bool
+    needs { vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.preferences.Reader, vana.preferences.Writer,
+            Peer, AccessPoint, vana.ntp.Udp, TimePeer, PhonePeer, vana.phone.Peripheral, HttpPeer }
+    fails { Bad } {
+    let reply: vana.console.Reply = match command {
+        "PHONE" | "PHONE START" | "PHONE START HOME" | "PHONE STOP" => {
+            let available = !m.phone.busy() && app.phone_view().is_none() && !m.ble.scanning()
+                && !m.link.gnss_status().active() && !app.power_locked() && !app.format_locked()
+            let reply = m.browser.command(command, m.wifi, available)
+            if m.browser.active() { m.phone.suspend() }
+            if reply.status == "OK" || reply.status == "ACCEPTED" { return true }
+            reply
+        },
+        _ if command.starts_with("AIR HTTP ") => {
+            if !browser_request(mut m, command) { fail Bad { reason: "line $line: invalid HTTP request or no listener" } }
+            m.http_status = .None
+            return true
+        },
+        "FAIL GNSS" => {
+            if m.fail_gnss { fail Bad { reason: "line $line: GNSS fault already armed" } }
+            m.fail_gnss = true
+            return true
+        },
+        _ if command == "GNSS" || command.starts_with("GNSS ") => {
+            let reply = app.gnss_command(mut m.link, command, now, sharing(m))
+            if reply.status == "ACCEPTED" { return true }
+            reply
+        },
+        "SETTINGS SAVE" => {
+            if occupied(m) { fail Bad { reason: "line $line: radio active" } }
+            let result = app.save(mut m.settings, m.link)
+            m.saved = .Some(result)
+            if result == .Saved { m.source = .Current }
+            return true
+        },
+        _ if command.starts_with("PEER ") => {
+            if !Peer.input(command) { fail Bad { reason: "line $line: invalid sensor event" } }
+            return true
+        },
+        _ if command.starts_with("AIR PHONE ") => {
+            if !PhonePeer.input(command) { fail Bad { reason: "line $line: invalid phone event" } }
+            return true
+        },
+        _ if command.starts_with("AIR TIME ") => {
+            if !TimePeer.reply(command) { fail Bad { reason: "line $line: invalid or unsolicited time reply" } }
+            return true
+        },
+        _ if command == "TIME" || command.starts_with("TIME ") =>
+            app.network_clock(now, command, m.wifi.status().link == .Address, 7),
+        _ if command.starts_with("AIR ") => {
+            if !AccessPoint.input(command) { fail Bad { reason: "line $line: invalid network event" } }
+            return true
+        },
+        _ if command.starts_with("WIFI ") => {
+            if !app.radio_ready(command, sharing(m), m.wifi, m.ble) { fail Bad { reason: "line $line: radio busy" } }
+            m.wifi.command(command, now)
+        },
+        _ if command.starts_with("BLE SELECT") || command.starts_with("BLE FORGET") => {
+            if sharing(m) { fail Bad { reason: "line $line: radio busy" } }
+            let reply = app.select_ble(mut m.ble, mut m.settings, command, mut m.saved)
+            if m.saved == .Some(.Saved) { m.source = .Current }
+            reply
+        },
+        _ if (m.ble.configured() && command == "BLE CONNECT") || command == "BLE RECONNECT" ||
+            (command == "BLE DISCONNECT" && m.ble.can_disconnect()) ||
+            command.starts_with("BLE SENSOR ") || command == "BLE SCAN" ||
+            command == "BLE STATUS" || (command == "BLE CANCEL" && m.ble.scanning()) => {
+            if !app.radio_ready(command, sharing(m), m.wifi, m.ble) { fail Bad { reason: "line $line: radio busy" } }
+            m.ble.command(command, now)
+        },
+        _ if command.starts_with("BLE ") && m.ble.active() => fail Bad { reason: "line $line: live sensor" },
+        _ if command.starts_with("SOUND ") => m.link.sound.command(command, now),
+        _ if command == "POWER" || command == "POWER STATUS" || command == "POWER SLEEP" || command == "POWER WAKE"
+            || command.starts_with("POWER SHUTDOWN") => {
+            let busy = occupied(m)
+            let result = app.power_command(mut m.link, command, now, busy)
+            m.last_power = .Some(result.status)
+            return true
+        },
+        _ => return false,
+    }
+    if reply.status != "OK" { fail Bad { reason: "line $line: device command returned ${reply.status}" } }
+    true
+}

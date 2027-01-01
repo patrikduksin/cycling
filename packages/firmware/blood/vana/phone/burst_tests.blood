@@ -1,0 +1,49 @@
+namespace vana.phone
+
+priv layer Fragments(wire: [u8], piece: u64): Stream {
+    let at: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    fn discard() {}
+    fn room() -> u32 { 16 }
+    fn receive(mut bytes: [u8]) -> LinkEvent {
+        let start = at.get()
+        if start == wire.len() || bytes.is_empty() { return .Idle }
+        let count = std.num.min(piece, wire.len() - start)
+        let _ = std.slice.copy_bytes(mut bytes[..count], wire[start..start + count])
+        at.set(start + count)
+        .Data(count.to_u32())
+    }
+}
+
+test "one poll can drain small upload fragments but never process the next request" {
+    let body: [u8; 8000] = [32; 8000]
+    let wire = frame_chunks(raw_http("PUT", "/api/course", body), 254)
+    let size = wire.len()
+    wire.push_bytes(framed("GET /api/status$HEADERS"))
+    for piece in [23u64, 48, 221, 256] {
+        provide { Journal, Link(100), Adapter(.Idle, ""), NoPlans } {
+            let s = begin_sync()
+            assert s.command(3, "PHONE CONFIRM 001234", true).status == "OK"
+            let _ = radio_step(mut s, .ChannelOpen, "", 4, 15)
+            provide { Fragments(wire.view_of(), piece) } {
+                let info: Snapshot = .{ used: 15 }
+                let product: vana.fit.Product = .{ name: "VANA", fit_id: 606 }
+                let now = 5u64
+                while Received.sends() == 0 && now < 3000 {
+                    let before = s.received
+                    let _ = s.poll(now, info, product)
+                    let added = (s.received - before).to_u64()
+                    assert added <= 8 * piece
+                    now += 5
+                }
+                assert s.received.to_u64() >= size
+                assert Received.replies().len() == 2
+                assert now <= 260
+                for _ in 0..4 {
+                    let _ = s.poll(now, info, product)
+                    now += 5
+                }
+                assert Received.replies().len() == 3
+            }
+        }
+    }
+}

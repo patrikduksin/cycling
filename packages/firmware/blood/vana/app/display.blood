@@ -1,0 +1,147 @@
+namespace vana.app
+
+@derive(Copy)
+pub struct PanelError { pub row: u32 }
+
+pub service Display {
+    fn submit(y: u32, pixels: [u16]) fails { PanelError };
+}
+
+pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
+    screen_with(app, displayed_readout(app), storage)
+}
+
+priv fn screen_with(app: App, readout: Readout, storage: vana.ui.Storage) -> vana.ui.Screen {
+    let ride = readout.ride
+    let battery = app.battery_status(app.last_ms)
+    let local = displayed_local(app, ride.phase)
+    let today: Option<vana.ui.Today> = .None
+    if ride.phase == .Home && app.page != .Workout && app.choice is .Some(focus) {
+        today = .Some(vana.ui.Today.prepare(app.training, focus))
+    }
+    let profile = app.training.profile()
+    vana.ui.Screen {
+        sheet: app.sheet_view(),
+        local, today, countdown: app.training.countdown(),
+        ride, current_pause_ms: readout.current_pause_ms, motion: readout.motion,
+        heart_bpm: readout.heart_bpm, cadence_rpm: readout.cadence_rpm,
+        power_w: if ride.phase == .Home { readout.power_w }
+                 else { readout.power_3s_w },
+        grade_tenths: readout.grade_tenths, ascent_dm: readout.ascent_dm, normalized_power: readout.normalized_power,
+        power_zone: readout.power_3s_w.map { move power => profile.power_zone(power) },
+        heart_zone: readout.heart_bpm.map { move bpm => profile.heart_zone(bpm) },
+        gps_fix: app.sensors.timed_position(app.last_ms).is_some(),
+        battery: battery.percent, battery_news: battery.news,
+        alert: app.alert(),
+        radar: if ride_visible(app, ride.phase) { app.traffic() } else { .None },
+        radar_rows: radar_rows(app, app.last_ms),
+        notice: app.notice(),
+        charge_step: charge_step(battery, app.last_ms),
+        storage: match app.error() {
+            .Some(.Full) => .Full,
+            .Some(_) => .Fault,
+            .None if app.on_card() => .Ready,
+            .None if app.on_internal() => .Internal,
+            .None if ride.phase == .Done && last_saved(app) => .Ready,
+            .None => storage,
+        },
+        home_sensors: app.menu.glance,
+        home_detail: ride.phase == .Home && app.page() == .Detail,
+        inspecting: inspecting(app),
+        sign: if ride_visible(app, ride.phase) {
+            app.course.announcement(app.last_ms)
+        } else { .None },
+        pages: ride_position(app, ride.phase),
+        light: app.light(),
+    }
+}
+
+priv enum Content {
+    Brand(u16),
+    LoseRides(u8),
+    Format(vana.ui.FormatView),
+    Power(vana.ui.PowerPrompt),
+    Ride, Climb, Ahead(vana.ui.Ahead), Map, Standby, Black, Phone(vana.ui.PhoneView),
+    Workout(vana.workout.View, vana.ui.WorkoutChart), Sensors(vana.ui.SensorView),
+}
+
+priv fn climb_page(app: App, readout: Readout) -> Content {
+    if app.terrain.road is .Some(road)
+        && vana.ui.Ahead.prepare(road.view().pin, readout.pin_distance_mm) is .Some(ahead) {
+        return .Ahead(ahead)
+    }
+    .Climb
+}
+
+pub fn App.render(mut app: App, storage: vana.ui.Storage) needs { Display, vana.ui.Text } fails { PanelError } {
+    latch_numbers(mut app)
+    let readout = displayed_readout(app)
+    let content = prepare_content(mut app, readout)
+    paint(app, readout, screen_with(app, readout, storage), content)?
+    if content is .Phone(_) && app.phone.shown.is_none() { app.phone.shown = .Some(app.last_ms) }
+}
+
+@inline(never)
+priv fn prepare_content(mut app: App, readout: Readout) -> Content {
+    if app.reveal != .Done { return boot_content(app) }
+    if format_view(app) is .Some(view) { return .Format(view) }
+    if app.losing_rides() { return .LoseRides(app.unsaved()) }
+    if app.phone.view is .Some(view) { return .Phone(view) }
+    if app.power_prompt() is .Some(prompt) { return .Power(prompt) }
+    match app.standby() {
+        .Black => .Black,
+        .Sheet => .Standby,
+        .Awake => match app.sensor_view() {
+            .Some(view) => .Sensors(view),
+            .None => match app.page() {
+                .Climb => climb_page(app, readout),
+                .Map => { prepare_map(mut app); .Map },
+                .Workout => {
+                    let view = app.training()
+                    let radar = ride_visible(app, readout.ride.phase) && app.radar_paired
+                    .Workout(view, vana.ui.WorkoutChart.prepare(app.training, view, radar))
+                },
+                .Main | .Detail => .Ride,
+            },
+        },
+    }
+}
+
+priv fn paint(app: App, readout: Readout, screen: vana.ui.Screen, content: Content) needs { Display, vana.ui.Text } fails { PanelError } {
+    let pixels: [u16; 1920] = [0; 1920]
+    let metrics = displayed_metrics(app, readout)
+    let y: u32 = 0
+    while y < vana.ui.HEIGHT {
+        if screen.sheet.is_none() || y + 8 > vana.ui.SHEET_SOLID {
+            match content {
+                .Brand(progress) => vana.ui.paint_reveal(progress, screen.light, y, mut pixels),
+                .Format(view) => vana.ui.paint_format(view, screen.light, y, mut pixels),
+                .LoseRides(count) => vana.ui.paint_lose_rides(count, screen.light, y, mut pixels),
+                .Power(prompt) => vana.ui.paint_power_prompt(prompt, screen.light, y, mut pixels),
+                .Standby => vana.ui.paint_standby(screen, y, mut pixels),
+                .Black => {},
+                .Ahead(ahead) => if app.terrain.road is .Some(road) {
+                    vana.ui.paint_ahead(screen, metrics, ahead, road.view().pin, y, mut pixels)
+                },
+                .Climb => vana.ui.paint_climb(screen, metrics, app.climbs, y, mut pixels),
+                .Map => {
+                    if app.navigation is .Some(boxed) {
+                        let track = boxed.view()
+                        vana.ui.paint_map(screen, track.frame, track.view, y, mut pixels)
+                    } else { vana.ui.paint_no_track(screen, y, mut pixels) }
+                },
+                .Workout(training, chart) => vana.ui.paint_workout(screen, training, chart, y, mut pixels),
+                .Phone(view) => vana.ui.paint_phone(view, screen.light, y, mut pixels),
+                .Sensors(view) => vana.ui.paint_sensors(view, screen.light, y, mut pixels, screen.local),
+                .Ride if screen.ride.phase == .Done => vana.ui.paint_finish(screen, app.stats.view().finish, y, mut pixels),
+                .Ride => vana.ui.paint(screen, y, mut pixels),
+            }
+        }
+        if app.power_message() is .Some(text) && app.power_prompt().is_none() {
+            vana.ui.paint_power_notice(text, screen.light, y, mut pixels)
+        }
+        if screen.sheet is .Some(sheet) { vana.ui.paint_sheet(screen, sheet, y, mut pixels) }
+        Display.submit(y, pixels)?
+        y += 8
+    }
+}

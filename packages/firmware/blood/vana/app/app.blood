@@ -1,0 +1,473 @@
+namespace vana.app
+
+@derive(Copy, Eq)
+pub enum Event {
+    Button(vana.ride.Action),
+    Switch(vana.companion.Switch),
+    Contact(Contact),
+    Wake,
+    Brightness(u8),
+    Idle { seconds: u16, level: u8 },
+    Dim(u16),
+    Zone(vana.clock.Zone),
+    Profile(vana.workout.Profile),
+    Rider(vana.ride.Rider),
+    WheelSize(u16),
+    WheelManual(bool),
+    Course(bool),
+    Workout(Option<vana.workout.Preset>),
+    Speed(vana.ride.Motion),
+    BleLink(bool),
+    Notification(vana.ble.Measurement),
+    Heart(u16),
+    Cadence(u16),
+    Power(u16),
+    Battery(vana.battery.Report),
+    Sensor(vana.sensors.Report),
+    Revolution { count: u16, ticks: u16 },
+    Light(bool),
+    DisplayMode(vana.preferences.DisplayMode),
+    Automatic(bool),
+    AutoLap(vana.ride.AutoLap),
+    Sounds(bool),
+    AlertSettings(vana.alerts.Settings),
+    Clock(u64),
+    Tick,
+}
+
+@derive(Copy)
+priv struct Gauge {
+    priv value: Option<u16> = .None,
+    priv measured_at: u64 = 0,
+}
+
+priv fn Gauge.at(gauge: Gauge, now: u64) -> Option<u16> {
+    if now.saturating_sub(gauge.measured_at) < 3000 { gauge.value } else { .None }
+}
+
+pub struct App {
+    priv ride: vana.ride.Ride,
+    priv flight: Option<std.Box<Flight>> = .None,
+    priv journal: Journal,
+    priv sensors: vana.sensors.Sensors,
+    priv heart: Gauge = Gauge {},
+    priv cadence: Gauge = Gauge {},
+    priv power: Gauge = Gauge {},
+    priv ant: Ant = Ant {},
+    priv battery: vana.battery.Monitor = vana.battery.Monitor.new(),
+    priv pressure: Option<(u64, vana.sensors.Pressure)> = .None,
+    priv ambient: Option<(u64, u16)> = .None,
+    priv elevation: Elevation = Elevation {},
+    priv climbs: vana.climb.Climbs,
+    priv terrain: Terrain = .{},
+    priv navigation: Option<std.Box<Navigation>> = .None,
+    priv clock: Option<Anchor> = .None,
+    priv network_time: NetworkTime = .{},
+    priv zone: vana.clock.Zone = .Chile,
+    priv rider: vana.ride.Rider = vana.ride.Rider.new(),
+    priv automatic: bool = false,
+    priv auto_lap: vana.ride.AutoLap = .Every(5),
+    priv sounds: bool = true,
+    priv limits: vana.alerts.Settings = vana.alerts.Settings {},
+    priv alerts: vana.alerts.State = vana.alerts.State.new(),
+    priv radar_paired: bool = false,
+    priv notice: Option<(u64, vana.alerts.Alert)> = .None,
+    priv notices: Notices = .{ announcement: .Boot },
+    priv edits: vana.preferences.Changes = vana.preferences.Changes {},
+    priv deferred: Deferred = .{},
+    priv menu: SensorMenu = .{},
+    priv phone: PhoneMenu = .{},
+    priv clear: Option<ClearRequest> = .None,
+    priv light: bool = false,
+    priv display_mode: vana.preferences.DisplayMode = .Normal,
+    priv schedule: std.Box<FrameSchedule>,
+    priv reveal: Reveal = .Done,
+    priv page: Page = .Main,
+    priv pause: PauseView = .First,
+    priv choice: Option<vana.ui.Start> = .None,
+    priv controls: Controls = Controls {},
+    priv rest: Rest = .{},
+    priv switches: vana.companion.Switches,
+    priv hold: vana.companion.HoldReboot,
+    priv wheel: vana.sensors.WheelSize = .{},
+    priv locked: bool = false,
+    priv course: vana.course.Course,
+    priv training: vana.workout.Workout,
+    priv retry_course: Option<u64> = .None,
+    priv retry_workout: Option<u64> = .None,
+    priv today: Option<vana.card.FileVersion> = .None,
+    priv stats: std.Box<RideMetrics>,
+    priv history: Option<WorkoutSave> = .None,
+    priv fault: Option<MediaError> = .None,
+    priv intent: vana.intent.Status = .Clear,
+    priv storage: StorageCheck = StorageCheck {},
+    priv last_ms: u64 = 0,
+}
+
+pub fn App.empty(buttons: vana.companion.SwitchMap = vana.companion.C606_SWITCHES,
+                 intent: vana.intent.Status = .Clear) -> App {
+    App {
+        ride: vana.ride.Ride.new(), journal: Journal.empty(), sensors: vana.sensors.Sensors.new(), intent,
+        switches: vana.companion.Switches.new(buttons), hold: vana.companion.HoldReboot.new(buttons.back),
+        climbs: vana.climb.Climbs.new(), course: vana.course.Course.new(), training: vana.workout.Workout.new(),
+        stats: new_metrics(), schedule: new_schedule(),
+    }
+}
+
+pub fn App.mount(now: u64, intent: vana.intent.Status = .Clear) -> App needs { Slots } fails { MediaError } {
+    let (journal, ride) = Journal.scan(now)?
+    let app = App.empty(vana.companion.C606_SWITCHES, intent)
+    app.journal = journal
+    app.last_ms = now
+    app.controls.activity(now)
+    app.ride = ride
+    app.elevation.counted_ms = app.ride.summary().active_ms
+    let stats = app.stats.view_of_mut()
+    stats[0].recovered_mm = app.ride.summary().distance_mm
+    if app.ride.summary().laps > 0 { app.notices.lap_start_ms = app.ride.summary().active_ms }
+    app
+}
+
+pub fn App.summary(app: App) -> vana.ride.Summary { app.ride.summary() }
+pub fn App.motion(app: App) -> vana.ride.Motion { app.sensors.motion(app.last_ms) }
+pub fn App.used(app: App) -> u32 { app.journal.used() }
+pub fn App.capacity(app: App) -> u32 needs { Storage } { Storage.capacity(app.journal) }
+pub fn App.on_card(app: App) -> bool { app.journal.on_card() }
+pub fn App.intent(app: App) -> vana.intent.Status { app.intent }
+pub fn App.attach_card(mut app: App) needs { vana.card.Blocks } fails { MediaError } {
+    if app.intent != .Clear { fail .ReadOnly }
+    if app.summary().phase != .Home { fail .Busy }
+    app.journal.attach()?
+    app.fault = .None
+}
+
+pub fn App.recover_card(app: App) needs { vana.card.Blocks, vana.card.Write } fails { MediaError } {
+    if app.intent != .Clear { fail .ReadOnly }
+    if app.summary().phase != .Home || app.used() != 0 || app.on_card() || app.startup().is_some() { fail .Busy }
+    let log = vana.card.Log.open() catch { e => fail .Card(e) }
+    let .Some(open) = log.recovery() else { fail .Invalid }
+    log.append(open.terminal()) catch { e => fail .Card(e) }
+}
+pub fn App.rides(app: App) -> u32 { app.journal.rides() }
+pub fn App.gaps(app: App) -> u32 { app.journal.gaps() }
+pub fn App.error(app: App) -> Option<MediaError> { app.fault }
+pub fn App.light(app: App) -> bool { app.light }
+pub fn App.display_mode(app: App) -> vana.preferences.DisplayMode { app.display_mode }
+
+pub fn App.heart(app: App) -> Option<u16> {
+    if recent(app.ant.heart, app.last_ms) is .Some(bpm) { return .Some(bpm) }
+    if app.sensors.heart(app.last_ms) is .Some(bpm) { return .Some(bpm) }
+    app.heart.at(app.last_ms)
+}
+
+priv fn cadence_tenths(app: App) -> Option<u16> {
+    if app.sensors.cadence_tenths(app.last_ms) is .Some(rate) { return .Some(rate) }
+    if ant_cadence(app.ant, app.last_ms) is .Some(rate) { return .Some(rate) }
+    let rpm = app.cadence.at(app.last_ms)?
+    .Some(rpm.saturating_mul(10))
+}
+
+priv fn cadence_rpm(tenths: Option<u16>) -> Option<u16> {
+    tenths.map { move rate => ((rate.to_u32() + 5) / 10).to_u16() }
+}
+
+pub fn App.cadence(app: App) -> Option<u16> { cadence_rpm(cadence_tenths(app)) }
+
+pub fn App.power(app: App) -> Option<u16> {
+    if recent(app.ant.power, app.last_ms) is .Some(watts) { return .Some(watts) }
+    app.power.at(app.last_ms)
+}
+
+pub fn App.nmea(mut app: App, now: u64, bytes: [u8]) {
+    let previous = app.sensors.utc()
+    app.sensors.feed(now, bytes)
+    gnss_time(mut app, previous)
+}
+
+pub fn App.inject_nmea(mut app: App, now: u64, line: [u8]) -> bool {
+    let previous = app.sensors.utc()
+    if !app.sensors.inject(now, line) { return false }
+    gnss_time(mut app, previous)
+    true
+}
+
+pub fn App.replaying(app: App, now: u64) -> bool { app.sensors.replaying(now) }
+
+priv fn gnss_time(mut app: App, previous: Option<(u64, u64)>) {
+    let received = app.sensors.utc()
+    if previous != received && received is .Some((at, utc)) { set_clock(mut app, at, utc, .Gnss) }
+}
+
+pub fn App.gps_loss(mut app: App) { app.sensors.gps_loss() }
+pub fn App.sentences(app: App) -> u64 { app.sensors.sentences() }
+
+pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
+    ride_action(app.dispatch(now, event))
+}
+
+priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
+    if app.reveal == .Done && format_input(mut app, now, event) { return .Button(.Tick) }
+    if clear_input(mut app, now, event) { return .Button(.Tick) }
+    if app.power_prompt().is_some() && event is .Contact(_) | .Switch(.MoveHeld) {
+        if app.rest.mode is .Warning(_) && event is .Contact(.Down { .. }) | .Switch(.MoveHeld) {
+            app.controls.activity(now)
+            app.controls.waking = true
+        }
+        app.controls.touch = Touch.new()
+        return .Button(.Tick)
+    }
+    if (app.rest.locked || app.reveal == .Waiting) && !(app.rest.mode is .Charging(_, _))
+        && event is .Button(_) | .Contact(_) | .Switch(_) | .Wake {
+        return .Button(.Tick)
+    }
+    match event {
+        .Switch(.MoveHeld) => {
+            app.request_redraw()
+            return held_move(mut app, now)
+        },
+        .Switch(.Press(action)) | .Button(action) if app.rest.mode != .Awake => {
+            app.request_redraw()
+            power_button(mut app, now, action)
+        },
+        .Switch(.Press(action)) | .Button(action) => {
+            app.request_redraw()
+            let pressed = press_button(mut app.controls, now, action)
+            if app.sheet_open() {
+                sheet_button(mut app, now, pressed)
+            } else if app.reveal is .Showing(_, _) {
+                if pressed != .Tick { app.reveal = .Done }
+            } else if app.phone.view.is_some() {
+                phone_button(mut app.phone, now, pressed)
+            } else if app.menu.view.is_some() {
+                sensor_button(mut app.menu, pressed, now)
+            } else if app.summary().phase == .Home && app.page == .Detail && pressed == .Act {
+                app.page = .Main
+                app.controls.sensor_request = true
+            } else if pressed == .Back && at_home(app) && app.can_sleep() {
+                app.rest.mode = .Confirm(now)
+            } else {
+                return .Button(pressed)
+            }
+        },
+        .Contact(point) => {
+            if app.rest.mode != .Awake && point is .Down { .. } {
+                app.controls.touch = Touch.new()
+                wake(mut app, now)
+                app.controls.waking = true
+            }
+            let phase = app.summary().phase
+            let surface = touch_surface(app, now)
+            let gesture = move_contact(mut app.controls, now, point, phase, surface) ?? .Button(.Tick)
+            match gesture {
+                .OpenSheet => app.controls.sheet = true,
+                .OpenSensors => {
+                    app.page = .Main
+                    app.controls.sensor_request = true
+                },
+                .Sheet(control) => sheet_act(mut app, now, control),
+                .SensorTap(x, y, end_x, end_y) => sensor_tap(mut app.menu, x, y, end_x, end_y),
+                .PhoneTap(at, accept) => phone_choice(mut app.phone, at, accept),
+                .Button(.Act) if phase == .Home && app.page == .Detail => {
+                    app.page = .Main
+                    return gesture
+                },
+                _ => return gesture,
+            }
+        },
+        .Wake if app.rest.mode is .Charging(_, _) => {},
+        .Wake => {
+            app.request_redraw()
+            wake(mut app, now)
+        },
+        .Brightness(level) => if app.controls.set_brightness(now, level) {
+            app.edits.brightness = .Some(level)
+            app.deferred.brightness = false
+            app.request_redraw()
+        },
+        .Idle { seconds, level } => if app.controls.set_idle(now, seconds, level) {
+            app.edits.dim_secs = .Some(seconds)
+            app.edits.dim_brightness = .Some(level)
+        },
+        .Dim(seconds) => if seconds <= MAX_DIM_SECS {
+            app.controls.timeout = seconds.to_u64() * 1000
+            app.edits.dim_secs = .Some(seconds)
+        },
+        .Zone(zone) => {
+            app.zone = zone
+            app.edits.zone = .Some(zone)
+        },
+        .Profile(profile) => if app.training.profile() != profile && app.training.set_profile(profile) {
+            app.edits.ftp_watts = .Some(profile.ftp_watts)
+            app.edits.lthr_bpm = .Some(profile.lthr_bpm)
+        },
+        .Rider(rider) => if app.rider != rider {
+            app.rider = rider
+            app.edits.rider = .Some(rider)
+        },
+        .WheelSize(mm) => if mm == 0 || vana.preferences.wheel_size(mm.to_u64()) {
+            app.wheel = if mm == 0 { .{} } else { .{ mm, manual: true } }
+            app.edits.wheel_mm = .Some(mm)
+            app.edits.manual = .Some(app.wheel.manual)
+            app.deferred.wheel = false
+            app.sensors.reset_calibration()
+        },
+        .WheelManual(manual) => if manual != app.wheel.manual {
+            app.wheel.manual = manual
+            app.edits.manual = .Some(manual)
+            app.deferred.wheel = false
+            app.sensors.reset_calibration()
+        },
+        .Course(enabled) => {
+            app.retry_course = .None
+            app.course = if enabled { vana.course.Course.demo() } else { vana.course.Course.new() }
+            if app.summary().phase == .Home { app.page = .Main }
+        },
+        .Workout(preset) => {
+            clear_workout(mut app)
+            if preset is .Some(p) {
+                app.training.select(p)
+                app.page = .Workout
+            } else {
+                app.page = .Main
+            }
+        },
+        .BleLink(connected) => app.sensors.link(connected),
+        .Notification(value) => app.sensors.notify(now, value, app.wheel.mm),
+        .Speed(motion) => app.sensors.measure(now, motion),
+        .Heart(bpm) => app.heart = Gauge { value: .Some(bpm), measured_at: now },
+        .Cadence(rpm) => app.cadence = Gauge { value: .Some(rpm), measured_at: now },
+        .Power(watts) => app.power = Gauge { value: .Some(watts), measured_at: now },
+        .Battery(report) => app.battery.report(now, report),
+        .Sensor(report) => match report {
+            .Pressure(value) => app.pressure = value.map { move p => (now, p) },
+            .Ambient(value) => app.ambient = value.map { move light => (now, light) },
+            .Loss => {
+                app.ant = Ant {}
+                app.sensors.forget_wheel(false)
+                app.sensors.forget_wheel(true)
+                app.switches.loss(now)
+                sensor_input_lost(mut app, now)
+                app.hold.loss()
+                app.pressure = .None
+                app.ambient = .None
+            },
+        },
+        .Revolution { count, ticks } => app.sensors.revolution(now, count, ticks, app.wheel.mm),
+        .Light(on) => {
+            app.light = on
+            app.edits.day = .Some(on)
+            app.deferred.day = false
+        },
+        .DisplayMode(mode) => if app.display_mode != mode {
+            app.display_mode = mode
+            app.edits.display = .Some(mode)
+        },
+        .AutoLap(choice) => {
+            if choice is .Every(km) && (km == 0 || km > 100) { return .Button(.Tick) }
+            app.auto_lap = choice
+            app.edits.auto_lap = .Some(choice)
+        },
+        .Automatic(on) => {
+            app.automatic = on
+            app.edits.auto_pause = .Some(on)
+        },
+        .Sounds(on) => {
+            app.sounds = on
+            app.edits.sounds = .Some(on)
+        },
+        .AlertSettings(limits) => if limits.valid() && app.limits != limits {
+            app.limits = limits
+            app.edits.alerts = .Some(limits)
+        },
+        .Clock(ms) => set_clock(mut app, now, ms),
+        .Tick => {},
+    }
+    .Button(.Tick)
+}
+
+priv fn sample_now(app: App, elevation: Elevation) -> vana.record.Sample {
+    let point = vana.record.Sample {
+        battery_percent: app.battery(),
+        heart_bpm: app.heart(),
+        cadence_tenths: cadence_tenths(app),
+        power_watts: app.power(),
+    }
+    if pressure_at(app, app.last_ms).is_some() {
+        point.altitude = elevation.metrics.recorded_altitude()
+        point.gradient_tenths = elevation.metrics.gradient_tenths
+    }
+    point.utc_ms = app.utc(app.last_ms)
+    if app.motion() is .Measured(_, speed) { point.speed_mm_s = .Some(speed) }
+    if app.sensors.position(app.last_ms) is .Some(pos) { point.location_e7 = .Some((pos.lat_e7, pos.lon_e7)) }
+    point
+}
+
+priv const NO_WORKOUT: vana.workout.Workout = vana.workout.Workout.new()
+
+pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
+    needs { Storage } fails { MediaError } {
+    app.last_ms = std.num.max(now, app.last_ms)
+    app.notices.announcement = boot_announcement(app, app.last_ms)
+    match app.summary().phase {
+        .Recording | .Paused | .AutoPaused => app.controls.activity(app.last_ms),
+        _ => {},
+    }
+    let gesture = app.dispatch(app.last_ms, event)
+    take_radar(mut app)
+    if app.format_locked() { return .None }
+    if app.journal.blocked() {
+        if app.summary().phase == .Home && ride_action(gesture) == .Act {
+            app.notices.announcement = .Shown(app.last_ms, .StorageNotReady)
+        }
+        fail .Uncertain
+    }
+    let before = app.ride.summary()
+    let phase = before.phase
+    let steps_before = app.training.stats().steps_done
+    let action = if event == .Switch(.Press(.Move)) {
+        move_press(mut app, gesture, phase)
+    } else { page_input(mut app, gesture, phase) }
+    let next = app.ride.clone()
+    let motion = app.motion()
+    let mark = next.step(app.last_ms, action, motion, app.automatic, app.journal.writer.stop_sample())
+    let elevation = app.elevation.clone()
+    let interval = step_elevation(mut elevation, app, next.summary(), motion, mark)
+    let result = record(mut app, mut next, mark, elevation, interval) catch {
+        error => {
+            app.fault = .Some(error)
+            if mark == .Some(.Start) { app.notices.announcement = .Shown(app.last_ms, .StorageNotReady) }
+            fail error
+        }
+    }
+    if result == .Exhausted {
+        next.exhausted()
+        app.fault = .Some(.Full)
+        mark = .None
+    } else if mark.is_some() { app.fault = .None }
+    if result == .Moved && next.summary().phase == .Recording { next.begin_segment() }
+    if mark == .Some(.Start) { reset_metrics(mut app) }
+    if interval is .Some(step) { count_step(mut app, step) }
+    if mark == .Some(.Start) || mark == .Some(.Resume) || result == .Moved { begin_interval(mut app, elevation) }
+    app.elevation = elevation
+    app.ride = next
+    observe_track(mut app, motion, mark)
+    settle_pages(mut app, phase, mark, gesture)
+    follow(mut app, mark, gesture)
+    apply_workout_ui(mut app, steps_before)
+    if mark == .Some(.Start) { app.history = .None }
+    if mark == .Some(.Finish) { app.history = keep_workout(app) }
+    if mark == .Some(.Finish) || result == .Exhausted { finish_picture(mut app) }
+    let after = app.summary().phase
+    settle_wheel(mut app, after)
+    if skips_today(app) {
+        app.battery.tick(app.last_ms, after, NO_WORKOUT)
+    } else {
+        app.battery.tick(app.last_ms, after, app.training)
+    }
+    update_alerts(mut app, mark)
+    update_notices(mut app.notices, app.last_ms, .{
+        before, after: app.summary(), mark, action, power_w: app.power(),
+        workout_lap: app.training.stats().steps_done > steps_before,
+    }, app.journal)
+    mark
+}

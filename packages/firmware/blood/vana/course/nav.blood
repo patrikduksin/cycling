@@ -1,0 +1,273 @@
+namespace vana.course
+
+priv const NAV_OFF_M: f32 = 40.0
+priv const NAV_ON_M: f32 = 25.0
+priv const NAV_CONFIRM_MS: u64 = 5000
+priv const NAV_LOST_MS: u64 = 5000
+priv const NAV_REMIND_MS: u64 = 15000
+priv const NAV_ARRIVED_CHIME_MS: u64 = 10000
+priv const NAV_WINDOW_MM: u32 = 300_000
+priv const NAV_GRACE_MM: u32 = 40_000
+priv const NAV_DENSE_S: u32 = 25
+priv const NAV_BEEP_MM: u32 = 30_000
+priv const NAV_REWIND_MM: u32 = 30_000
+priv const NAV_MISSED_MM: u32 = 60_000
+
+@derive(Copy)
+priv enum Observed { Joined(MatchedFix), Fix(MatchedFix), Arrived(u64), Lost }
+
+@derive(Copy)
+priv struct MatchedFix {
+    priv taken_loop_ms: u64,
+    priv along_mm: u32,
+    priv to_end_mm: u32,
+    priv off_m: f32,
+    priv here: Point,
+    priv forward: bool,
+    priv speed_mm_s: Option<u32>,
+    priv paused: bool,
+}
+
+@derive(Copy, Eq, Show)
+pub enum NavEvent { Following, TurnSoon, TurnNow, OffCourse, StillOff, OnCourse, Arrived }
+
+@derive(Copy)
+priv enum NavPlace { On, Leaving(u64, Spot), Off(NavOff) }
+
+@derive(Copy)
+priv struct NavOff {
+    priv since_ms: u64,
+    priv junction: Spot,
+    priv reminded: bool = false,
+    priv paused_since_sound: bool = false,
+}
+
+priv struct Navigator {
+    priv cursor: u64 = 0,
+    priv furthest_mm: u32 = 0,
+    priv banner: Option<u64> = .None,
+    priv sounded: u64 = 0,
+    priv beeped: u64 = 0,
+    priv place: NavPlace = .On,
+    priv last: Option<MatchedFix> = .None,
+    priv arrived_ms: Option<u64> = .None,
+    priv lost: bool = false,
+    priv pending: Option<NavRaised> = .None,
+}
+
+@derive(Copy)
+priv struct NavRaised {
+    priv event: NavEvent,
+    priv start_mm: u32,
+}
+
+priv fn NavRaised.rank(r: NavRaised) -> u8 {
+    match r.event {
+        .OffCourse => 4,
+        .Following | .OnCourse => 3,
+        .StillOff => 2,
+        .TurnNow => 1,
+        .TurnSoon | .Arrived => 0,
+    }
+}
+
+@derive(Copy)
+priv struct NavDue {
+    priv first: Option<NavRaised> = .None,
+    priv second: Option<NavRaised> = .None,
+}
+
+priv fn NavDue.raise(mut d: NavDue, event: NavEvent, start_mm: u32 = 0) {
+    let r = NavRaised { event, start_mm }
+    if d.first is .Some(first) && first.rank() >= r.rank() {
+        if d.second is .Some(second) && second.rank() >= r.rank() { return }
+        d.second = .Some(r)
+    } else {
+        d.second = d.first
+        d.first = .Some(r)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn nav_step(mut n: Navigator, observed: Observed, turns: [Turn], line: [Vertex]) -> Option<NavEvent> {
+    let parked = n.pending
+    n.pending = .None
+    let due = NavDue {}
+    let fix = match observed {
+        .Arrived(now) => {
+            if n.arrived_ms.is_some() { return .None }
+            n.arrived_ms = .Some(now)
+            return .Some(.Arrived)
+        }
+        .Lost => {
+            n.lost = true
+            if n.place is .Leaving(_, _) { n.place = .On }
+            return .None
+        }
+        .Joined(f) => {
+            n = Navigator {}
+            due.raise(.Following)
+            f
+        }
+        .Fix(f) => f,
+    }
+    n.lost = false
+    n.update_place(fix, turns, line, mut due)
+    if n.place is .On { n.follow_turns(fix, turns, mut due) }
+    n.last = .Some(fix)
+    if parked is .Some(r) && n.due(r, turns) { due.raise(r.event, r.start_mm) }
+    n.pending = due.second
+    if due.first is .Some(r) { return .Some(r.event) }
+    .None
+}
+
+priv fn Navigator.update_place(mut n: Navigator, fix: MatchedFix, turns: [Turn], line: [Vertex], mut due: NavDue) {
+    let now = fix.taken_loop_ms
+    match n.place {
+        .On => {
+            if fix.off_m > NAV_OFF_M && !fix.paused {
+                let junction = n.junction(turns, line, fix.along_mm)
+                n.place = .Leaving(now, junction)
+            }
+        }
+        .Leaving(since, junction) => {
+            if fix.paused || fix.off_m <= NAV_OFF_M {
+                n.place = .On
+            } else if n.last is .Some(last) && now.saturating_sub(last.taken_loop_ms) > NAV_LOST_MS {
+                n.place = .Leaving(now, junction)
+            } else if now.saturating_sub(since) >= NAV_CONFIRM_MS {
+                due.raise(.OffCourse)
+                n.place = .Off(.{ since_ms: now, junction })
+            }
+        }
+        .Off(off) => {
+            if fix.off_m <= NAV_ON_M && fix.forward {
+                due.raise(.OnCourse)
+                n.place = .On
+            } else if !off.reminded && now.saturating_sub(off.since_ms) >= NAV_REMIND_MS && !fix.paused {
+                due.raise(.StillOff)
+                n.place = .Off(.{ since_ms: off.since_ms, junction: off.junction, reminded: true })
+            } else if fix.paused {
+                let paused = off
+                paused.paused_since_sound = true
+                n.place = .Off(paused)
+            }
+        }
+    }
+}
+
+priv fn Navigator.junction(n: Navigator, turns: [Turn], line: [Vertex], along_mm: u32) -> Spot {
+    let left = if n.last is .Some(last) { last.along_mm } else { along_mm }
+    let at = left
+    let best = NAV_MISSED_MM
+    if nav_next(n, turns) is .Some(next) {
+        let turn = turns[next.index]
+        let gap = (turn.start_mm.to_i64() - left.to_i64()).abs().to_u32()
+        if gap <= best {
+            at = nav_corner(turn)
+            best = gap
+        }
+    }
+    if n.cursor > 0 && n.cursor <= turns.len() {
+        let turn = turns[n.cursor - 1]
+        if (turn.start_mm.to_i64() - left.to_i64()).abs().to_u32() <= best { at = nav_corner(turn) }
+    }
+    nav_spot(line, at)
+}
+
+@derive(Copy)
+priv struct NavNext { priv index: u64, priv glyph: Glyph, priv unblocked: bool }
+
+priv fn nav_next(n: Navigator, turns: [Turn]) -> Option<NavNext> {
+    let unblocked = true
+    for index in n.cursor..turns.len() {
+        let turn = turns[index]
+        if turn.kind is .Some(kind) { return .Some(.{ index, glyph: nav_glyph(kind), unblocked }) }
+        if turn.cornered { unblocked = false }
+    }
+    .None
+}
+
+priv fn NavNext.within(next: NavNext, turns: [Turn], here: u32, limit: u32) -> bool {
+    let start = turns[next.index].start_mm
+    next.unblocked && start >= here && start - here <= limit
+}
+
+priv fn Navigator.open_banner(n: Navigator, turns: [Turn], next: Option<NavNext>, speed: Option<u32>) -> Option<u64> {
+    if n.banner is .Some(k) {
+        if next is .Some(t) && t.index == k { return .Some(k) }
+        if k < n.cursor {
+            let passed = turns[k]
+            if next is .Some(t) && t.unblocked && speed is .Some(v) {
+                let gap = turns[t.index].start_mm.saturating_sub(passed.end_mm)
+                if gap < v.saturating_mul(NAV_DENSE_S) { return .Some(t.index) }
+            }
+            if n.furthest_mm < passed.end_mm.saturating_add(NAV_GRACE_MM) { return .Some(k) }
+        }
+    }
+    if next is .Some(t) && t.within(turns, n.furthest_mm, NAV_WINDOW_MM) { return .Some(t.index) }
+    .None
+}
+
+priv fn Navigator.follow_turns(mut n: Navigator, fix: MatchedFix, turns: [Turn], mut due: NavDue) {
+    if !fix.forward {
+        n.banner = .None
+        return
+    }
+    if fix.along_mm.saturating_add(NAV_REWIND_MM) < n.furthest_mm {
+        n.cursor = 0
+        n.banner = .None
+        n.sounded = 0
+        n.beeped = 0
+        n.furthest_mm = fix.along_mm
+    }
+    n.furthest_mm = std.num.max(n.furthest_mm, fix.along_mm)
+    let past = n.furthest_mm.saturating_add((HALF_CHORD_M * 1000.0).to_u32_sat())
+    while n.cursor < turns.len() && turns[n.cursor].end_mm <= past { n.cursor += 1 }
+    let next = nav_next(n, turns)
+    let was_open = n.banner.is_some()
+    n.banner = n.open_banner(turns, next, fix.speed_mm_s)
+    let .Some(k) = n.banner else { return }
+    if !was_open && n.sounded <= k { due.raise(.TurnSoon, turns[k].start_mm) }
+    n.sounded = std.num.max(n.sounded, k + 1)
+    if next is .Some(t) && n.beeped <= t.index && t.within(turns, n.furthest_mm, NAV_BEEP_MM) {
+        n.beeped = t.index + 1
+        due.raise(.TurnNow, turns[t.index].start_mm)
+    }
+}
+
+priv fn Navigator.due(n: Navigator, r: NavRaised, turns: [Turn]) -> bool {
+    match r.event {
+        .Following | .OnCourse => n.place is .On,
+        .OffCourse | .StillOff => n.place is .Off(off) && !off.paused_since_sound,
+        .TurnSoon => n.banner is .Some(k) && k < turns.len() && turns[k].start_mm == r.start_mm && n.beeped <= k,
+        .TurnNow => n.banner.is_some() && nav_next(n, turns) is .Some(t)
+            && turns[t.index].start_mm == r.start_mm && n.beeped == t.index + 1,
+        .Arrived => false,
+    }
+}
+
+priv fn nav_still_due(n: Navigator, cue: NavEvent, turns: [Turn], now_ms: u64) -> bool {
+    let count = match cue {
+        .Arrived => return n.arrived_ms is .Some(at) && now_ms < at.saturating_add(NAV_ARRIVED_CHIME_MS),
+        .TurnSoon => n.sounded,
+        .TurnNow => n.beeped,
+        .Following | .OnCourse | .OffCourse | .StillOff => return n.due(.{ event: cue, start_mm: 0 }, turns),
+    }
+    if count == 0 || count > turns.len() { return false }
+    n.due(.{ event: cue, start_mm: turns[count - 1].start_mm }, turns)
+}
+
+priv fn nav_passed(n: Navigator) -> u64 {
+    let keep = n.cursor.saturating_sub(1)
+    if n.banner is .Some(k) { return std.num.min(k, keep) }
+    keep
+}
+
+priv fn nav_forget(mut n: Navigator, count: u64) {
+    let drop = std.num.min(count, nav_passed(n))
+    n.cursor -= drop
+    if n.banner is .Some(k) { n.banner = .Some(k - drop) }
+    n.sounded = n.sounded.saturating_sub(drop)
+    n.beeped = n.beeped.saturating_sub(drop)
+}

@@ -1,0 +1,468 @@
+namespace vana.wifi
+
+test "observations partition valid networks across auth, rssi and channel buckets atomically" {
+    let a = Summary {}
+    assert observe(mut a, .{ channel: 1, rssi: -60, auth: .Open })
+    assert observe(mut a, .{ channel: 6, rssi: -61, auth: .Wpa2 })
+    assert observe(mut a, .{ channel: 11, rssi: -75, auth: .Wpa3 })
+    assert observe(mut a, .{ channel: 13, rssi: -76, auth: .Other })
+    assert observe(mut a, .{ channel: 2, rssi: 20, auth: .Other })
+    assert observe(mut a, .{ channel: 14, rssi: -127, auth: .Other })
+
+    assert a.valid == 6
+    assert a.open == 1 && a.wpa2 == 1 && a.wpa3 == 1 && a.other_auth == 3
+    assert a.strong == 2 && a.medium == 2 && a.weak == 2
+    assert a.ch1 == 1 && a.ch6 == 1 && a.ch11 == 1 && a.ch_other == 3
+
+    let before = a
+    assert !observe(mut a, .{ channel: 0, rssi: -50, auth: .Open })
+    assert !observe(mut a, .{ channel: 15, rssi: -50, auth: .Open })
+    assert !observe(mut a, .{ channel: 6, rssi: -128, auth: .Open })
+    assert !observe(mut a, .{ channel: 6, rssi: 21, auth: .Open })
+    assert a == before
+}
+
+@derive(Copy)
+priv struct Driver {
+    priv setup: [Setup; 12] = [.EventLoop; 12],
+    priv steps: u64 = 0,
+    priv fail_at: Option<Setup> = .None,
+    priv event: Event = .None,
+    priv start: Start = .Started,
+    priv scans: u32 = 0,
+    priv pending: bool = false,
+    priv stopping: bool = false,
+    priv overlap: bool = false,
+    priv cancel_fails: bool = false,
+    priv clear_fails: bool = false,
+    priv count_fails: bool = false,
+    priv read_fails: bool = false,
+    priv remaining: u32 = 0,
+    priv invalid: bool = false,
+    priv reads: u32 = 0,
+    priv clears: u32 = 0,
+    priv joins: u8 = 0,
+    priv checked: u8 = 0,
+    priv cleared: u8 = 0,
+    priv ap: bool = false,
+    priv ap_fails: bool = false,
+    priv restore_fails: bool = false,
+    priv configured: bool = false,
+    priv has_address: bool = false,
+    priv signal: Option<i8> = .Some(-63),
+    priv stop_fails: bool = false,
+    priv forget_fails: bool = false,
+    priv connect_fails: bool = false,
+    priv install_fails: bool = false,
+    priv temporary: bool = false,
+}
+
+priv service Control {
+    fn snapshot() -> Driver;
+    fn set(driver: Driver);
+    fn send(event: Event, count: u32);
+}
+
+priv layer Bench: Radio, Access, Control {
+    let state: std.sync.Mutex<Driver> = std.sync.Mutex.new(Driver {})
+
+    fn snapshot() -> Driver { state.with { mut d => d } }
+    fn set(driver: Driver) { state.with { mut d => d = driver } }
+    fn send(event: Event, count: u32) {
+        state.with { mut d =>
+            d.event = event
+            d.remaining = count
+        }
+    }
+
+    fn setup(step: Setup) -> bool {
+        state.with { mut d =>
+            if d.steps < d.setup.len() { d.setup[d.steps] = step }
+            d.steps += 1
+            d.fail_at != .Some(step)
+        }
+    }
+    fn event() -> Event {
+        state.with { mut d =>
+            let e = d.event
+            d.event = .None
+            if e is .Done || e is .Failed || e is .Stopped { d.pending = false }
+            if (e is .Stopped && !d.ap) || (e is .ApStopped && d.ap) {
+                d.stopping = false
+                d.has_address = false
+            }
+            e
+        }
+    }
+    fn scan(dwell_ms: u32) -> Start {
+        assert dwell_ms == 250
+        state.with { mut d =>
+            if d.pending || d.stopping || d.remaining > 0 || (d.configured && !d.has_address) { d.overlap = true }
+            if d.start is .Started {
+                d.pending = true
+                d.scans += 1
+            }
+            d.start
+        }
+    }
+    fn cancel() -> bool { state.with { mut d => !d.cancel_fails } }
+    fn stop() -> bool {
+        state.with { mut d =>
+            if !d.stop_fails { d.stopping = true }
+            !d.stop_fails
+        }
+    }
+    fn install(ssid: [u8], password: [u8], wpa3: bool) -> bool {
+        state.with { mut d =>
+            if d.ap || d.pending || d.stopping || d.configured { d.overlap = true }
+            d.temporary = ssid == b"guest" && password == b"synthetic" && wpa3
+            d.configured = d.temporary || (ssid == b"stored" && password == b"test-only" && !wpa3)
+            d.configured && !d.install_fails
+        }
+    }
+    fn connect(_automatic: bool) -> bool {
+        state.with { mut d =>
+            if !d.configured || d.pending || d.stopping { d.overlap = true }
+            d.joins += 1
+            !d.connect_fails
+        }
+    }
+    fn rssi() -> Option<i32> { state.with { mut d => d.signal.map { move dbm => dbm.to_i32() } } }
+    fn address(ap: bool) -> Option<[u8; 4]> {
+        state.with { mut d =>
+            d.checked += 1
+            if !d.has_address || ap != d.ap { return .None }
+            if ap { .Some([192, 168, 4, 1]) } else { .Some([10, 0, 0, 2]) }
+        }
+    }
+    fn ap_mode() -> bool {
+        state.with { mut d =>
+            if d.pending || d.stopping || d.configured || d.ap { d.overlap = true }
+            d.ap = true
+            true
+        }
+    }
+    fn configure_ap(ssid: [u8], password: [u8]) -> bool {
+        state.with { mut d => d.ap && !d.ap_fails && ssid == b"session" && password == b"one-time" }
+    }
+    fn restore() -> bool {
+        state.with { mut d =>
+            if !d.ap || d.stopping { d.overlap = true }
+            if d.restore_fails { return false }
+            d.ap = false
+            true
+        }
+    }
+    fn forget() -> bool {
+        state.with { mut d =>
+            if d.stopping { d.overlap = true }
+            d.cleared += 1
+            if !d.forget_fails { d.configured = false }
+            !d.forget_fails
+        }
+    }
+    fn count() -> Option<u32> {
+        state.with { mut d =>
+            if d.count_fails { .None } else { .Some(d.remaining) }
+        }
+    }
+    fn read(mut ssid: [u8]) -> Option<Observation> {
+        let first = state.with { mut d => d.scans == 1 }
+        let _ = std.slice.copy_bytes(mut ssid, if first { "First" } else { "Next" })
+        state.with { mut d =>
+            if d.read_fails || d.remaining == 0 { return .None }
+            d.reads += 1
+            d.remaining -= 1
+            let channel: u8 = if d.invalid { 0 } else if d.scans == 1 { 1 } else { 6 }
+            .Some(Observation { channel, rssi: -50, auth: .Wpa2 })
+        }
+    }
+    fn clear() -> bool {
+        state.with { mut d =>
+            d.clears += 1
+            if d.clear_fails { return false }
+            d.remaining = 0
+            true
+        }
+    }
+}
+
+priv fn scanning() -> Scan needs { Radio, Control } {
+    let s = Scan.new()
+    assert s.command("WIFI SCAN", 0).status == "OK"
+    Control.send(.Started, 0)
+    s.poll(1)
+    assert s.status().phase == .Scanning
+    s
+}
+
+test "only explicit discovery initializes the station, retry resumes at the failed step" {
+    provide { Bench } {
+        let s = Scan.new()
+        s.poll(5000)
+        assert s.command("WIFI STATUS", 5000).data.contains("passive=idle fault=none backpressure=clear")
+        assert s.command("WIFI CANCEL", 5000).status == "OK"
+        for text in ["WIFI CONFIG", "WIFI CONNECT", "WIFI DISCONNECT", "WIFI FORGET", "WIFI NETWORKS"] {
+            assert s.command(text, 5000).status == "UNKNOWN"
+        }
+        assert Control.snapshot().steps == 0
+        Control.set(.{ fail_at: .Some(.Ram) })
+        assert s.command("WIFI SCAN", 5000).status == "ERROR"
+        assert s.status().fault == .RadioError
+        let d = Control.snapshot()
+        d.fail_at = .None
+        d.start = .Busy
+        Control.set(d)
+        assert s.command("WIFI SCAN", 5001).status == "OK"
+        let setup = Control.snapshot()
+        let expected: [Setup; 10] = [.Network, .EventLoop, .Init, .Ram, .Ram, .Station, .Interface, .Handlers, .Listen, .Start]
+        assert setup.steps == expected.len()
+        for i in 0..setup.steps { assert setup.setup[i] == expected[i] }
+        assert s.command("WIFI SCAN", 5002).status == "BUSY"
+        Control.send(.Started, 0)
+        s.poll(5003)
+        assert s.status().phase == .Starting
+        let ready = Control.snapshot()
+        ready.start = .Started
+        Control.set(ready)
+        s.poll(5004)
+        assert s.status().phase == .Scanning
+        assert Control.snapshot().scans == 1
+    }
+}
+
+test "cancel during startup prevents a later scan and the startup deadline is bounded" {
+    provide { Bench } {
+        let s = Scan.new()
+        assert s.command("WIFI SCAN", 0).data.contains("passive=starting")
+        assert s.command("WIFI CANCEL", 1).data.contains("passive=cancelled")
+        s.poll(3000)
+        assert Control.snapshot().scans == 0
+        assert s.command("WIFI SCAN", 3000).status == "OK"
+        s.poll(4999)
+        assert s.status().phase == .Starting && s.status().retries > 0
+        s.poll(5000)
+        assert s.status().fault == .StartTimeout && Control.snapshot().stopping
+        assert s.command("WIFI SCAN", 5001).data.contains("passive=starting")
+        Control.send(.Started, 0)
+        s.poll(5002)
+        assert Control.snapshot().scans == 0
+        Control.send(.Stopped, 0)
+        s.poll(5003)
+        Control.send(.Started, 0)
+        s.poll(5004)
+        assert s.status().phase == .Scanning && !Control.snapshot().overlap
+        s.poll(17004)
+        assert s.status().fault == .ScanTimeout
+        Control.send(.Failed, 5)
+        s.poll(17005)
+        assert Control.snapshot().remaining == 0 && s.status().fault == .ScanTimeout
+    }
+}
+
+test "pull four per poll, clear the capped tail and reset the next snapshot" {
+    provide { Bench } {
+        let s = scanning()
+        Control.send(.Done, 39)
+        for i in 1..=9 {
+            s.poll(i + 1)
+            assert s.status().reports.to_u64() == i * 4
+            assert s.status().phase == .Scanning
+        }
+        s.poll(11)
+        assert s.command("WIFI STATUS", 12).data == "passive=done fault=none backpressure=clear reports=39 dropped=0 invalid=0 valid=39 open=0 wpa2=39 wpa3=0 other=0 strong=39 mid=0 weak=0 ch1=39 ch6=0 ch11=0 ch_other=0"
+        assert s.command("WIFI SCAN", 20).status == "OK"
+        assert s.status().reports == 0 && s.status().summary.valid == 0
+        Control.send(.Done, 300)
+        for i in 0..64 { s.poll(21 + i) }
+        let st = s.status()
+        assert st.phase == .Done && st.reports == 256 && st.drops == 44
+        assert st.summary.ch6 == 256 && st.backpressure == .Saturated
+        let end = Control.snapshot()
+        assert end.reads == 295 && end.clears == 2 && end.remaining == 0
+        assert s.command("WIFI SCAN", 90).status == "OK"
+        Control.send(.Done, 0)
+        s.poll(91)
+        assert s.status().phase == .Done && s.status().backpressure == .Clear
+    }
+}
+
+test "cancel fences the old completion even when the caller restarts immediately" {
+    provide { Bench } {
+        let s = scanning()
+        assert s.command("WIFI CANCEL", 2).status == "OK"
+        assert s.command("WIFI SCAN", 2).data.contains("passive=starting")
+        s.poll(501)
+        assert Control.snapshot().scans == 1
+        Control.send(.Done, 39)
+        s.poll(502)
+        assert s.status().phase == .Scanning && Control.snapshot().scans == 2
+        Control.send(.Done, 6)
+        s.poll(503)
+        assert s.status().summary.ch6 == 4 && s.status().summary.ch1 == 0
+        assert s.command("WIFI CANCEL", 504).status == "OK"
+        let d = Control.snapshot()
+        assert !d.overlap && d.remaining == 0 && d.reads == 4 && d.clears == 2
+        assert s.command("WIFI SCAN", 504).data.contains("passive=scanning")
+        assert s.status().reports == 0
+    }
+}
+
+test "a missing cancel completion requires a station stop and fresh start" {
+    provide { Bench } {
+        let s = scanning()
+        let _ = s.command("WIFI CANCEL", 2)
+        let _ = s.command("WIFI SCAN", 3)
+        s.poll(502)
+        assert Control.snapshot().stopping
+        Control.send(.Done, 0)
+        s.poll(503)
+        assert s.status().phase == .Starting && Control.snapshot().scans == 1
+        Control.send(.Stopped, 0)
+        s.poll(504)
+        assert s.status().phase == .Starting && Control.snapshot().scans == 1
+        Control.send(.Started, 0)
+        s.poll(505)
+        assert s.status().phase == .Scanning && !Control.snapshot().overlap
+        Control.send(.Stopped, 0)
+        s.poll(506)
+        assert s.status().fault == .RadioError
+        assert s.command("WIFI SCAN", 507).data.contains("passive=starting")
+    }
+}
+
+test "scan failures clear driver memory and failed cleanup blocks reuse" {
+    provide { Bench } {
+        let s = scanning()
+        Control.send(.Failed, 5)
+        s.poll(2)
+        assert s.status().fault == .RadioError && Control.snapshot().remaining == 0
+        for i in 0..2 {
+            assert s.command("WIFI SCAN", 3).status == "OK"
+            let d = Control.snapshot()
+            d.count_fails = i == 0
+            d.read_fails = i == 1
+            Control.set(d)
+            Control.send(.Done, 9)
+            s.poll(4)
+            assert s.status().fault == .RadioError && Control.snapshot().remaining == 0
+        }
+        let d = Control.snapshot()
+        d.read_fails = false
+        d.clear_fails = true
+        Control.set(d)
+        let _ = s.command("WIFI SCAN", 5)
+        Control.send(.Done, 0)
+        s.poll(6)
+        assert s.status().fault == .RadioError
+        assert s.command("WIFI SCAN", 7).data.contains("passive=recovering")
+        s.poll(1007)
+        assert s.status().fault == .CancelError && Control.snapshot().scans == 4
+        let retry = Control.snapshot()
+        retry.clear_fails = false
+        retry.cancel_fails = true
+        Control.set(retry)
+        let _ = s.command("WIFI SCAN", 1008)
+        assert s.command("WIFI CANCEL", 1009).status == "ERROR"
+        assert s.status().phase == .Scanning && s.status().fault == .CancelError
+        Control.send(.Done, 2)
+        s.poll(1010)
+        assert s.status().phase == .Done && s.status().fault == .None
+    }
+}
+
+test "the grace period allows bounded draining but cannot extend a scan forever" {
+    provide { Bench } {
+        let s = scanning()
+        Control.send(.Done, 12)
+        s.poll(12001)
+        assert s.status().phase == .Scanning && s.status().reports == 4
+        s.poll(14001)
+        assert s.status().fault == .ScanTimeout && Control.snapshot().remaining == 0
+    }
+}
+
+test "a refused clear preserves the drain bound and blocks a second scan" {
+    provide { Bench } {
+        let s = scanning()
+        Control.send(.Done, 5)
+        s.poll(2)
+        let d = Control.snapshot()
+        d.clear_fails = true
+        Control.set(d)
+        assert s.command("WIFI CANCEL", 3).status == "ERROR"
+        assert s.command("WIFI SCAN", 3).status == "BUSY"
+        d.clear_fails = false
+        Control.set(d)
+        s.poll(4)
+        assert s.status().phase == .Done && s.status().reports == 5
+    }
+}
+
+test "a failed fallback stops polling until an explicit retry can settle the old scan" {
+    provide { Bench } {
+        let s = scanning()
+        let _ = s.command("WIFI CANCEL", 2)
+        let d = Control.snapshot()
+        d.clear_fails = true
+        Control.set(d)
+        s.poll(502)
+        s.poll(503)
+        assert s.status().fault == .RadioError && Control.snapshot().clears == 1
+        d.clear_fails = false
+        Control.set(d)
+        Control.send(.Failed, 4)
+        assert s.command("WIFI SCAN", 504).data.contains("passive=scanning")
+        assert !Control.snapshot().overlap
+    }
+}
+
+priv fn report(mut s: Scan, name: [u8], rssi: i32, auth: Auth = .Wpa2) {
+    let ssid: [u8; 32] = [0; 32]
+    let _ = std.slice.copy_bytes(mut ssid, name)
+    keep(mut s.found, ssid, .{ channel: 6, rssi, auth })
+}
+
+test "only eight strongest distinct names survive, with security from the strongest report" {
+    let s = Scan { phase: .Done }
+    report(mut s, "", -1)
+    report(mut s, [255], -2)
+    assert s.networks() == "[]"
+    for i in 0..9 { report(mut s, [65 + i.to_u8()], -80 + i.to_i32()) }
+    report(mut s, "B", -20, .Open)
+    report(mut s, "B", -30)
+    report(mut s, "J", -99)
+    let names = "BIHGFEDC"
+    for i in 0..8 {
+        assert s.found[i].ssid[0] == names.byte(i)
+        assert s.found[i].secure == (i != 0)
+    }
+}
+
+test "full length and escaped UTF-8 names serialize as JSON" {
+    let s = Scan { phase: .Done }
+    report(mut s, "01234567890123456789012345678901", -127)
+    report(mut s, "café\"\\\n", -25, .Open)
+    assert s.networks() == "[{\"ssid\":\"café\\\"\\\\\\n\",\"rssi\":-25,\"secure\":false},{\"ssid\":\"01234567890123456789012345678901\",\"rssi\":-127,\"secure\":true}]"
+}
+
+test "only completed scans expose names and console replies remain anonymous" {
+    provide { Bench } {
+        let s = scanning()
+        Control.send(.Done, 5)
+        s.poll(2)
+        assert s.active() && s.networks() == "[]"
+        s.poll(3)
+        assert !s.active() && s.networks().contains("First")
+        assert !s.command("WIFI STATUS", 4).data.contains("First")
+        assert s.command("WIFI SCAN", 5).status == "OK"
+        assert s.active() && s.networks() == "[]"
+        let d = Control.snapshot()
+        d.clear_fails = true
+        Control.set(d)
+        Control.send(.Done, 1)
+        s.poll(6)
+        assert s.status().phase == .Failed && s.networks() == "[]"
+        assert !s.command("WIFI STATUS", 7).data.contains("Next")
+    }
+}

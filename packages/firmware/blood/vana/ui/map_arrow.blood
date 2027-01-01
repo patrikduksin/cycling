@@ -1,0 +1,58 @@
+namespace vana.ui
+
+priv fn turn_arrow(mut frame: MapFrame, c: Projection, course: vana.course.Course,
+                   place: vana.course.Placement, start: vana.course.RouteStart,
+                   turn: (f32, f32), remaining: f32) {
+    let rider = projected(c, start.point)
+    let stop = start.remaining - 4000.0
+    let path = start
+    let from = rider
+    let walked = 0.0f32
+    while course.advance(place, mut path, stop) {
+        if path.remaining <= remaining {
+            let base = walked + separation(from, turn)
+            let begin = (base - (separation(rider, turn) / 4.0).min(10.0)).max(0.0)
+            frame.shaft_along(c, course, place, start, begin, stop)
+            return
+        }
+        let p = projected(c, path.point)
+        walked += separation(from, p)
+        from = p
+    }
+}
+
+priv fn shaft_point(from: (f32, f32), p: (f32, f32), length: f32, along: f32) -> (f32, f32) {
+    let t = (along / length.max(0.001)).clamp(0.0, 1.0)
+    (from.0 + t * (p.0 - from.0), from.1 + t * (p.1 - from.1))
+}
+
+priv fn MapFrame.shaft_along(mut frame: MapFrame, c: Projection, course: vana.course.Course,
+                             place: vana.course.Placement, start: vana.course.RouteStart,
+                             begin: f32, stop: f32) {
+    let path = start
+    let from = projected(c, start.point)
+    let walked = 0.0f32
+    let end = begin + 26.0
+    let direction: Option<(f32, f32)> = .None
+    while course.advance(place, mut path, stop) {
+        let p = projected(c, path.point)
+        let length = separation(from, p)
+        if walked + length >= begin {
+            let a = if frame.shaft.is_empty() { shaft_point(from, p, length, begin - walked) } else { from }
+            let b = if walked + length >= end { shaft_point(from, p, length, end - walked) } else { p }
+            frame.shaft.push(map_stroke(a, b))
+            let span = separation(a, b)
+            if span >= 0.5 { direction = .Some(((b.0 - a.0) / span, (b.1 - a.1) / span)) }
+            if walked + length >= end || frame.shaft.len() == 24 { break }
+        }
+        walked += length
+        from = p
+    }
+    let .Some((ux, uy)) = direction else { frame.shaft.clear(); return }
+    let tip = frame.shaft[frame.shaft.len() - 1].b
+    frame.head = .Some([
+        (tip.0 + ux * 10.5, tip.1 + uy * 10.5),
+        (tip.0 - uy * 7.9, tip.1 + ux * 7.9),
+        (tip.0 + uy * 7.9, tip.1 - ux * 7.9),
+    ])
+}

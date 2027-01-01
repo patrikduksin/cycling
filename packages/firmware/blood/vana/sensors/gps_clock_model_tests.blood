@@ -1,0 +1,67 @@
+namespace vana.sensors
+
+@derive(Copy, Eq, Hash)
+priv struct ClockState {
+    priv clock: ReceiverClock = .{ at: 1000, at_zero_ms: 10000 },
+    priv late_run: u8 = 0,
+    priv wrong_utc: bool = false,
+}
+
+@derive(Copy, Eq, Show)
+priv enum ClockReading { Late, Jitter, OnTime, Ahead }
+
+@derive(Copy)
+priv struct ClockModel { priv ignore_gap: bool = false }
+
+impl verify.Named<ClockReading> for ClockModel {
+    fn action_name(_m: Self, reading: ClockReading) -> str { "$reading" }
+}
+
+impl verify.Model<ClockState, ClockReading> for ClockModel {
+    fn init(_m: Self, mut out: Vec<ClockState>) { out.push(.{}) }
+
+    fn actions(_m: Self, _state: ClockState, mut out: Vec<ClockReading>) {
+        out.push(.Late)
+        out.push(.Jitter)
+        out.push(.OnTime)
+        out.push(.Ahead)
+    }
+
+    fn step(m: Self, state: ClockState, reading: ClockReading) -> Option<ClockState> {
+        // At 250 ms intervals only the first, third and fifth late readings count.
+        let run: u8 = if reading == .Late { state.late_run + 1 } else { 0 }
+        let offset: u64 = match reading {
+            .Late => 9000, .Jitter => 9001, .OnTime => 10000, .Ahead => 10001,
+        }
+        let expected = if reading == .Ahead || run == 5 { offset } else { 10000 }
+        let before = state.clock
+        if m.ignore_gap { before.behind_at = 0 }
+        let assert .Some(clock) = read_clock(.Some(before), 1250, 1250 + offset)
+        let wrong_utc = clock.at != 1250 || clock.at_zero_ms != expected
+
+        clock.at = 1000
+        clock.at_zero_ms = 10000
+        clock.behind_at = clock.behind_at.saturating_sub(250)
+        .Some(.{ clock, late_run: run % 5, wrong_utc })
+    }
+
+    fn check(_m: Self, state: ClockState, mut broken: Vec<verify.FailureId>) {
+        if state.wrong_utc { broken.push(verify.FailureId.invariant("RMC", .Custom("wrong UTC"))) }
+    }
+}
+
+test "all receiver clock transitions respect jitter, spacing and confirmation resets" {
+    let model = verify.spec<ClockModel, ClockState, ClockReading>(ClockModel {})
+    let graph = model.try_explore(.{ deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 5
+}
+
+test "counting every late reading steps back too soon in a burst" {
+    let model = verify.spec<ClockModel, ClockState, ClockReading>(ClockModel { ignore_gap: true })
+    let graph = model.try_explore(.{ deadlock: true })
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert id.op == "RMC" && id.kind == .Custom("wrong UTC")
+    assert steps.len() == 3
+    for step in steps { assert step == .Late }
+}

@@ -1,0 +1,164 @@
+namespace vana.card
+
+@derive(Copy)
+priv struct StoreFile { priv slot: u64, priv id: u32 }
+
+@derive(Copy)
+priv struct Chain {
+    priv table: u32 = 0,
+    priv count: u32 = 0,
+    priv first: bool = false,
+    priv last: u32 = 0,
+    priv found: Option<u32> = .None,
+    priv records: u32 = 0,
+}
+
+@derive(Copy)
+priv struct Chunk {
+    priv sector: u32,
+    priv first: u32,
+    priv end: u32,
+    priv last: bool,
+    priv probe: u32,
+}
+
+@derive(Copy)
+priv enum StorePhase {
+    Find(u32),
+    Locate(StoreFile, Chain),
+    Read(StoreFile, Chunk),
+    End,
+}
+
+/// Keep one logical cursor. Physical chunks need not be adjacent or in file order.
+pub struct StoreReader {
+    priv name: [u8; 40] = [0; 40],
+    priv store: u64,
+    priv generation: u64,
+    priv data: u32,
+    priv width: u32,
+    priv chunks: u32,
+    priv record: u32,
+    priv phase: StorePhase = .Find(0),
+}
+
+@derive(Copy)
+pub enum StoreNext { More, Missing, Stale, Record(u64), Hole(u32, u32), End }
+
+pub fn StoreReader.open(s: StoreScan, name: [u8], first: u32, cached: Option<StoreReader>) -> StoreReader {
+    let reader = StoreReader {
+        store: s.id, generation: s.generation, data: s.data, width: s.chunk_sectors,
+        chunks: s.chunks, record: first,
+    }
+    let _ = std.slice.copy_bytes(mut reader.name, name)
+    if cached is .Some(previous) && previous.record == first && previous.name == reader.name {
+        return previous
+    }
+    reader
+}
+
+pub fn StoreReader.next_record(r: StoreReader) -> u32 { r.record }
+
+priv fn store_record(b: [u8], store: u64, file: u32, record: u32) -> bool {
+    let n = std.bytes.load_u16_le(b, 20).to_u64()
+    b[..4] == b"CSRD" && std.bytes.load_u64_le(b, 4) == store
+        && std.bytes.load_u32_le(b, 12) == file && std.bytes.load_u32_le(b, 16) == record
+        && n > 0 && n <= STORE_PAYLOAD.to_u64() && sealed(b)
+}
+
+/// At most one sector per step, including directory and chunk table lookups.
+pub fn StoreReader.step(mut r: StoreReader, s: StoreScan, mut out: [u8])
+    -> StoreNext needs { Blocks } fails { Error } {
+    if r.store != s.id || r.generation != s.generation || r.data != s.data
+        || r.width != s.chunk_sectors || r.chunks != s.chunks {
+        return .Stale
+    }
+    let b: [u8; 512] = [0; 512]
+    match r.phase {
+        .Find(k) => {
+            store_body(s, k, mut b)?
+            for i in 0..8 {
+                let .Some(entry) = store_entry(b[i * 64..i * 64 + 64])? else { continue }
+                if entry.name != r.name { continue }
+                r.phase = .Locate(.{ slot: k.to_u64() * 8 + i, id: entry.id }, .{})
+                return .More
+            }
+            if k + 1 == DIRECTORY { return .Missing }
+            r.phase = .Find(k + 1)
+        },
+        .Locate(file, pending) => {
+            let chain = pending
+            store_body(s, DIRECTORY + chain.table, mut b)?
+            let position = r.record / r.width
+            for i in 0..128 {
+                let chunk = chain.table * 128 + i.to_u32()
+                let .Some(link) = store_link(s, chunk, b[i * 4..i * 4 + 4])? else { continue }
+                if link.slot != file.slot { continue }
+                chain.count += 1
+                if link.position == 0 { chain.first = true }
+                chain.last = std.num.max(chain.last, link.position)
+                if link.position == position {
+                    chain.found = .Some(chunk)
+                    chain.records = link.records
+                }
+            }
+            chain.table += 1
+            if chain.table < s.tables {
+                r.phase = .Locate(file, chain)
+                return .More
+            }
+            if !chain.first || chain.last + 1 != chain.count { fail .Corrupt }
+            if position >= chain.count {
+                r.record = chain.count * r.width
+                r.phase = .End
+                return .End
+            }
+            let .Some(chunk) = chain.found else { fail .Corrupt }
+            let first = position * r.width
+            let last = position == chain.last
+            r.phase = .Read(file, .{
+                sector: s.data + chunk * r.width, first, last, probe: r.record,
+                end: first + (if last { r.width } else { chain.records }),
+            })
+        },
+        .Read(file, active) => {
+            let chunk = active
+            if r.record >= chunk.end {
+                if chunk.last { return .End }
+                r.record = chunk.first + r.width
+                r.phase = .Locate(file, .{})
+                return .More
+            }
+            Blocks.read(chunk.sector + (chunk.probe - chunk.first), mut b)?
+            let n = std.bytes.load_u16_le(b, 20).to_u64()
+            let valid = store_record(b, r.store, file.id, chunk.probe)
+            if valid && chunk.probe == r.record {
+                if n > out.len() { fail .Range }
+                let _ = std.slice.copy_bytes(mut out, b[22..22 + n])
+                r.record += 1
+                chunk.probe = r.record
+                r.phase = .Read(file, chunk)
+                return .Record(n)
+            }
+            // Only a later valid record or a committed non-final chunk proves loss.
+            if !valid {
+                chunk.probe += 1
+                if chunk.probe < chunk.end {
+                    r.phase = .Read(file, chunk)
+                    return .More
+                }
+                if chunk.last {
+                    chunk.probe = r.record
+                    r.phase = .Read(file, chunk)
+                    return .End
+                }
+            }
+            let from = r.record
+            r.record = chunk.probe
+            r.phase = .Read(file, chunk)
+            return .Hole(from, r.record)
+        },
+        .End => return .End,
+    }
+    .More
+}

@@ -1,0 +1,116 @@
+namespace vana.card
+
+@derive(Copy, Eq, Hash)
+priv enum ChangeFile { Create, Replace, Delete, Consume }
+
+@derive(Copy, Eq, Hash)
+priv enum FileStage {
+    Writing(ChangeFile, bool, u32),
+    Old,
+    New,
+    Unsafe,
+}
+
+@derive(Copy)
+priv struct FileCuts { priv assume_rollback: bool = false, priv omit_input: bool = false }
+
+priv fn change_file(m: FileCuts, op: ChangeFile, data: [u8]) needs { Blocks, Write } fails { FileError } {
+    match op {
+        .Create => { let _ = put_file(b"new", data)? },
+        .Replace => { let _ = put_file(b"x", data)? },
+        .Delete => file_delete(b"x")?,
+        .Consume => {
+            let assert .Ok(.Some((_, version))) = try read_versioned("x", 3)
+            let writer = file_begin(b"new", data.len().to_u32())?
+            writer.write(data)?
+            let input: Option<FileVersion> = if m.omit_input { .None } else { .Some(version) }
+            let _ = FileWriter.commit(move writer, std.hash.crc32(data), input)?
+        },
+    }
+}
+
+priv fn contents(name: str, expected: [u8]) -> bool needs { Blocks } {
+    let .Ok(.Some(bytes)) = try read_kept(name, 513) else { return false }
+    bytes.view_of() == expected
+}
+
+priv fn cut_file(m: FileCuts, op: ChangeFile, flip: bool, after: u32, cut: Cut) -> FileStage
+    needs { Blocks, Write, Probe } fails { FileError } {
+    if flip { let _ = put_file(b"keep", b"prior")? }
+    let _ = put_file(b"x", b"old")?
+    let _ = put_file(b"keep", b"untouched")?
+    let before = file_directory()?.generation
+    let writes = Probe.writes()
+    let last: u32 = if op == .Delete { 1 } else { 3 }
+    Probe.interrupt(after, cut)
+    let data: [u8; 513] = [71; 513]
+    let result = try change_file(m, op, data)
+    if cut == .Clean {
+        if result.is_err() || Probe.writes() != writes + last + 1 { return .Unsafe }
+        if after < last { return .Writing(op, flip, after + 1) }
+    } else {
+        if result.is_ok() || Probe.writes() != writes + after + 1 { return .Unsafe }
+    }
+
+    let committed = cut == .Clean || (after == last && !m.assume_rollback &&
+        (cut == .LostReply || cut == .BadReadback))
+    let dir = file_directory()?
+    if dir.generation != before + (if committed { 1 } else { 0 }) || !contents("keep", b"untouched") {
+        return .Unsafe
+    }
+    if !committed {
+        if dir.entries.len() != 2 || !contents("x", b"old") { return .Unsafe }
+        return .Old
+    }
+    let correct = match op {
+        .Create => dir.entries.len() == 3 && contents("x", b"old") && contents("new", data),
+        .Replace => dir.entries.len() == 2 && contents("x", data),
+        .Delete => dir.entries.len() == 1 && (try file_stat(b"x")) is .Err(.NotFound),
+        .Consume => dir.entries.len() == 2 && contents("new", data) && (try file_stat(b"x")) is .Err(.NotFound),
+    }
+    if correct { .New } else { .Unsafe }
+}
+
+impl verify.Named<Cut> for FileCuts {
+    fn action_name(_m: Self, cut: Cut) -> str { "$cut" }
+}
+
+impl verify.Model<FileStage, Cut> for FileCuts {
+    fn init(_m: Self, mut out: Vec<FileStage>) {
+        for op in [ChangeFile.Create, .Replace, .Delete, .Consume] {
+            for flip in [false, true] { out.push(.Writing(op, flip, 0)) }
+        }
+    }
+
+    fn actions(_m: Self, stage: FileStage, mut out: Vec<Cut>) {
+        if stage is .Writing(op, _, after) {
+            for cut in [Cut.Clean, .Cancel, .Torn, .LostReply] { out.push(cut) }
+            if op == .Delete || after >= 2 { out.push(.BadReadback) }
+        }
+    }
+
+    fn step(m: Self, stage: FileStage, cut: Cut) -> Option<FileStage> {
+        let .Writing(op, flip, after) = stage else { return .None }
+        provide { FileMedia(.{ second: 3 }) } {
+            .Some(cut_file(m, op, flip, after, cut) ?? .Unsafe)
+        }
+    }
+
+    fn check(_m: Self, stage: FileStage, mut broken: Vec<verify.FailureId>) {
+        if stage == .Unsafe {
+            broken.push(verify.FailureId.invariant("FILES", .Custom("unexpected directory after reboot")))
+        }
+    }
+}
+
+test "FILES cuts at every write of both copies expose exactly the previous or committed directory" {
+    let sound = verify.spec<FileCuts, FileStage, Cut>(FileCuts {}).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.is_exhausted() && sound.space.states_len() == 30
+    let broken = verify.spec<FileCuts, FileStage, Cut>(FileCuts { assume_rollback: true }).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = broken.verdict
+    assert steps.len() == 2 && steps[0] == .Clean && steps[1] == .LostReply
+    let stale = verify.spec<FileCuts, FileStage, Cut>(FileCuts { omit_input: true }).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps: path, .. }, .. } = stale.verdict
+    assert path.len() == 4
+}

@@ -1,0 +1,118 @@
+namespace vana.wifi
+
+@derive(Copy, Eq)
+pub enum Setup { Network, EventLoop, Init, Ram, Station, Interface, Handlers, Listen, Start }
+
+@derive(Copy, Eq)
+pub enum Event { None, Started, Stopped, Done, Failed, Joined, Left(u8), ApStarted, ApStopped }
+
+@derive(Copy, Eq)
+pub enum Start { Started, Busy, Failed }
+
+pub service Radio {
+    fn setup(step: Setup) -> bool;
+    fn event() -> Event;
+    fn rssi() -> Option<i32>;
+    fn scan(dwell_ms: u32) -> Start;
+    fn cancel() -> bool;
+    fn stop() -> bool;
+    fn count() -> Option<u32>;
+    // The caller supplies 32 zeroed bytes for the raw SSID.
+    fn read(mut ssid: [u8]) -> Option<Observation>;
+    fn clear() -> bool;
+}
+
+priv const DWELL_MS: u32 = 250
+priv const CANCEL_GRACE_MS: u64 = 500
+
+// The station outlives a command. Only one scan can own the driver's AP list.
+@derive(Copy)
+priv enum Station {
+    Setup(Setup), Starting, Ready, Scanning, Draining(u32), Cancelling(u64), Stopping,
+}
+
+// Register our listener after the SDK handlers so STOP includes netif teardown.
+priv fn prepare(mut r: Station) -> bool needs { Radio } {
+    while r is .Setup(step) {
+        if step == .Start { return true }
+        if !Radio.setup(step) { return false }
+        r = match step {
+            .Network => .Setup(.EventLoop),
+            .EventLoop => .Setup(.Init),
+            .Init => .Setup(.Ram),
+            .Ram => .Setup(.Station),
+            .Station => .Setup(.Interface),
+            .Interface => .Setup(.Handlers),
+            .Handlers => .Setup(.Listen),
+            .Listen | .Start => .Setup(.Start),
+        }
+    }
+    false
+}
+
+priv fn ready(mut r: Station) -> Start needs { Radio } {
+    if r is .Setup(_) {
+        if !prepare(mut r) || !Radio.setup(.Start) { return .Failed }
+        r = .Starting
+    }
+    if r is .Ready { .Started } else { .Busy }
+}
+
+priv fn start(mut r: Station) -> Start needs { Radio } {
+    let result = ready(mut r)
+    if result != .Started { return result }
+    let outcome = Radio.scan(DWELL_MS)
+    if outcome is .Started { r = .Scanning }
+    outcome
+}
+
+priv fn clear(mut r: Station) -> bool needs { Radio } {
+    if !Radio.clear() { return false }
+    r = .Ready
+    true
+}
+
+priv fn stop(mut r: Station) -> bool needs { Radio } {
+    if !Radio.stop() { return false }
+    r = .Stopping
+    true
+}
+
+priv fn cancel(mut r: Station, now: u64) -> bool needs { Radio } {
+    if r is .Draining(_) { return clear(mut r) }
+    if r is .Scanning {
+        if !Radio.cancel() { return false }
+        r = .Cancelling(now)
+    }
+    true
+}
+
+// SCAN_DONE has no caller token. Wait for the old completion before reuse.
+// If it never comes, require STA_STOP on the same event loop before restarting.
+priv fn settle(mut r: Station, now: u64, event: Event) -> bool needs { Radio } {
+    if r is .Setup(_) { return true }
+    if event is .Stopped {
+        let lost = r is .Scanning || r is .Draining(_)
+        r = .Setup(.Start)
+        return !lost
+    }
+    if r is .Starting && event is .Started { r = .Ready }
+    if r is .Cancelling(since) {
+        if event is .Done || event is .Failed {
+            r = .Draining(0)
+            return clear(mut r)
+        }
+        if now.saturating_sub(since) >= CANCEL_GRACE_MS {
+            return Radio.clear() && stop(mut r)
+        }
+    } else if r is .Scanning && (event is .Done || event is .Failed) {
+        if event is .Done && Radio.count() is .Some(count) {
+            r = .Draining(count)
+            return true
+        }
+        r = .Draining(0)
+        let _ = clear(mut r)
+        return false
+    }
+    true
+}

@@ -1,0 +1,138 @@
+namespace vana.workout
+
+pub const CODEC_VERSION: u8 = 2
+pub const ENCODED_MAX: u64 = 475
+priv const STEP_FIXED: u64 = 15
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum DecodeError { Magic, Version, Length, Checksum, Field, Invalid(Invalid) }
+
+priv fn small_u8(v: u16) -> u8 fails { DecodeError } {
+    if v > 255 { fail .Field }
+    v.to_u8()
+}
+
+priv fn read_name(body: [u8], start: u64) -> (Name, u64) fails { DecodeError } {
+    if start >= body.len() { fail .Length }
+    let len = body[start].to_u64()
+    let at = start + 1
+    if len > NAME_BYTES { fail .Field }
+    if at + len > body.len() { fail .Length }
+    let name = Name {}
+    for i in 0u64..len {
+        let c = body[at + i]
+        if c < 32 || c > 126 || (c >= 'a' && c <= 'z') { fail .Field }
+        name.bytes[i] = c
+    }
+    let trimmed = len
+    while trimmed > 0 && name.bytes[trimmed - 1] == 32 { trimmed -= 1 }
+    name.len = trimmed.to_u8()
+    (name, at + len)
+}
+
+/// Encode `plan` in VW v2 format into `out`, returning bytes written (`None` if `out` is too small).
+pub fn encode(plan: Plan, mut out: [u8]) -> Option<u64> {
+    let (sc, bc) = (plan.step_count.to_u64(), plan.block_count.to_u64())
+    let need: u64 = 11 + plan.name.len.to_u64() + bc * 3
+    for i in 0u64..sc { need += STEP_FIXED + plan.steps[i].note.len.to_u64() }
+    if out.len() < need { return .None }
+    out[0] = 'V'
+    out[1] = 'W'
+    out[2] = CODEC_VERSION
+    out[3] = match plan.test_kind { .None => 0, .Some(.Twenty) => 1, .Some(.Ramp) => 2 }
+    out[4] = plan.name.len
+    let pos: u64 = 5
+    for i in 0u64..plan.name.len.to_u64() {
+        out[pos] = plan.name.bytes[i]
+        pos += 1
+    }
+    out[pos] = plan.step_count
+    out[pos + 1] = plan.block_count
+    pos += 2
+    for i in 0u64..sc {
+        let s = plan.steps[i]
+        out[pos] = match s.intensity { .Warmup => 0, .Work => 1, .Recovery => 2, .Cooldown => 3, .Test => 4 }
+        let (lk, lv): (u8, u32) = match s.length { .Time(sec) => (0, sec.to_u32()), .Distance(m) => (1, m), .Open => (2, 0) }
+        out[pos + 1] = lk
+        std.bytes.store_u32_le_slice(mut out, pos + 2, lv)
+        let (tk, a, b, c): (u8, u16, u16, u16) = match s.target {
+            .Free => (0, 0, 0, 0),
+            .Ftp { low, high } => (1, low.to_u16(), high.to_u16(), 0),
+            .Watts { low, high } => (2, low, high, 0),
+            .HeartZone(z) => (3, z.to_u16(), 0, 0),
+            .Lthr { low, high } => (4, low.to_u16(), high.to_u16(), 0),
+            .Cadence { low, high } => (5, low.to_u16(), high.to_u16(), 0),
+            .Ramp { start, step: rise, every } => (6, start, rise, every),
+            .FtpRamp { start, step: rise, every } => (7, start.to_u16(), rise.to_u16(), every),
+        }
+        out[pos + 6] = tk
+        std.bytes.store_u16_le_slice(mut out, pos + 7, a)
+        std.bytes.store_u16_le_slice(mut out, pos + 9, b)
+        std.bytes.store_u16_le_slice(mut out, pos + 11, c)
+        out[pos + 13] = 0
+        out[pos + 14] = s.note.len
+        pos += STEP_FIXED
+        for j in 0u64..s.note.len.to_u64() {
+            out[pos] = s.note.bytes[j]
+            pos += 1
+        }
+    }
+    for i in 0u64..bc {
+        let blk = plan.blocks[i]
+        out[pos] = blk.first
+        out[pos + 1] = blk.len
+        out[pos + 2] = blk.count
+        pos += 3
+    }
+    std.bytes.store_u32_le_slice(mut out, pos, std.hash.crc32(out[0u64..pos]))
+    .Some(pos + 4)
+}
+
+/// Decode and validate a VW v2 workout record.
+pub fn decode(bytes: [u8]) -> Plan fails { DecodeError } {
+    if bytes.len() < 4 || bytes.len() > ENCODED_MAX { fail .Length }
+    let body_len = bytes.len() - 4
+    let body = bytes[0u64..body_len]
+    if body_len < 2 || body[0] != 'V' || body[1] != 'W' { fail .Magic }
+    if body_len < 3 || body[2] != CODEC_VERSION { fail .Version }
+    if std.hash.crc32(body) != std.bytes.load_u32_le(bytes, body_len) { fail .Checksum }
+    if body_len < 4 { fail .Length }
+    let test_kind: Option<TestKind> = match body[3] { 0 => .None, 1 => .Some(.Twenty), 2 => .Some(.Ramp), _ => fail .Field }
+    let (name, at) = read_name(body, 4)?
+    if at + 2 > body_len { fail .Length }
+    let (sc, bc) = (body[at].to_u64(), body[at + 1].to_u64())
+    at += 2
+    if sc > MAX_STEPS || bc > MAX_BLOCKS { fail .Field }
+    let plan = Plan { name, step_count: sc.to_u8(), block_count: bc.to_u8(), test_kind }
+    for i in 0u64..sc {
+        if at + STEP_FIXED > body_len { fail .Length }
+        let intensity: Intensity = match body[at] { 0 => .Warmup, 1 => .Work, 2 => .Recovery, 3 => .Cooldown, 4 => .Test, _ => fail .Field }
+        let lval = std.bytes.load_u32_le(body, at + 2)
+        let length: Length = match body[at + 1] {
+            0 if lval <= 65535 => .Time(lval.to_u16()), 1 => .Distance(lval), 2 if lval == 0 => .Open, _ => fail .Field,
+        }
+        let (tk, a, b, c) = (body[at + 6], std.bytes.load_u16_le(body, at + 7), std.bytes.load_u16_le(body, at + 9), std.bytes.load_u16_le(body, at + 11))
+        if body[at + 13] != 0 || (tk != 6 && tk != 7 && c != 0) { fail .Field }
+        let target: Target = match tk {
+            0 => .Free,
+            1 => .Ftp { low: small_u8(a)?, high: small_u8(b)? },
+            2 => .Watts { low: a, high: b },
+            3 => .HeartZone(small_u8(a)?),
+            4 => .Lthr { low: small_u8(a)?, high: small_u8(b)? },
+            5 => .Cadence { low: small_u8(a)?, high: small_u8(b)? },
+            6 => .Ramp { start: a, step: b, every: c },
+            7 => .FtpRamp { start: small_u8(a)?, step: small_u8(b)?, every: c },
+            _ => fail .Field,
+        }
+        let (note, next_at) = read_name(body, at + 14)?
+        at = next_at
+        plan.steps[i] = Step { intensity, length, target, note }
+    }
+    if at + bc * 3 != body_len { fail .Length }
+    for i in 0u64..bc {
+        plan.blocks[i] = Block { first: body[at], len: body[at + 1], count: body[at + 2] }
+        at += 3
+    }
+    plan.validate() catch { err => fail .Invalid(err) }
+    plan
+}

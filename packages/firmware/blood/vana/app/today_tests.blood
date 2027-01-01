@@ -1,0 +1,238 @@
+namespace vana.app
+
+priv fn plan_bytes(mut out: [u8]) -> u64 {
+    let assert .Ok(plan) = try vana.workout.Plan.build("TEST SET", [
+        .{ length: .Time(10) }, .{ length: .Distance(1000) }, .{ length: .Open },
+    ], [], .None)
+    let assert .Some(len) = vana.workout.encode(plan, mut out)
+    len
+}
+
+priv layer TodayCard: vana.card.Blocks {
+    fn sectors() -> u32 { 198 }
+    fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
+        let bytes: [u8; 512] = [0; 512]
+        let n = plan_bytes(mut bytes)
+        fixtures.training_sector(sector, bytes[..n], mut out)
+    }
+}
+
+priv fn today_app() -> App {
+    let app = App.empty()
+    provide { TodayCard } {
+        assert app.preload() == Preload { course: .Some(.Missing), workout: .None }
+    }
+    app
+}
+
+test "a saved plan counts down on ride time and a tap can only extend the same running step" {
+    provide { Ram(32), Storage.Ram } {
+        let app = today_app()
+        assert app.pass(0, .Button(.Act))? == .Some(.Start)
+        let down = Event.Contact(.Down { x: 65, y: 170 })
+        for t in 1u64..=7 { let _ = app.pass(t * 1000, .Tick)? }
+        assert app.screen(.Ready).countdown == .Some(3)
+        let _ = app.pass(7100, down)?
+        let _ = app.pass(7170, .Contact(.Up))?
+        assert app.page() == .Workout && app.training().left == .Secs(63)
+        assert app.screen(.Ready).countdown.is_none()
+        let _ = app.pass(8000, .Button(.Act))?
+        let _ = app.pass(9000, down)?
+        let _ = app.pass(9070, .Contact(.Up))?
+        assert app.training().left == .Secs(62)
+        let _ = app.pass(10000, .Button(.Act))?
+        for t in 11u64..71 { let _ = app.pass(t * 1000, .Tick)? }
+        let _ = app.pass(71000, .Wake)?
+        assert app.training().left == .Secs(1)
+        let _ = app.pass(71990, down)?
+        let _ = app.pass(72000, .Contact(.Up))?
+        assert app.training().left == .Metres(1000)
+        let _ = app.pass(72100, down)?
+        let _ = app.pass(72170, .Contact(.Up))?
+        assert app.training().left == .Metres(1500)
+        let _ = app.pass(73000, .Button(.Back))?
+        assert app.training().left == .Metres(1500) && app.summary().laps == 1
+        let _ = app.pass(74990, .Tick)?
+        let _ = app.pass(75000, .Button(.Back))?
+        let _ = app.pass(75100, down)?
+        let _ = app.pass(75170, .Contact(.Up))?
+        assert app.training().left == .Open(0) && app.summary().laps == 2
+    }
+}
+
+test "only riding Today consumes the offer and a USB reload restores both start choices" {
+    provide { Ram(32), Storage.Ram, TodayCard } {
+        let app = today_app()
+        let _ = app.pass(0, .Button(.Move))?
+        for ride in 0u64..2 {
+            assert app.pass(ride * 1000, .Button(.Act))? == .Some(.Start)
+            assert (app.page() == .Workout) == (ride == 1)
+            assert app.preload().workout == .Some(.Busy)
+            for key in [vana.ride.Action.Act, .Move, .Act, .Act] {
+                let _ = app.pass(ride * 1000 + 500, .Button(key))?
+            }
+            assert app.summary().phase == .Home && app.page() == .Main
+            assert app.screen(.Ready).today.is_some() == (ride == 0)
+        }
+        assert app.kept_command(.Workout).status == "OK"
+        assert app.page() == .Main && app.screen(.Ready).today.is_some()
+        assert app.choice == .Some(.Today)
+        let _ = app.pass(2000, .Button(.Act))?
+        assert app.training().status == .Running
+    }
+}
+
+test "failed card reads retry after five seconds and defer through a ride" {
+    let app = App.empty()
+    provide { Offline } {
+        let report = app.preload()
+        assert report.workout == .Some(.Card(.Io)) && report.course == .Some(.Card(.Io))
+    }
+    provide { Ram(32), Storage.Ram, TodayCard } {
+        app.look_ahead(4999)
+        assert app.screen(.Ready).today.is_none()
+        let _ = app.pass(4999, .Button(.Act))?
+        app.look_ahead(5000)
+        assert !app.training.loaded()
+        for key in [vana.ride.Action.Act, .Move, .Act, .Act] {
+            let _ = app.pass(5100, .Button(key))?
+        }
+        assert app.summary().phase == .Home
+        app.look_ahead(5200)
+        app.look_ahead(5210)
+        assert app.choice == .Some(.Today)
+        let _ = app.pass(5400, .Workout(.None))?
+        app.look_ahead(15000)
+        assert !app.training.loaded()
+    }
+}
+
+test "each failed read backs off from its own attempt even without another input" {
+    let app = App.empty()
+    provide { Offline } {
+        let _ = app.preload()
+        app.look_ahead(5000)
+        app.look_ahead(5001)
+    }
+    provide { TodayCard } {
+        app.look_ahead(9999)
+        app.look_ahead(10000)
+        assert !app.training.loaded()
+        app.look_ahead(10001)
+        assert app.training.loaded()
+    }
+}
+
+test "failed start leaves Today focused and does not play the plan" {
+    provide { Ram(1), Storage.Ram } {
+        let app = today_app()
+        let _ = app.pass(0, .Contact(.Down { x: 100, y: 262 }))?
+        let assert .Err(.Full) = try app.pass(50, .Contact(.Up))
+        let assert .Some(today) = app.screen(.Ready).today
+        assert today.focus == .Today && app.training().status == .Ready
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Pick { Move, Act, Today, JustRide, Sensors, Lost, Wake }
+
+@derive(Copy, Eq, Hash)
+priv enum Focus { Today, JustRide, Sensors }
+
+@derive(Copy, Eq, Hash)
+priv enum ChoiceState { Home(Focus), Recording(bool), Sensors, Wrong }
+
+@derive(Copy)
+priv struct ChoiceModel { use_focus_for_tap: bool = false }
+
+impl verify.Model<ChoiceState, Pick> for ChoiceModel {
+    fn init(_m: Self, mut out: Vec<ChoiceState>) { out.push(.Home(.Today)) }
+
+    fn actions(_m: Self, state: ChoiceState, mut out: Vec<Pick>) {
+        if state is .Home(_) {
+            for key in [Pick.Move, .Act, .Today, .JustRide, .Sensors, .Lost, .Wake] { out.push(key) }
+        }
+    }
+
+    fn step(m: Self, state: ChoiceState, key: Pick) -> Option<ChoiceState> {
+        let .Home(focus) = state else { return .None }
+        provide { Ram(16), Storage.Ram } {
+            .Some(pick_ride(focus, key, m.use_focus_for_tap) ?? .Wrong)
+        }
+    }
+
+    fn check(_m: Self, state: ChoiceState, mut broken: Vec<verify.FailureId>) {
+        if state == .Wrong {
+            broken.push(verify.FailureId.invariant("choice", .Custom("started the wrong ride")))
+        }
+    }
+}
+
+priv fn pick_ride(focus: Focus, key: Pick, use_focus: bool) -> ChoiceState needs { Storage } fails { MediaError } {
+    let app = today_app()
+    app.course = vana.course.Course.demo()
+    if focus != .Today { let _ = app.pass(0, .Button(.Move))? }
+    if focus == .Sensors { let _ = app.pass(1, .Button(.Move))? }
+    let now: u64 = if key == .Wake { 30001 } else { 100 }
+    match key {
+        .Move => { let _ = app.pass(now, .Button(.Move))? },
+        .Act => { let _ = app.pass(now, .Button(.Act))? },
+        .Today | .JustRide | .Sensors | .Lost | .Wake => {
+            let y: u16 = match key { .JustRide => 262, .Sensors => 120, _ => 180 }
+            let _ = app.pass(now, .Contact(.Down { x: 90, y }))?
+            if key == .Lost { let _ = app.pass(now + 20, .Contact(.Invalid))? }
+            let lift: Event = if use_focus && (key == .Today || key == .JustRide) { .Button(.Act) } else { .Contact(.Up) }
+            let _ = app.pass(now + 50, lift)?
+        },
+    }
+    if key == .Move || key == .Lost || key == .Wake {
+        let .Some(card) = app.screen(.Ready).today else { return .Wrong }
+        let expected: Focus = if key != .Move { focus } else {
+            match focus { .Today => .JustRide, .JustRide => .Sensors, .Sensors => .Today }
+        }
+        let selected: Focus = if app.page() == .Detail { .Sensors }
+            else if card.focus == .Today { .Today } else { .JustRide }
+        if app.used() != 0 || selected != expected { return .Wrong }
+        return .Home(expected)
+    }
+    if key == .Sensors || (key == .Act && focus == .Sensors) {
+        if app.used() != 0 || !app.take_sensor_request() || app.summary().phase != .Home { return .Wrong }
+        return .Sensors
+    }
+    let today = key == .Today || (key == .Act && focus == .Today)
+    if app.summary().phase != .Recording { return .Wrong }
+    if today {
+        if app.page() != .Workout || app.training().status != .Running { return .Wrong }
+        let _ = app.pass(now + 60, .Button(.Move))?
+    } else if app.training().status != .Empty { return .Wrong }
+    if app.page() != .Main { return .Wrong }
+    for page in [Page.Climb, .Map, if today { Page.Workout } else { Page.Main }] {
+        let _ = app.pass(now + 70, .Button(.Move))?
+        if app.page() != page { return .Wrong }
+    }
+    .Recording(today)
+}
+
+test "Home taps choose their own card regardless of button focus" {
+    let graph = verify.spec<ChoiceModel, ChoiceState, Pick>(ChoiceModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 6
+    let bad = verify.spec<ChoiceModel, ChoiceState, Pick>(ChoiceModel { use_focus_for_tap: true }).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = bad.verdict
+    assert steps.len() == 1 && steps[0] == .JustRide
+}
+
+test "the sign opens Map even without a map buffer" {
+    provide { Ram(16), Storage.Ram } {
+        let app = today_app()
+        app.course = vana.course.Course.demo()
+        let _ = app.pass(0, .Button(.Move))?
+        let _ = app.pass(100, .Button(.Act))?
+        app.nmea(150, "$$GNRMC,123519.00,A,0000.054,N,00000.000,E,022.4,084.4,230394,,,A*4F\n")
+        let _ = app.pass(150, .Tick)?
+        assert app.screen(.Ready).sign == .Turn(.Right, vana.course.Distance.from_mm(90_000))
+        let _ = app.pass(200, .Contact(.Down { x: 100, y: 60 }))?
+        let _ = app.pass(250, .Contact(.Up))?
+        assert app.page() == .Map && app.training().status == .Empty
+    }
+}

@@ -1,0 +1,93 @@
+namespace vana.climb
+
+@derive(Copy, Eq, Show)
+pub enum Steepness { Descent, Easy, Moderate, Steep, Hard, Severe }
+
+pub fn Steepness.of(tenths: i32) -> Steepness {
+    if tenths < -15 { .Descent }
+    else if tenths < 30 { .Easy }
+    else if tenths < 60 { .Moderate }
+    else if tenths < 90 { .Steep }
+    else if tenths < 120 { .Hard }
+    else { .Severe }
+}
+
+@derive(Copy)
+pub struct Column {
+    pub altitude_dm: i32,
+    pub steepness: Steepness,
+}
+
+@derive(Copy)
+pub struct Profile {
+    priv first: u64,
+    priv end: u64,
+    pub len: u64,
+    pub low_dm: i32 = 0,
+    pub high_dm: i32 = 0,
+    pub length_mm: u64 = 0,
+    pub average_tenths: Option<i32> = .None,
+    pub steepest_tenths: Option<i32> = .None,
+}
+
+priv fn height(h: History, i: u64) -> i32 { h.profile[i % PROFILE_LEN].to_i32() }
+
+priv fn grade(h: History, i: u64, end: u64) -> i32 {
+    let from = std.num.max(i.saturating_sub(5), h.ride.samples.saturating_sub(PROFILE_LEN))
+    let to = std.num.min(i + 5, end - 1)
+    if from == to { return 0 }
+    std.num.clamp((height(h, to) - height(h, from)) * 5 / (to - from).to_i32(), -999, 999)
+}
+
+/// A frame's range in the current history. Use before the next update. Altitudes
+/// share a relative base. Outside a climb the chart shows the last two kilometres.
+@budget(max_heap_allocs: 0)
+pub fn Climbs.profile(climbs: Climbs, odometer_mm: u64, climbing: Option<Summary>) -> Profile {
+    let h = climbs.history.view()
+    let newest = h.ride.next_mm.saturating_sub(STEP_MM)
+    let unseen = (newest.saturating_sub(odometer_mm) + STEP_MM - 1) / STEP_MM
+    let end = h.ride.samples.saturating_sub(unseen)
+    let window = if climbing is .Some(c) { c.length_mm } else { 2_000_000 }
+    let first = std.num.max(end.saturating_sub(window / STEP_MM + 1), h.ride.samples.saturating_sub(PROFILE_LEN))
+    let p = Profile { first, end, len: end.saturating_sub(first) }
+    if climbing is .Some(c) {
+        p.length_mm = c.length_mm
+        p.average_tenths = c.grade_tenths()
+        p.steepest_tenths = c.steepest_tenths
+    } else if p.len > 1 {
+        p.length_mm = (p.len - 1) * STEP_MM
+        p.average_tenths = .Some((height(h, end - 1) - height(h, first)) * 5 / (p.len - 1).to_i32())
+    }
+    if p.len == 0 { return p }
+    p.low_dm = height(h, first)
+    p.high_dm = p.low_dm
+    for i in first..end {
+        let dm = height(h, i)
+        p.low_dm = std.num.min(p.low_dm, dm)
+        p.high_dm = std.num.max(p.high_dm, dm)
+        if climbing.is_none() && p.len > 1 {
+            p.steepest_tenths = .Some(std.num.max(p.steepest_tenths ?? -999, grade(h, i, end)))
+        }
+    }
+    p
+}
+
+/// Sample left to right with None for the first band. A band can fall only
+/// when the grade is more than half a percent below its lower threshold.
+@budget(max_heap_allocs: 0)
+pub fn Climbs.column(climbs: Climbs, p: Profile, index: u64, count: u64, previous: Option<Steepness>) -> Column {
+    if p.len == 0 { return .{ altitude_dm: 0, steepness: .Easy } }
+    let h = climbs.history.view()
+    let last = std.num.max(1, count.saturating_sub(1))
+    let along = std.num.min(index, last) * (p.len - 1)
+    let i = p.first + along / last
+    let a = height(h, i)
+    let b = height(h, std.num.min(i + 1, p.end - 1))
+    let tenths = grade(h, i, p.end)
+    let band = if previous is .Some(prior) && prior == Steepness.of(tenths + 5) { prior }
+        else { Steepness.of(tenths) }
+    .{
+        altitude_dm: a + (b - a) * (along % last).to_i32() / last.to_i32(),
+        steepness: band,
+    }
+}

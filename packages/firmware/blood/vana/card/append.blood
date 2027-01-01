@@ -1,0 +1,187 @@
+namespace vana.card
+
+/// One synchronous, durable 512-byte write. Release the buffer on every
+/// return, including cancellation. A failure may still have committed.
+pub service Write {
+    fn write(sector: u32, data: [u8]) fails { Error };
+}
+
+/// Sole writer on a stable medium. Discard on any error or media change.
+/// The catalog remains the last acknowledged one until a fresh mount.
+pub struct Log {
+    priv scan: Replay,
+    priv saved: Checkpoint,
+    priv checked: u32,
+    priv target: Option<u32>,
+    priv stopped: bool = false,
+}
+
+priv fn sector_fingerprint(bytes: [u8]) -> u32 {
+    std.hash.crc32c(bytes)
+}
+
+/// Read only. At most 79 reads including the checkpoint boundary and tail.
+pub fn Log.open() -> Log needs { Blocks } fails { Error } { mount(.Append)? }
+
+pub fn Log.next_ride_id(log: Log) -> u32 { log.scan.next_id }
+pub fn Log.last(log: Log) -> Option<Summary> { log.scan.catalog.last }
+pub fn Log.slots(log: Log) -> u32 { log.scan.catalog.slots }
+pub fn Log.capacity(log: Log) -> u32 { log.scan.catalog.capacity }
+pub fn Log.rides(log: Log) -> u32 { log.scan.catalog.rides }
+
+pub fn Log.entry(log: Log, index: u32) -> vana.record.Entry needs { Blocks } fails { Error } {
+    log.scan.catalog.entry(index)?
+}
+
+/// Enough to close the interrupted ride. Rust checkpoints omit lap and
+/// paused-time totals and the phase, so recovery always starts paused.
+pub fn Log.recovery(log: Log) -> Option<vana.record.Recovery> {
+    let .Some(ride) = log.scan.catalog.open else { return .None }
+    let totals = log.scan.totals
+    .Some(.{
+        ride_id: ride.ride_id, next_sequence: log.scan.sequence,
+        summary: .{ phase: .Paused, active_ms: ride.active_ms, distance_mm: ride.distance_mm ?? 0 },
+        sampled: log.scan.sampled_ms != 0 || ride.distance_mm.is_some() || totals.first_utc_ms.is_some()
+            || totals.gps != 0 || totals.heart.count != 0 || totals.cadence.count != 0,
+    })
+}
+
+priv fn resembles(bytes: [u8], tag: [u8]) -> bool {
+    let matches: u32 = 0
+    for i in 0..4 { if bytes[i] == tag[i] { matches += 1 } }
+    matches >= 3
+}
+
+priv fn reusable(b: [u8], store: u64) -> bool {
+    if zero(b) || std.slice.all(b, { byte => byte == 255 }) { return true }
+    if resembles(b, b"SLOG") || resembles(b[32..], b"RIDE") || sealed(b)
+        || std.bytes.load_u64_le(b, 8) == store || std.bytes.load_u32_le(b, 284) == 0x434f4d54 {
+        return false
+    }
+    !(b[4] == 3 && b[5] == 2 && std.bytes.load_u16_le(b, 6) == 256)
+}
+
+priv fn check_free(b: [u8], index: u32, catalog: Catalog, saved: Checkpoint) fails { Error } {
+    if index < catalog.slots { fail .Corrupt }
+    if reusable(b, catalog.store) { return }
+    let store = std.bytes.load_u64_le(b, 8)
+    let sequence = std.bytes.load_u64_le(b, 24)
+    if catalog.generation <= 1 || store == 0 || store == catalog.store
+        || sequence <= RING || sequence >= saved.sequence - RING
+        || !belongs(b, store) || !zero(b[288..508]) { fail .Corrupt }
+    let entry = payload(b, index)?
+    let slot: [u8; 256] = [0; 256]
+    if entry.ride_id == 0 || entry.sequence > index || (entry.kind == .Start) != (entry.sequence == 0)
+        || !vana.record.encode(entry, mut slot) || slot[0..252] != b[32..284] { fail .Corrupt }
+}
+
+priv fn header(mut b: [u8], store: u64, index: u64, aux: u64, kind: u8, size: u16) {
+    std.slice.fill(mut b, 0)
+    let _ = std.slice.copy_bytes(mut b[0..4], b"SLOG")
+    b[4] = kind
+    b[5] = 2
+    std.bytes.store_u16_le_slice(mut b, 6, size)
+    std.bytes.store_u64_le_slice(mut b, 8, store)
+    std.bytes.store_u64_le_slice(mut b, 16, index)
+    std.bytes.store_u64_le_slice(mut b, 24, aux)
+}
+
+priv fn publish(at: u32, mut b: [u8]) needs { Blocks, Write } fails { Error } {
+    let crc = std.hash.crc32(b[0..508])
+    std.bytes.store_u32_le_slice(mut b, 508, crc)
+    Write.write(at, b)?
+    let actual: [u8; 512] = [0; 512]
+    Blocks.read(at, mut actual)?
+    if actual[..] != b { fail .Io }
+}
+
+priv fn save(scan: Replay, previous: Checkpoint) -> Checkpoint needs { Blocks, Write } fails { Error } {
+    let sequence = previous.sequence + 1
+    let at = scan.catalog.data - DATA + 2 + (sequence % RING).to_u32()
+    let b: [u8; 512] = [0; 512]
+    Blocks.read(at, mut b)?
+    if !belongs(b, scan.catalog.store) || b[4] != 2 || b[5] != 2
+        || std.bytes.load_u16_le(b, 6) != 400 || std.bytes.load_u64_le(b, 16) != sequence - RING
+        || std.bytes.load_u64_le(b, 24) > previous.head.to_u64() { fail .Corrupt }
+    header(mut b, scan.catalog.store, sequence, scan.catalog.slots.to_u64(), 2, 400)
+    encode_catalog(scan, mut b[32..432])
+    publish(at, mut b)?
+    Checkpoint { sequence, head: scan.catalog.slots }
+}
+
+priv fn check_open(scan: Replay, saved: Checkpoint, end: vana.record.Entry, mut b: [u8]) needs { Blocks } fails { Error } {
+    let .Some(ride) = scan.catalog.open else { fail .Corrupt }
+    let first = scan.catalog.slots - scan.sequence
+    let actual = scan.clone()
+    actual.catalog.open = .None
+    actual.next_id = ride.ride_id
+    let raw = vana.record.Scanner.new()
+    for i in first.to_u64()..scan.catalog.slots.to_u64() {
+        let .Some(entry) = record(scan.catalog, i.to_u32(), mut b)? else { fail .Corrupt }
+        let sequence = std.bytes.load_u64_le(b, 24)
+        if sequence <= RING || sequence > saved.sequence || (sequence == saved.sequence) != (i >= saved.head.to_u64())
+            || !zero(b[288..508]) || entry.sequence.to_u64() != i - first.to_u64()
+            || !raw.accept(b[32..288]) { fail .Corrupt }
+        accept(mut actual, entry)?
+    }
+    let .Some(open) = raw.open() else { fail .Corrupt }
+    if open.terminal() != end || actual.catalog.open != scan.catalog.open || actual.sampled_ms != scan.sampled_ms
+        || actual.totals != scan.totals { fail .Corrupt }
+}
+
+priv fn Log.check_next_probe(mut log: Log, kind: vana.record.Kind, mut b: [u8]) needs { Blocks } fails { Error } {
+    let after_entry = log.slots() + 1
+    let after_terminal = if terminal(kind) { after_entry } else { after_entry + 1 }
+    let end = probe_end(after_terminal, log.capacity())
+    while log.checked < end {
+        Blocks.read(log.scan.catalog.data + log.checked, mut b)?
+        check_free(b, log.checked, log.scan.catalog, log.saved)?
+        log.checked += 1
+    }
+}
+
+/// One record and its due checkpoints. A cut can leave one overdue at
+/// mount. Set the stop latch before any IO, including that checkpoint.
+pub fn Log.append(mut log: Log, entry: vana.record.Entry) needs { Blocks, Write } fails { Error } {
+    if log.stopped { fail .Corrupt }
+    log.stopped = true
+    let index = log.slots()
+    if index >= log.capacity() || (!terminal(entry.kind) && log.capacity() - index == 1)
+        || log.saved.sequence > std.u64.MAX - 2 { fail .Range }
+
+    let at = log.scan.catalog.data + index
+    let b: [u8; 512] = [0; 512]
+    let rides = volume(.Append)?
+    if rides.start != log.scan.catalog.start || rides.sectors != log.scan.catalog.sectors { fail .Corrupt }
+    let current = epoch(rides, .Append, mut b)?
+    if current.store != log.scan.catalog.store || current.capacity != log.capacity()
+        || current.generation != log.scan.catalog.generation { fail .Corrupt }
+    if entry.kind == .Recovered { check_open(log.scan, log.saved, entry, mut b)? }
+    Blocks.read(at, mut b)?
+    check_free(b, index, log.scan.catalog, log.saved)?
+    if log.target != .Some(sector_fingerprint(b)) { fail .Corrupt }
+    let following: Option<u32> = .None
+    if index + 1 < log.capacity() {
+        Blocks.read(at + 1, mut b)?
+        check_free(b, index + 1, log.scan.catalog, log.saved)?
+        following = .Some(sector_fingerprint(b))
+    }
+    log.check_next_probe(entry.kind, mut b)?
+    let overdue = index - log.saved.head == REPLAY
+        || (index != log.saved.head && log.scan.catalog.open.is_none())
+    let sequence = if overdue { log.saved.sequence + 1 } else { log.saved.sequence }
+    header(mut b, log.scan.catalog.store, index.to_u64(), sequence, 3, 256)
+    if !vana.record.encode(entry, mut b[32..288]) || !vana.record.commit(mut b[32..288]) { fail .Corrupt }
+    let next = log.scan.clone()
+    accept(mut next, entry)?
+    next.catalog.slots += 1
+    next.catalog.limit = next.catalog.slots
+    let saved = log.saved
+    if overdue { saved = save(log.scan, saved)? }
+    publish(at, mut b)?
+    if terminal(entry.kind) || next.catalog.slots - saved.head == REPLAY { saved = save(next, saved)? }
+    log.saved = saved
+    log.scan = next
+    log.target = following
+    log.stopped = false
+}

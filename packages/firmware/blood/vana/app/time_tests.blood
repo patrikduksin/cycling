@@ -1,0 +1,44 @@
+namespace vana.app
+
+test "flash sync accepts the same UTC window and units as the reference console" {
+    let app = App.empty()
+    assert app.time_command(42, "TIME").data == "source=none"
+    assert app.time_command(43, "TIME SET 1767225600").status == "OK"
+    for text in ["TIME SET", "TIME SET 1767225599", "TIME SET 4102444800", "TIME SET 1793521800 extra"] {
+        assert app.time_command(44, text).status == "INVALID"
+    }
+    assert app.time_command(1043, "TIME").data == "unix_seconds=1767225601"
+    assert app.utc(1050) == .Some(1767225601007)
+}
+
+test "a saved quarter-hour zone and a temporary override change Home without shifting UTC" {
+    let app = App.empty()
+    app.configure(.{ zone: .Fixed(23) })
+    assert app.screen(.Volatile).local == .None
+    let _ = app.input(0, .Clock(1798772399000))
+    let assert .Some(first) = app.screen(.Volatile).local
+    assert first.hour == 8 && first.minute == 44
+    let assert .Some(change) = event("ZONE UTC+1")
+    let _ = app.input(0, change)
+    let assert .Some(second) = app.screen(.Volatile).local
+    assert second.hour == 3 && second.minute == 59
+    assert app.utc(1000) == .Some(1798772400000)
+}
+
+test "fresh network time wins over a fix, while a later fix replaces host time or a stale anchor" {
+    let app = App.empty()
+    let epoch = 1798761600000
+    set_clock(mut app, 0, epoch)
+    set_clock(mut app, 100, epoch + 10, .Gnss)
+    assert app.time_source() == .Some(.Gnss)
+    set_clock(mut app, 200, epoch + 1110, .Gnss)
+    assert app.utc(200) == .Some(epoch + 110)
+    set_clock(mut app, 201, epoch + 1112, .Gnss)
+    assert app.utc(201) == .Some(epoch + 1112)
+    set_clock(mut app, 300, epoch + 300, .Sntp)
+    let stale = 300 + 6 * 60 * 60 * 1000
+    set_clock(mut app, stale - 1, epoch, .Gnss)
+    assert app.time_source() == .Some(.Sntp) && app.utc(stale) == .Some(epoch + stale)
+    set_clock(mut app, stale, epoch, .Gnss)
+    assert app.time_source() == .Some(.Gnss) && app.utc(stale) == .Some(epoch)
+}

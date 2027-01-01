@@ -1,0 +1,86 @@
+namespace sim
+
+test "wrapped CSC and wide HR survive replay and journal commit at sensor precision" {
+    provide { CardImage, vana.app.Ram(16), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, "0 BLE CONNECT\n0 BLE HR 23 012c01\n0 BLE CSC 23 03ffffffffe8fdffffe8fd\n1000 BLE CSC 23 0301000000e8010000d001\n1000 ACT\n1010 SHOW\n1100 BLE DISCONNECT\n2100 ACT\n")?
+        let rows = std.sys.Stdio.Capture.stdout_text()?
+        assert rows.contains("\"cadence_rpm\":61")
+        assert app.motion() == .Lost && app.heart().is_none() && app.cadence().is_none()
+        let bytes = Media.dump()
+        let assert .Some(entry) = vana.record.decode(bytes[256..512])
+        assert entry.count == 2
+        let first = entry.samples[0]
+        assert first.heart_bpm == .Some(300)
+        assert first.speed_mm_s == .Some(4272)
+        assert first.cadence_tenths == .Some(614)
+        let next = entry.samples[1]
+        assert next.heart_bpm.is_none() && next.cadence_tenths.is_none() && next.speed_mm_s.is_none()
+    }
+}
+
+test "BLE freshness, rejected crank deltas and reconnect never manufacture a reading" {
+    provide { vana.app.Ram(16), Interruptions, vana.app.Storage.Ram } {
+        let app = vana.app.App.empty()
+        step(mut app, 0, .BleLink(true))
+        let assert .Some(base) = vana.app.event("BLE CSC 23 0200000000")
+        let assert .Some(turn) = vana.app.event("BLE CSC 23 0201000004")
+        let assert .Some(pulse) = vana.app.event("BLE HR 23 0048")
+        step(mut app, 0, base)
+        step(mut app, 1000, turn)
+        step(mut app, 1000, pulse)
+        step(mut app, 4000, turn)
+        step(mut app, 6000, .Tick)
+        assert app.cadence() == .Some(60) && app.heart() == .Some(72)
+        step(mut app, 6001, .Tick)
+        assert app.cadence().is_none() && app.heart().is_none()
+        let assert .Some(fast) = vana.app.event("BLE CSC 23 0206000008")
+        step(mut app, 6500, fast)
+        assert app.cadence().is_none()
+        let assert .Some(next) = vana.app.event("BLE CSC 23 020700000c")
+        step(mut app, 16501, next)
+        assert app.cadence().is_none()
+        step(mut app, 17000, pulse)
+        let assert .Some(loose) = vana.app.event("BLE HR 23 0448")
+        step(mut app, 17001, loose)
+        assert app.heart().is_none()
+        step(mut app, 18000, .Speed(.Measured(.Gps, 3000)))
+        step(mut app, 18000, .BleLink(false))
+        step(mut app, 18001, pulse)
+        assert app.heart().is_none() && app.motion() == .Measured(.Gps, 3000)
+    }
+}
+
+test "wheel silence expires without a stop and disconnect restores the independent source" {
+    provide { vana.app.Ram(16), Interruptions, vana.app.Storage.Ram } {
+        let app = vana.app.App.empty()
+        let assert .Some(first) = vana.app.event("BLE CSC 23 01000000000000")
+        let assert .Some(next) = vana.app.event("BLE CSC 23 01010000000004")
+        step(mut app, 0, .BleLink(true))
+        step(mut app, 0, first)
+        step(mut app, 1000, next)
+        step(mut app, 4000, .Tick)
+        assert app.motion() == .Measured(.Wheel, 2136)
+        step(mut app, 4001, .Tick)
+        assert app.motion() == .Lost
+        step(mut app, 4100, .Speed(.Measured(.Wheel, 5000)))
+        step(mut app, 4200, next)
+        step(mut app, 4300, .BleLink(false))
+        assert app.motion() == .Measured(.Wheel, 5000)
+    }
+}
+
+test "motion loss preserves the heart link and a stationary crank is measured zero" {
+    provide { vana.app.Ram(16), Interruptions, vana.app.Storage.Ram } {
+        let app = vana.app.App.empty()
+        let assert .Some(heart) = vana.app.event("BLE HR 23 0048")
+        let assert .Some(first) = vana.app.event("BLE CSC 23 0207000000")
+        let assert .Some(later) = vana.app.event("BLE CSC 23 0207000004")
+        step(mut app, 0, .BleLink(true))
+        step(mut app, 0, heart)
+        step(mut app, 0, first)
+        step(mut app, 500, .Speed(.Lost))
+        step(mut app, 1000, later)
+        assert app.heart() == .Some(72) && app.cadence() == .Some(0)
+    }
+}

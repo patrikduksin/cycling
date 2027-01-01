@@ -1,0 +1,92 @@
+namespace vana.erase
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Action { Observe, Decline, OpenRide, Confirm, Step, Refuse, Cut, Protect }
+
+@derive(Copy, Eq, Hash)
+priv struct History {
+    priv events: [Action; 5] = [.Observe; 5],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Protocol { priv skip_commit: bool = false }
+
+priv fn replay(history: History, skip_commit: bool) -> bool {
+    provide { Device } {
+        let f = Format.boot()
+        let consent = false
+        for action in history.events[..history.count] {
+            let committed = vana.intent.scan() == .Pending(INTERNAL)
+            let before = FlashControl.data_mask()
+            match action {
+                .Observe => { let _ = probe(false, .Foreign, .Current) },
+                .Decline => {},
+                .OpenRide => { if f.confirm(INTERNAL, true, false) { return false } },
+                .Confirm => {
+                    if !f.confirm(INTERNAL, false, false) { return false }
+                    consent = true
+                    if skip_commit { f.phase = .Running(.Journal(0), INTERNAL, false) }
+                },
+                .Cut => {
+                    f = Format.boot()
+                    if f.state() == .Failed {
+                        if !committed || f.status() != .ReadError { return false }
+                    } else if committed != (f.state() == .Resuming) { return false }
+                    f.resume(false)
+                },
+                .Step | .Refuse | .Protect => {
+                    if action == .Refuse { FlashControl.protect() }
+                    if action == .Protect { IntentControl.lock() }
+                    let _ = f.service(false, 0, 0)
+                },
+            }
+            if before != FlashControl.data_mask() && (!consent || !committed) { return false }
+            if f.state() == .Idle && vana.intent.scan() != .Clear { return false }
+            if SettingsControl.erased() != 0 || CardControl.writes() != 0 { return false }
+        }
+        let due = vana.intent.scan() == .Pending(INTERNAL)
+        if f.state() == .Running {
+            let result = run(mut f, false)
+            if result == .Failed { return f.state() == .Failed }
+            if result != .JournalEmptied || FlashControl.data_mask() != 0 { return false }
+        }
+        if f.state() == .Idle && due && FlashControl.data_mask() != 0 { return false }
+        consent || (IntentControl.writes() == 0 && FlashControl.data_mask() == 3)
+    }
+}
+
+impl verify.Named<Action> for Protocol {
+    fn action_name(_m: Self, event: Action) -> str { "$event" }
+}
+
+impl verify.Model<History, Action> for Protocol {
+    fn init(_m: Self, mut out: Vec<History>) { out.push(.{}) }
+    fn actions(_m: Self, h: History, mut out: Vec<Action>) {
+        if h.count == 0 {
+            for event in [Action.Observe, .Decline, .OpenRide, .Confirm] { out.push(event) }
+        } else if h.count < h.events.len() && h.events[0] == .Confirm {
+            for event in [Action.Step, .Cut, .Refuse, .Protect] { out.push(event) }
+        }
+    }
+    fn step(_m: Self, h: History, event: Action) -> Option<History> {
+        let next = h
+        next.events[h.count] = event
+        next.count += 1
+        .Some(next)
+    }
+    fn check(m: Self, h: History, mut broken: Vec<verify.FailureId>) {
+        if !replay(h, m.skip_commit) {
+            broken.push(verify.FailureId.invariant("FORMAT", .Custom("unsafe wipe or recovery")))
+        }
+    }
+}
+
+test "FORMAT runs only behind durable consent through repeated cuts and refusals" {
+    let graph = verify.spec<Protocol, History, Action>(Protocol {}).try_explore(.{ deadlock: false })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 345
+    let bad = verify.spec<Protocol, History, Action>(Protocol { skip_commit: true }).try_explore(.{ deadlock: false })
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = bad.verdict
+    assert steps.len() == 2 && steps[0] == .Confirm && steps[1] == .Step
+}

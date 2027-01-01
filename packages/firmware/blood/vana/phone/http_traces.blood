@@ -1,0 +1,348 @@
+namespace vana.phone
+
+/// Off allows reads of closed files. Busy covers a card in use or a
+/// recording still settling. Open reports only the bytes already durable.
+@derive(Copy)
+pub enum TraceSource { Off, Busy, Open([u8; 40], u64) }
+
+/// Supply the current card and recorder state before polling.
+pub fn Http.trace_source(mut h: Http, source: TraceSource) { h.source = source }
+
+priv const TRACE_LISTED: u64 = 32
+// Mount reads both volume and both STORE headers. Each step reads at most
+// one more sector, including directory and chunk table lookups.
+priv const TRACE_STEPS: u64 = 8
+
+priv struct TraceIndex {
+    scan: vana.card.StoreScan,
+    files: Vec<TraceFile> = [],
+    prior: Vec<TraceFile> = [],
+    wanted: Option<u32> = .None,
+}
+
+priv struct TraceFile {
+    id: u32,
+    path: str,
+    size: Option<u64> = .None,
+    broken: bool = false,
+    sizing: Option<std.Box<TraceCursor>> = .None,
+    lost: u64 = 0,
+    marks: Vec<TraceMark> = [],
+    last: TraceMark = .{},
+}
+
+@derive(Copy)
+priv struct TraceMark { record: u32 = 0, bytes: u64 = 0 }
+
+priv struct TraceCursor {
+    reader: vana.card.StoreReader,
+    bytes: u64,
+}
+
+@derive(Copy)
+priv struct TraceRange { offset: u64, length: u64 }
+
+priv enum TraceJob {
+    List,
+    File(str, Option<TraceRange>, Option<u64>),
+    Send(TraceBody),
+}
+
+priv struct TraceBody {
+    store: u64,
+    id: u32,
+    path: str,
+    offset: u64,
+    cursor: TraceCursor,
+}
+
+priv fn trace_number(query: str, key: str, fallback: u64) -> Option<u64> {
+    for pair in std.text.split_views(query, "&") {
+        if pair == key { return .None }
+        if pair.starts_with("$key=") { return try std.num.parse_u64(pair[key.len() + 1..]) }
+    }
+    .Some(fallback)
+}
+
+priv fn trace_request(req: InboundHead) -> TraceJob {
+    if req.path == "/api/traces" { return .List }
+    let path = req.path["/api/".len()..].clone()
+    let offset = trace_number(req.query, "offset", 0)
+    let length = trace_number(req.query, "length", std.u64.MAX)
+    if offset is .Some(at) && length is .Some(n) {
+        return .File(move path, .Some(.{ offset: at, length: n }), .None)
+    }
+    .File(move path, .None, .None)
+}
+
+@inline(never)
+priv fn mount_traces(mut cache: Option<std.Box<TraceIndex>>) -> std.Box<TraceIndex>
+    needs { vana.card.Blocks } fails { vana.card.Error } {
+    let .Some(scan) = vana.card.store_scan()? else { fail .Io }
+    let cached = cache.take()
+    if move cached is .Some(boxed) {
+        let index = boxed.view_of_mut()
+        if index[0].scan.id == scan.id {
+            if index[0].scan.generation != scan.generation {
+                index[0].prior = std.mem.replace(mut index[0].files, [])
+                index[0].scan = move scan
+            }
+            return move boxed
+        }
+    }
+    std.Box.new(TraceIndex { scan: move scan })
+}
+
+@inline(never)
+priv fn TraceIndex.list_step(mut index: TraceIndex) needs { vana.card.Blocks } fails { vana.card.Error } {
+    let entries: [vana.card.StoreEntry; 8] = [vana.card.StoreEntry {}; 8]
+    for _ in 0..TRACE_STEPS {
+        let count = index.scan.step(mut entries)?
+        for e in entries[..count] {
+            if e.name[..7] != b"traces/" { continue }
+            let n = std.slice.find_index(e.name, { c => c == 0 }) ?? e.name.len()
+            let path = std.text.from_utf8_slice(e.name[..n]) ?? fail .Corrupt
+            let previous = std.slice.find_index(index.prior.view_of(), { file => file.id == e.id && file.path == path })
+            if previous is .Some(i) {
+                let file = index.prior.swap_remove(i) ?? fail .Corrupt
+                index.files.push(move file)
+            } else {
+                index.files.push(.{ id: e.id, path: move path })
+            }
+        }
+        if index.scan.done() {
+            index.prior = []
+            // STORE ids are unique. A comparison sort avoids radix buckets on the C606 stack.
+            index.files.sort_unstable_by { a, b => b.id.cmp(a.id) }
+            return
+        }
+    }
+}
+
+priv fn TraceFile.open_size(file: TraceFile, source: TraceSource) -> Option<u64> {
+    if source is .Open(name, written) {
+        let n = std.slice.find_index(name, { c => c == 0 }) ?? name.len()
+        let path: [u8] = file.path
+        if name[..n] == path { return .Some(written.saturating_sub(file.lost)) }
+    }
+    .None
+}
+
+priv fn TraceIndex.json(index: TraceIndex, source: TraceSource) -> str {
+    let body = "{\"traces\":["
+    let comma = ""
+    for file in index.files[..std.num.min(index.files.len(), TRACE_LISTED)] {
+        if file.broken { continue }
+        let name = file.path[7..]
+        let active = file.open_size(source)
+        body.push("$comma{\"name\":\"$name\"")
+        comma = ","
+        if active is .Some(n) { body.push(",\"size\":$n") }
+        else if file.size is .Some(n) { body.push(",\"size\":$n") }
+        body.push(",\"open\":${active.is_some()}}")
+    }
+    body.push("]}")
+    body
+}
+
+priv fn TraceCursor.start(scan: vana.card.StoreScan, path: str, mark: TraceMark) -> TraceCursor {
+    .{ reader: vana.card.StoreReader.open(scan, path, mark.record, .None), bytes: mark.bytes }
+}
+
+priv fn TraceCursor.mark(c: TraceCursor) -> TraceMark { .{ record: c.reader.next_record(), bytes: c.bytes } }
+
+// Keep the end of the last response for sequential downloads, plus sparse
+// record boundaries for random offsets. Holes contribute no bytes.
+priv fn TraceFile.seek(file: TraceFile, scan: vana.card.StoreScan, offset: u64) -> TraceCursor {
+    let start = TraceMark {}
+    for mark in file.marks {
+        if mark.bytes > offset { break }
+        start = mark
+    }
+    if file.last.bytes <= offset && file.last.bytes > start.bytes { start = file.last }
+    TraceCursor.start(scan, file.path, start)
+}
+
+priv fn TraceFile.note(mut file: TraceFile, width: u32, at: TraceMark) {
+    let stride = width * 4
+    let n = file.marks.len()
+    if n < 32 && at.record >= (n.to_u32() + 1) * stride {
+        if n == 0 || at.record >= file.marks[n - 1].record + stride { file.marks.push(at) }
+    }
+}
+
+@inline(never)
+priv fn TraceFile.measure(mut file: TraceFile, scan: vana.card.StoreScan)
+    needs { vana.card.Blocks } fails { vana.card.Error } {
+    let boxed = file.sizing.take() ?? std.Box.new(TraceCursor.start(scan, file.path, .{}))
+    let c = boxed.view_of_mut()
+    let bytes: [u8; 486] = [0; 486]
+    for _ in 0..TRACE_STEPS {
+        match c[0].reader.step(scan, mut bytes)? {
+            .Record(n) => {
+                c[0].bytes += n
+                file.note(scan.chunk_sectors, c[0].mark())
+            },
+            .More | .Hole(_, _) => {},
+            .End => { file.size = .Some(c[0].bytes); return },
+            .Stale => c[0] = TraceCursor.start(scan, file.path, c[0].mark()),
+            .Missing => fail .Corrupt,
+        }
+    }
+    file.sizing = .Some(move boxed)
+}
+
+priv fn TraceIndex.measure(mut index: TraceIndex, i: u64) -> bool needs { vana.card.Blocks } {
+    let scan = index.scan
+    let failed = (try index.files[i].measure(scan)) is .Err(_)
+    index.files[i].broken = failed
+    if failed || index.files[i].size.is_some() {
+        if index.wanted == .Some(index.files[i].id) { index.wanted = .None }
+    }
+    !failed
+}
+
+priv fn TraceIndex.unsized(index: TraceIndex, source: TraceSource) -> Option<u64> {
+    if index.wanted is .Some(id) {
+        let wanted = std.slice.find_index(index.files.view_of(), { file => file.id == id })
+        if wanted is .Some(i) && index.files[i].size.is_none() && index.files[i].open_size(source).is_none() {
+            return wanted
+        }
+    }
+    for i in 0..std.num.min(index.files.len(), TRACE_LISTED) {
+        let file = index.files[i]
+        if !file.broken && file.size.is_none() && file.open_size(source).is_none() { return .Some(i) }
+    }
+    .None
+}
+
+@inline(never)
+priv fn index_traces(mut h: Http) needs { vana.card.Blocks } {
+    if h.source is .Busy { return }
+    let previous = h.traces.take() ?? return
+    let prior = previous.view_of()
+    let done = prior[0].scan.done() && prior[0].unsized(h.source).is_none()
+    h.traces = .Some(move previous)
+    if done { return }
+    let boxed = mount_traces(mut h.traces) ?? { h.traces = .None; return }
+    let index = boxed.view_of_mut()
+    if !index[0].scan.done() {
+        index[0].list_step() ?? return
+    } else if index[0].unsized(h.source) is .Some(i) {
+        let _ = index[0].measure(i)
+    }
+    h.traces = .Some(move boxed)
+}
+
+priv fn trace_error(out: HttpOutput, status: u16, error: str, content: HttpContent = .Json) -> bool {
+    let body = "{\"error\":\"$error\"}"
+    http_begin(out, status, body.len(), content) && http_append(out, body)
+}
+
+@inline(never)
+priv fn serve_traces(mut h: Http, mut p: Peer, now: u64) -> bool needs { vana.card.Blocks } {
+    let assert .Traces(job) = std.mem.replace(mut p.phase, Phase.Respond)
+    if h.source is .Busy {
+        return !(job is .Send(_)) && trace_error(p.out, 503, "busy", .Retry(2))
+    }
+    let boxed = mount_traces(mut h.traces) ?? {
+        h.traces = .None
+        return !(job is .Send(_)) && trace_error(p.out, 503, "storage")
+    }
+    let index = boxed.view_of_mut()
+    if !index[0].scan.done() {
+        index[0].list_step() ?? return !(job is .Send(_)) && trace_error(p.out, 503, "storage")
+        p.phase = .Traces(move job)
+        h.traces = .Some(move boxed)
+        return true
+    }
+    let ok = index[0].answer(move job, mut p, h.source, now)
+    h.traces = .Some(move boxed)
+    ok
+}
+
+@inline(never)
+priv fn TraceIndex.answer(mut index: TraceIndex, move job: TraceJob, mut p: Peer, source: TraceSource, now: u64)
+    -> bool needs { vana.card.Blocks } {
+    match move job {
+        .List => {
+            let body = index.json(source)
+            if !http_begin(p.out, 200, body.len(), .Json) { return false }
+            p.work = .Some(.Body(move body, 0))
+            true
+        },
+        .File(path, range, since) => {
+            let i = std.slice.find_index(index.files.view_of(), { file => file.path == path })
+                ?? return trace_error(p.out, 404, "trace")
+            let .Some(wanted) = range else { return trace_error(p.out, 400, "range") }
+            let size = index.files[i].open_size(source)
+            if size.is_none() {
+                if index.files[i].size.is_none() && !index.measure(i) { return trace_error(p.out, 503, "storage") }
+                size = index.files[i].size
+            }
+            let .Some(total) = size else {
+                index.wanted = .Some(index.files[i].id)
+                let start = since ?? now
+                if now.saturating_sub(start) >= 1000 { return trace_error(p.out, 503, "indexing", .Retry(2)) }
+                p.phase = .Traces(.File(move path, range, .Some(start)))
+                return true
+            }
+            if index.wanted == .Some(index.files[i].id) { index.wanted = .None }
+            if wanted.offset > total { return trace_error(p.out, 416, "range", .PastEnd(total)) }
+            let length = std.num.min(total - wanted.offset, wanted.length)
+            if !http_begin(p.out, 200, length, .Trace(total)) { return false }
+            if length > 0 {
+                let cursor = index.files[i].seek(index.scan, wanted.offset)
+                p.phase = .Traces(.Send(.{ store: index.scan.id, id: index.files[i].id, path: move path,
+                    offset: wanted.offset, cursor: move cursor }))
+            }
+            true
+        },
+        .Send(body) => index.send_records(move body, mut p, source),
+    }
+}
+
+@inline(never)
+priv fn TraceIndex.send_records(mut index: TraceIndex, move body: TraceBody, mut p: Peer, source: TraceSource)
+    -> bool needs { vana.card.Blocks } {
+    if index.scan.id != body.store { return false }
+    let i = std.slice.find_index(index.files.view_of(), { file => file.id == body.id && file.path == body.path })
+        ?? return false
+    let bytes: [u8; 486] = [0; 486]
+    for _ in 0..TRACE_STEPS {
+        let before = body.cursor.mark()
+        let next = body.cursor.reader.step(index.scan, mut bytes) ?? return false
+        match next {
+            .More | .Hole(_, _) => continue,
+            .Missing => return false,
+            .Stale => body.cursor = TraceCursor.start(index.scan, body.path, before),
+            .End => {
+                if index.files[i].open_size(source) is .Some(size) {
+                    index.files[i].lost += size.saturating_sub(body.cursor.bytes)
+                } else {
+                    index.files[i].size = .Some(body.cursor.bytes)
+                }
+                index.files[i].marks = []
+                index.files[i].last = .{}
+                return true
+            },
+            .Record(n) => {
+                body.cursor.bytes += n
+                let width = index.scan.chunk_sectors
+                index.files[i].note(width, body.cursor.mark())
+                if body.cursor.bytes <= body.offset { continue }
+                let start = body.offset.saturating_sub(before.bytes)
+                let left = p.out.remaining.get() ?? return false
+                let take = std.num.min(n - start, left)
+                if !http_append(p.out, bytes[start..start + take]) { return false }
+                if take == left {
+                    index.files[i].last = if start + take == n { body.cursor.mark() } else { before }
+                    return true
+                }
+                if p.out.used.get() + bytes.len() > p.out.queue.len() * 256 { break }
+            },
+        }
+    }
+    p.phase = .Traces(.Send(move body))
+    true
+}

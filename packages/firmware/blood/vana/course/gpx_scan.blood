@@ -1,0 +1,162 @@
+namespace vana.course
+
+priv fn blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+
+@derive(Copy)
+priv struct Word {
+    priv bytes: [u8; 16] = [0; 16],
+    priv len: u64 = 0,
+}
+
+priv fn Word.push(mut w: Word, c: u8) {
+    if w.len < w.bytes.len() { w.bytes[w.len] = c }
+    if w.len <= w.bytes.len() { w.len += 1 }
+}
+
+priv fn local(w: Word) -> [u8] from { w } {
+    if w.len > w.bytes.len() { return w.bytes[..0] }
+    let bytes = w.bytes[..w.len]
+    if std.bytes.rfind_byte(bytes, ':') is .Some(i) { return bytes[i + 1..] }
+    bytes
+}
+
+@derive(Copy, Eq)
+priv enum Number { Leading, Started, Trailing, Invalid }
+
+@derive(Copy)
+priv struct Decimal {
+    priv state: Number = .Leading,
+    priv negative: bool = false,
+    priv digit: bool = false,
+    priv whole: i32 = 0,
+    priv fraction: i32 = 0,
+    priv scale: i32 = 10_000_000,
+}
+
+priv fn Decimal.push(mut d: Decimal, c: u8) {
+    if d.state == .Invalid { return }
+    if blank(c) {
+        if d.state == .Started { d.state = .Trailing }
+        return
+    }
+    if d.state == .Trailing {
+        d.state = .Invalid
+        return
+    }
+    if (c == '-' || c == '+') && d.state == .Leading {
+        d.negative = c == '-'
+    } else if c == '.' && d.scale == 10_000_000 {
+        d.scale = 1_000_000
+    } else if std.text.is_ascii_digit(c) {
+        d.digit = true
+        let n = (c - '0').to_i32()
+        if d.scale == 10_000_000 {
+            d.whole = d.whole * 10 + n
+            if d.whole > 180 { d.state = .Invalid }
+        } else {
+            d.fraction += n * d.scale
+            d.scale /= 10
+        }
+    } else {
+        d.state = .Invalid
+    }
+    if d.state == .Leading { d.state = .Started }
+}
+
+priv fn Decimal.e7(d: Decimal) -> Option<i32> {
+    if !d.digit || d.state == .Invalid { return .None }
+    let value = d.whole * 10_000_000 + d.fraction
+    .Some(if d.negative { -value } else { value })
+}
+
+priv fn scan(mut g: Gpx, c: u8) -> Scan {
+    match g.scan {
+        .Text => {
+            if c == '<' { return .Open }
+            name_byte(mut g, c)
+            .Text
+        },
+        .Open => {
+            g.tag.len = 0
+            g.closing = c == '/'
+            g.lat = .None
+            g.lon = .None
+            if c == '?' { return .Declaration }
+            if blank(c) { return .Text }
+            if !g.closing { g.tag.push(c) }
+            .TagName
+        },
+        .TagName => {
+            if c == '>' { return end_tag(mut g, false) }
+            if c == '/' { return .Slash }
+            if blank(c) { return .Tag }
+            g.tag.push(c)
+            if g.tag.bytes[0] == '!' && g.tag.len <= 8 {
+                let tag = g.tag.bytes[..g.tag.len]
+                if std.bytes.eq(tag, b"!--") { return .Comment(0) }
+                if std.bytes.eq(tag, b"![CDATA[") { return .Cdata(0) }
+                if !std.bytes.starts_with(b"!--", tag) && !std.bytes.starts_with(b"![CDATA[", tag) {
+                    return .Declaration
+                }
+            }
+            .TagName
+        },
+        .Tag | .Equals => {
+            if c == '>' { return end_tag(mut g, false) }
+            if blank(c) { return g.scan }
+            if c == '/' && g.scan is .Tag { return .Slash }
+            if c == '=' && g.scan is .Equals { return .Quote }
+            g.attribute.len = 0
+            g.attribute.push(c)
+            .Attribute
+        },
+        .Attribute => {
+            if c == '=' { return .Quote }
+            if c == '>' { return end_tag(mut g, false) }
+            if blank(c) { return .Equals }
+            g.attribute.push(c)
+            .Attribute
+        },
+        .Quote => {
+            if c == '"' || c == '\'' {
+                g.value = .{}
+                return .Value(c)
+            }
+            if c == '>' { return end_tag(mut g, false) }
+            if blank(c) { .Quote } else { .Tag }
+        },
+        .Value(quote) => {
+            if c != quote {
+                g.value.push(c)
+                return g.scan
+            }
+            if g.attribute.len <= 8 {
+                let attr = local(g.attribute)
+                if std.bytes.eq(attr, b"lat") { g.lat = g.value.e7() }
+                if std.bytes.eq(attr, b"lon") { g.lon = g.value.e7() }
+            }
+            .Tag
+        },
+        .Slash => {
+            if c == '>' { return end_tag(mut g, true) }
+            if blank(c) { .Slash } else { .Tag }
+        },
+        .Comment(n) => {
+            if c == '-' { .Comment(std.num.min(n + 1, 2)) }
+            else if c == '>' && n == 2 { .Text }
+            else { .Comment(0) }
+        },
+        .Cdata(n) => {
+            if c == ']' {
+                if n == 2 { name_byte(mut g, ']') }
+                return .Cdata(std.num.min(n + 1, 2))
+            }
+            if c == '>' && n == 2 { return .Text }
+            for _ in 0..n.to_u64() { name_byte(mut g, ']') }
+            name_byte(mut g, c)
+            .Cdata(0)
+        },
+        .Declaration => { if c == '>' { .Text } else { .Declaration } },
+        .Refused => .Refused,
+    }
+}

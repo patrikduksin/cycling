@@ -1,0 +1,81 @@
+namespace vana.sensors
+
+@derive(Copy, Eq, Hash)
+priv struct Learning {
+    priv windows: u64 = 0,
+    priv pending: bool = false,
+    priv unsafe_edge: bool = false,
+}
+
+@derive(Copy, Eq, std.Show)
+priv enum Change { Ride, Replace, Finish, Manual, Locked, Unchanged }
+
+@derive(Copy)
+priv struct LearningModel { priv ignore_manual: bool = false }
+
+impl verify.Named<Change> for LearningModel {
+    fn action_name(_m: Self, action: Change) -> str { "$action" }
+}
+
+impl verify.Model<Learning, Change> for LearningModel {
+    fn init(_m: Self, mut out: Vec<Learning>) { out.push(.{}) }
+
+    fn actions(_m: Self, _state: Learning, mut out: Vec<Change>) {
+        out.push(.Ride)
+        out.push(.Replace)
+        out.push(.Finish)
+        out.push(.Manual)
+        out.push(.Locked)
+        out.push(.Unchanged)
+    }
+
+    fn step(m: Self, state: Learning, action: Change) -> Option<Learning> {
+        let s = Sensors.new()
+        let before: Option<u16> = if state.pending { .Some(2000) } else { .None }
+        s.learner = Learner {
+            source: .Some(.Replay), sizes: [20000; 8], next: state.windows % 8,
+            result: .{ windows: state.windows, pending_mm: before,
+                estimate_mm: if state.windows >= 3 { .Some(2000) } else { .None } },
+        }
+        let applied: Option<u16> = .None
+        match action {
+            .Ride => kilometre(mut s, .Replay),
+            .Replace => s.reset_calibration(),
+            .Finish | .Manual | .Locked | .Unchanged => {
+                let manual = action == .Manual && !m.ignore_manual
+                applied = s.take_learned(.{ manual, mm: if action == .Unchanged { 2000 } else { 2136 } }, action == .Locked)
+            },
+        }
+        let windows = match action {
+            .Ride => std.num.min(state.windows + 1, 8),
+            .Replace => 0,
+            _ => state.windows,
+        }
+        let expected: Option<u16> = if windows >= 3 { .Some(2000) } else { .None }
+        let result = s.calibration()
+        let valid = result.windows == windows && result.estimate_mm == expected
+            && result.pending_mm == (if action == .Ride { expected } else { .None })
+            && applied == (if action == .Finish { before } else { .None })
+        .Some(.{ windows: result.windows, pending: result.pending_mm.is_some(), unsafe_edge: !valid })
+    }
+
+    fn check(_m: Self, state: Learning, mut broken: Vec<verify.FailureId>) {
+        if state.unsafe_edge { broken.push(verify.FailureId.invariant("wheel", .Custom("unsafe settlement"))) }
+    }
+}
+
+test "all reachable uniform wheel windows and settlements respect the rider's choice" {
+    let model = verify.spec<LearningModel, Learning, Change>(LearningModel {})
+    let graph = model.try_explore(.{ deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 15
+}
+
+test "ignoring manual mode applies a proposal after three windows" {
+    let model = verify.spec<LearningModel, Learning, Change>(LearningModel { ignore_manual: true })
+    let graph = model.try_explore(.{ deadlock: true })
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert id.op == "wheel" && id.kind == .Custom("unsafe settlement")
+    assert steps.len() == 4 && steps[3] == .Manual
+    for i in 0..3 { assert steps[i] == .Ride }
+}

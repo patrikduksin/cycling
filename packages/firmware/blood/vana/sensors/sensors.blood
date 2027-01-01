@@ -1,0 +1,151 @@
+namespace vana.sensors
+
+@derive(Copy, Eq)
+pub struct Position {
+    pub lat_e7: i32,
+    pub lon_e7: i32,
+}
+
+@derive(Copy)
+priv struct Reading {
+    priv at: u64 = 0,
+    priv motion: vana.ride.Motion = .Lost,
+}
+
+pub struct Sensors {
+    priv line: [u8; 512] = [0; 512],
+    priv len: u64 = 0,
+    priv learner: Learner = Learner {},
+    priv gps: Gps = Gps {},
+    priv wheel: Wheel = Wheel {},
+    priv speed: Wheel = Wheel {},
+    priv combined: Wheel = Wheel {},
+    priv ble: Ble = Ble {},
+    priv ground: Reading = Reading {},
+    priv sentences: u64 = 0,
+    priv replay_at: Option<u64> = .None,
+}
+
+pub fn Sensors.new() -> Sensors { Sensors {} }
+
+pub fn Sensors.feed(mut s: Sensors, now_ms: u64, bytes: [u8]) {
+    if s.replaying(now_ms) { return }
+    if s.replay_at.is_some() { s.gps_boundary() }
+    for byte in bytes {
+        if byte == '$' {
+            s.len = 0
+        } else if s.len == 0 {
+            continue
+        } else if byte == '\r' || byte == '\n' {
+            if decode(mut s.gps, now_ms, s.line[..s.len]) {
+                s.sentences = s.sentences.saturating_add(1)
+                s.ground = reading(s.gps)
+            }
+            s.len = 0
+            continue
+        } else if s.len == s.line.len() || byte < 32 || byte > 126 {
+            s.len = 0
+            continue
+        }
+        s.line[s.len] = byte
+        s.len += 1
+    }
+}
+
+pub fn Sensors.sentences(s: Sensors) -> u64 { s.sentences }
+
+pub fn Sensors.replaying(s: Sensors, now: u64) -> bool {
+    s.replay_at is .Some(at) && gps_fresh(at, now)
+}
+
+/// A checked replay owns the receiver until its last sentence goes stale.
+pub fn Sensors.inject(mut s: Sensors, now: u64, line: [u8]) -> bool {
+    if line.len() == 0 || line.len() > s.line.len() || line[0] != '$' { return false }
+    for byte in line[1..] {
+        if byte == '$' || byte < 32 || byte > 126 { return false }
+    }
+    if s.replaying(now) {
+        if !decode(mut s.gps, now, line) { return false }
+    } else {
+        let fresh = Gps {}
+        if !decode(mut fresh, now, line) { return false }
+        interrupt(mut s.learner)
+        s.gps = move fresh
+    }
+    s.len = 0
+    s.sentences = s.sentences.saturating_add(1)
+    s.ground = reading(s.gps)
+    s.replay_at = .Some(now)
+    true
+}
+
+pub fn Sensors.gps_boundary(mut s: Sensors) {
+    s.gps_loss()
+    s.gps.clock = .None
+}
+
+pub fn Sensors.gps_loss(mut s: Sensors) {
+    interrupt(mut s.learner)
+    s.len = 0
+    let clock: Option<ReceiverClock> = if s.replay_at.is_some() { .None } else { s.gps.clock }
+    s.replay_at = .None
+    s.gps = Gps { clock }
+    s.ground = Reading {}
+}
+
+/// Replay values are already in mm/s. Lost drops both sources and their baselines.
+pub fn Sensors.measure(mut s: Sensors, now_ms: u64, motion: vana.ride.Motion) {
+    let sample = Reading { at: now_ms, motion }
+    match motion {
+        .Lost => {
+            s.gps_boundary()
+            s.sentences = 0
+            s.wheel = Wheel {}
+            s.speed = Wheel {}
+            s.combined = Wheel {}
+            s.ble.wheel = Wheel {}
+        },
+        .Measured(.Wheel, _) | .Unknown(.Wheel) => {
+            disconnect(mut s.learner, .Replay)
+            s.wheel = Wheel { reading: sample }
+        },
+        .Measured(.Gps, _) | .Unknown(.Gps) => { s.ground = sample },
+    }
+}
+
+pub fn Sensors.motion(s: Sensors, now_ms: u64) -> vana.ride.Motion {
+    let ble = s.ble.wheel.reading
+    let live = now_ms >= ble.at && now_ms - ble.at <= 3000
+    if live && ble.motion is .Measured(_, _) { return ble.motion }
+    let speed = s.speed.reading
+    let combined = s.combined.reading
+    let speed_fresh = now_ms >= speed.at && now_ms - speed.at <= 3000
+    let combined_fresh = now_ms >= combined.at && now_ms - combined.at <= 3000
+    if speed_fresh && speed.motion is .Measured(_, _) { return speed.motion }
+    if combined_fresh && combined.motion is .Measured(_, _) { return combined.motion }
+    let wheel = s.wheel.reading
+    let fresh = now_ms >= wheel.at && now_ms - wheel.at < 3000
+    if fresh && wheel.motion is .Measured(_, _) { return wheel.motion }
+    let gps = s.ground
+    let ground = if gps_fresh(gps.at, now_ms) { gps.motion } else { vana.ride.Motion.Lost }
+    if ground is .Measured(_, _) { return ground }
+    if live && ble.motion is .Unknown(_) { return ble.motion }
+    if speed_fresh && speed.motion is .Unknown(_) { return speed.motion }
+    if combined_fresh && combined.motion is .Unknown(_) { return combined.motion }
+    if fresh && wheel.motion is .Unknown(_) { return wheel.motion }
+    ground
+}
+
+priv fn gps_fresh(at: u64, now: u64) -> bool { now >= at && now - at <= 2000 }
+
+pub fn Sensors.position(s: Sensors, now_ms: u64) -> Option<Position> {
+    let (_, point) = s.timed_position(now_ms)?
+    .Some(point)
+}
+
+/// Map prediction is paced by the fix, independent of the card read that serviced it.
+pub fn Sensors.timed_position(s: Sensors, now_ms: u64) -> Option<(u64, Position)> {
+    let .Some(latest) = s.gps.latest else { return .None }
+    if !latest.good || !gps_fresh(latest.at, now_ms) { return .None }
+    .Some((latest.at, latest.fix.position))
+}

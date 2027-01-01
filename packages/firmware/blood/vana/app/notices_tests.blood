@@ -1,0 +1,332 @@
+namespace vana.app
+
+priv fn pass_ok(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark> needs { Storage } {
+    app.pass(now, event) catch { _ => { assert false; .None } }
+}
+
+priv fn nmea_rmc(time_hhmmss: str, lat_ddmm: str, lon_dddmm: str) -> str {
+    let body = "GPRMC,$time_hhmmss,A,$lat_ddmm,N,$lon_dddmm,W,12.0,0.0,010126,,,A"
+    let sum: u8 = 0
+    for i in 0..body.len() { sum = sum ^ body.byte(i) }
+    let hex = "0123456789ABCDEF"
+    let hi = hex[(sum >> 4).to_u64()..(sum >> 4).to_u64() + 1]
+    let lo = hex[(sum & 15).to_u64()..(sum & 15).to_u64() + 1]
+    let out = "$"
+    out.push(body)
+    out.push("*")
+    out.push(hi)
+    out.push(lo)
+    out.push("\r\n")
+    out
+}
+
+test "manual lap notice computes active time, weighted power, expiry and Confirm clearing" {
+    provide { Ram(1024), Storage.Ram } {
+        let app = App.empty()
+        let _ = pass_ok(mut app, 0, .AutoLap(.Off))
+        let _ = pass_ok(mut app, 1000, .Button(.Act))
+
+        for s in 0u64..10 {
+            let t = 1000 + s * 1000
+            let _ = pass_ok(mut app, t, .Power(200))
+            let _ = pass_ok(mut app, t + 1000, .Tick)
+        }
+        for s in 10u64..20 {
+            let t = 1000 + s * 1000
+            let _ = pass_ok(mut app, t, .Power(300))
+            let _ = pass_ok(mut app, t + 1000, .Tick)
+        }
+        let mark = pass_ok(mut app, 21000, .Button(.Back))
+        assert mark == .Some(.Lap)
+        let want = vana.ui.Notice.Lap(.{ number: 1, time_secs: 20, avg_power: .Some(250) })
+        assert app.notice() == .Some(want)
+
+        let _ = pass_ok(mut app, 22999, .Tick)
+        assert app.notice() == .Some(want)
+        let _ = pass_ok(mut app, 23000, .Tick)
+        assert app.notice().is_none()
+
+        let _ = pass_ok(mut app, 24000, .Button(.Act))
+        assert app.summary().phase == .Paused
+        let _ = pass_ok(mut app, 34000, .Button(.Act))
+        assert app.summary().phase == .Recording
+        let _ = pass_ok(mut app, 36000, .Button(.Back))
+        assert app.notice() == .Some(.Lap(.{ number: 2, time_secs: 5, avg_power: .Some(300) }))
+
+        let _ = pass_ok(mut app, 40000, .Button(.Back))
+        let lap3 = vana.ui.Notice.Lap(.{ number: 3, time_secs: 4, avg_power: .None })
+        assert app.notice() == .Some(lap3)
+
+        let _ = pass_ok(mut app, 40400, .Button(.Act))
+        assert app.summary().phase == .Paused
+        assert app.notice() == .Some(lap3)
+        let _ = pass_ok(mut app, 40800, .Button(.Back))
+        assert app.summary().phase == .Confirm
+        assert app.notice().is_none()
+        let _ = pass_ok(mut app, 41000, .Button(.Back))
+        assert app.summary().phase == .Paused
+        assert app.notice().is_none()
+    }
+}
+
+test "automatic distance and position laps emit finalized lap notices" {
+    provide { Ram(1024), Storage.Ram } {
+        let dist = App.empty()
+        let _ = pass_ok(mut dist, 0, .AutoLap(.Every(1)))
+        let _ = pass_ok(mut dist, 0, .Speed(.Measured(.Wheel, 50000)))
+        let _ = pass_ok(mut dist, 0, .Power(220))
+        let _ = pass_ok(mut dist, 0, .Button(.Act))
+        for s in 1u64..=20 {
+            let t = s * 1000
+            let _ = pass_ok(mut dist, t, .Speed(.Measured(.Wheel, 50000)))
+            let _ = pass_ok(mut dist, t, .Power(220))
+        }
+        assert dist.summary().laps == 1
+        assert dist.notice() == .Some(.Lap(.{ number: 1, time_secs: 20, avg_power: .Some(220) }))
+        let _ = pass_ok(mut dist, 21999, .Tick)
+        assert dist.notice().is_some()
+        let _ = pass_ok(mut dist, 22000, .Tick)
+        assert dist.notice().is_none()
+    }
+
+    provide { Ram(512), Storage.Ram } {
+        let pos = App.empty()
+        let _ = pass_ok(mut pos, 0, .AutoLap(.AtStart))
+        let _ = pass_ok(mut pos, 0, .Speed(.Measured(.Wheel, 10000)))
+        let _ = pass_ok(mut pos, 0, .Button(.Act))
+        for step in 0u64..=40 {
+            let s = step * 2
+            let t = s * 1000
+            let mm = if s < 60 { "00" } else { "01" }
+            let ss_v = s % 60
+            let ss = if ss_v < 10 { "0$ss_v" } else { "$ss_v" }
+            let frac = if step <= 17 { 1000 + step * 108 } else { 1000 + 17 * 108 - (step - 17) * 108 }
+            let pad = if frac < 1000 { "0$frac" } else { "$frac" }
+            let line = nmea_rmc("12$mm$ss", "0010.$pad", "00000.000")
+            pos.nmea(t, std.bytes.of_str(line).view_of())
+            let _ = pass_ok(mut pos, t, .Speed(.Measured(.Wheel, 10000)))
+            let _ = pass_ok(mut pos, t, .Power(180))
+            if pos.summary().laps > 0 { break }
+        }
+        assert pos.summary().laps == 1
+        assert pos.notice() is .Some(.Lap(lap)) && lap.number == 1 && lap.avg_power == .Some(180)
+    }
+}
+
+test "active workout laps show workout cues instead of lap notices while post-workout free laps show them" {
+    provide { Ram(256), Storage.Ram } {
+        let app = App.empty()
+        let _ = pass_ok(mut app, 0, .Workout(.Some(.Vo2Max)))
+        let _ = pass_ok(mut app, 1000, .Button(.Act))
+        let _ = pass_ok(mut app, 5000, .Power(150))
+        let _ = pass_ok(mut app, 5000, .Button(.Back))
+        assert app.summary().laps == 1
+        assert app.notice() == .Some(.WorkoutStep(.{
+            intensity: .Work, repetition: 0, repeats: 5, length: .Time(180),
+        }))
+        let _ = pass_ok(mut app, 7000, .Tick)
+        assert app.notice() == .Some(.RecordingLeft(16))
+
+        let t: u64 = 9000
+        while !app.training.done() {
+            let _ = pass_ok(mut app, t, .Button(.Back))
+            if app.training.done() {
+                assert app.notice() == .Some(.WorkoutDone)
+                assert app.page() == .Main
+            } else {
+                assert app.notice() is .Some(.WorkoutStep(_))
+                assert app.page() == .Workout
+            }
+            t += 4000
+        }
+        let finished_laps = app.summary().laps
+        let done_active = app.summary().active_ms
+        let _ = pass_ok(mut app, t + 1000, .Power(210))
+        let _ = pass_ok(mut app, t + 3000, .Power(210))
+        let _ = pass_ok(mut app, t + 5000, .Button(.Back))
+        assert app.summary().laps == finished_laps + 1
+        assert app.notice() == .Some(.Lap(.{
+            number: (finished_laps + 1).to_u16(),
+            time_secs: ((app.summary().active_ms - done_active) / 1000).to_u32(),
+            avg_power: .Some(210),
+        }))
+    }
+}
+
+test "auto-resume shows for 3 s, clears on manual pause, and preserves pause reminder" {
+    provide { Ram(256), Storage.Ram } {
+        let app = App.empty()
+        let _ = pass_ok(mut app, 0, .Automatic(true))
+        let _ = pass_ok(mut app, 0, .AutoLap(.Off))
+        let _ = pass_ok(mut app, 1000, .Speed(.Measured(.Wheel, 5000)))
+        let _ = pass_ok(mut app, 1000, .Button(.Act))
+        assert app.summary().phase == .Recording
+
+        let _ = pass_ok(mut app, 2000, .Speed(.Measured(.Wheel, 0)))
+        let _ = pass_ok(mut app, 3000, .Speed(.Measured(.Wheel, 0)))
+        assert app.summary().phase == .AutoPaused
+        assert app.notice().is_none()
+
+        let _ = pass_ok(mut app, 4000, .Speed(.Measured(.Wheel, 3000)))
+        let _ = pass_ok(mut app, 5000, .Speed(.Measured(.Wheel, 3000)))
+        assert app.summary().phase == .Recording
+        assert app.notice() == .Some(.AutoResume)
+        let _ = pass_ok(mut app, 8000, .Speed(.Measured(.Wheel, 3000)))
+        assert app.notice() == .Some(.AutoResume)
+        let _ = pass_ok(mut app, 8001, .Tick)
+        assert app.notice() == .Some(.RecordingLeft(16))
+
+        let _ = pass_ok(mut app, 9000, .Speed(.Measured(.Wheel, 0)))
+        let _ = pass_ok(mut app, 10000, .Speed(.Measured(.Wheel, 0)))
+        assert app.summary().phase == .AutoPaused
+        let _ = pass_ok(mut app, 11000, .Speed(.Measured(.Wheel, 3000)))
+        let _ = pass_ok(mut app, 12000, .Speed(.Measured(.Wheel, 3000)))
+        assert app.notice() == .Some(.AutoResume)
+        let _ = pass_ok(mut app, 12500, .Button(.Act))
+        assert app.summary().phase == .Paused
+        assert app.notice().is_none()
+
+        let _ = pass_ok(mut app, 13000, .Speed(.Measured(.Wheel, 4000)))
+        let _ = pass_ok(mut app, 15000, .Speed(.Measured(.Wheel, 4000)))
+        let _ = pass_ok(mut app, 16000, .Speed(.Measured(.Wheel, 4000)))
+        assert app.alert() == .Some(.Remind)
+        assert app.notice().is_none()
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum NoticeInput { Act, Back, Move, FastTick }
+
+@derive(Copy, Eq, Hash)
+priv struct NoticeHistory {
+    steps: [NoticeInput; 5] = [.FastTick; 5],
+    count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct NoticeModel { skip_confirm_clear: bool = false }
+
+impl verify.Model<NoticeHistory, NoticeInput> for NoticeModel {
+    fn init(_m: Self, mut out: Vec<NoticeHistory>) { out.push(.{}) }
+
+    fn actions(_m: Self, h: NoticeHistory, mut out: Vec<NoticeInput>) {
+        if h.count == h.steps.len() { return }
+        out.push(.Act)
+        out.push(.Back)
+        out.push(.Move)
+        out.push(.FastTick)
+    }
+
+    fn step(_m: Self, h: NoticeHistory, input: NoticeInput) -> Option<NoticeHistory> {
+        let next = h
+        next.steps[h.count] = input
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: NoticeHistory, mut broken: Vec<verify.FailureId>) {
+        provide { Ram(64), Storage.Ram } {
+            if !(check_notice_history(h, m.skip_confirm_clear) ?? false) {
+                broken.push(verify.FailureId.invariant("notices", .Custom("broken notice policy")))
+            }
+        }
+    }
+}
+
+priv fn check_notice_history(h: NoticeHistory, skip_confirm_clear: bool) -> bool
+    needs { Storage } fails { MediaError } {
+    let app = App.empty()
+    let _ = app.pass(0, .AutoLap(.Off))?
+    let _ = app.pass(0, .Automatic(true))?
+    let _ = app.pass(100, .Button(.Act))?
+
+    let expected_lap_at: Option<(u64, u16)> = .None
+    let transition: Option<(u64, vana.ui.Transition)> = .Some((100, .Recording))
+    let now: u64 = 100
+    for i in 0..h.count {
+        let input = h.steps[i]
+        now += if input == .FastTick { 2000 } else { 500 }
+        let before = app.summary()
+        let event: Event = match input {
+            .Act => .Button(.Act),
+            .Back => .Button(.Back),
+            .Move => .Button(.Move),
+            .FastTick => .Tick,
+        }
+        let mark = app.pass(now, event)?
+        let after = app.summary()
+        if before.phase != after.phase {
+            transition = match after.phase {
+                .Recording if before.phase == .Home => .Some((now, .Recording)),
+                .Recording => .Some((now, .Resumed)),
+                _ => .None,
+            }
+        }
+        if mark == .Some(.Start) || after.phase == .Home || after.phase == .Done {
+            expected_lap_at = .None
+        } else if after.laps > before.laps {
+            expected_lap_at = .Some((now, after.laps.to_u16()))
+        }
+        if after.phase == .Confirm && !skip_confirm_clear {
+            expected_lap_at = .None
+        }
+
+        let want_lap: Option<u16> = match expected_lap_at {
+            .Some((at, n)) if now.saturating_sub(at) < TOAST_MS
+                && (after.phase == .Recording || after.phase == .Paused || after.phase == .AutoPaused) => .Some(n),
+            _ => .None,
+        }
+        let got_lap: Option<u16> = match app.notice() {
+            .Some(.Lap(lap)) => .Some(lap.number),
+            _ => .None,
+        }
+        if got_lap != want_lap { return false }
+        if want_lap.is_some() { continue }
+        if transition is .Some((at, change)) && now - at < 2000 {
+            if app.notice() != .Some(.Transition(change)) { return false }
+        } else if after.phase == .Recording {
+            if !(app.notice() is .Some(.RecordingLeft(_))) { return false }
+        } else if app.notice().is_some() { return false }
+    }
+    true
+}
+
+test "all five-step notice histories enforce transitions, lap priority, expiry and Confirm clearing" {
+    let good = verify.spec<NoticeModel, NoticeHistory, NoticeInput>(NoticeModel {}).try_explore(.{})
+    good.verdict.assert_proved()
+    assert good.space.is_exhausted() && good.space.states_len() == 1365
+    let bad = verify.spec<NoticeModel, NoticeHistory, NoticeInput>(NoticeModel { skip_confirm_clear: true }).try_explore(.{})
+    verify.breaks("omitted confirm clear", bad.verdict,
+        op: .Some("notices"), kind: .Some(.Custom("broken notice policy"))).assert_caught()
+}
+
+test "the hour boundary includes a reserved terminal and the unflushed batch" {
+    provide { Ram(903), Storage.Ram } {
+        let app = App.empty()
+        let _ = app.pass(0, .Button(.Act))?
+        for s in 1u64..=4 { let _ = app.pass(s * 1000, .Tick)? }
+        assert app.used() == 2 && app.notice() == .Some(.NoSpeed)
+        let _ = app.pass(5000, .Tick)?
+        assert app.used() == 2 && app.notice() == .Some(.RecordingLeft(59))
+    }
+}
+
+test "full storage explains a refused start or an incomplete ride without promising a save" {
+    provide { Ram(0), Storage.Ram } {
+        let app = App.empty()
+        let assert .Err(.Full) = try app.pass(100, .Button(.Act))
+        assert app.summary().phase == .Home && app.notice() == .Some(.Transition(.StorageNotReady))
+        let _ = app.pass(2100, .Tick)?
+        assert app.notice().is_none() && app.screen(.Volatile).storage == .Full
+    }
+    provide { Ram(4), Storage.Ram } {
+        let app = App.empty()
+        let _ = app.pass(0, .Button(.Act))?
+        for s in 1u64..=4 { let _ = app.pass(s * 1000, .Tick)? }
+        assert app.notice() == .Some(.RecordingLeft(0))
+        for s in 5u64..=11 { let _ = app.pass(s * 1000, .Tick)? }
+        assert app.notice() == .Some(.RecordingLeft(0))
+        assert app.pass(12000, .Tick)?.is_none() && app.summary().phase == .Done
+        assert app.notice().is_none() && app.screen(.Volatile).storage == .Full
+    }
+}

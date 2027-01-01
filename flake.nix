@@ -30,6 +30,7 @@
     in
     {
       packages = forSystems (pkgs: {
+        blood = pkgs.callPackage ./nix/blood.nix { };
         esp-rust = pkgs.callPackage ./nix/esp-rust.nix { };
         xtool = pkgs.callPackage ./nix/xtool.nix { };
       });
@@ -39,7 +40,7 @@
         import ./nix/shell.nix {
           inherit pkgs;
           inherit (pkgs) lib;
-          inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) esp-rust;
+          inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) esp-rust blood;
         }
       );
 

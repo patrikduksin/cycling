@@ -1,0 +1,128 @@
+namespace vana.course
+
+priv fn out_and_back(gap: f32) -> Course {
+    let course = start(.{ lat_e7: 0, lon_e7: 0 })
+    course.line = [
+        Vertex {}, .{ at: .{ y: 500.0 }, along: 500.0 },
+        .{ at: .{ x: gap, y: 500.0 }, along: 500.0 + gap },
+        .{ at: .{ x: gap }, along: 1000.0 + gap },
+    ]
+    course
+}
+
+priv fn shown_leg(mut c: Course, ms: u64, x: i32, y: i32, h: Option<u16>, speed: Option<u32>) -> u64 {
+    let pos = vana.sensors.Position { lat_e7: y, lon_e7: x }
+    c.observe(ms, .Some(.{ taken_ms: ms, position: pos, heading: h, speed_mm_s: speed }))
+    let pose = vana.ride.Pose { east: x.to_f32() * M_PER_E7, north: y.to_f32() * M_PER_E7,
+        origin: (0, 0), east_per_e7: M_PER_E7, heading: h, taken_ms: ms }
+    let assert .Some(route) = c.route_start(c.place(pose.origin, M_PER_E7), pose)
+    route.next
+}
+
+test "parallel legs hold through jitter, duplicate fixes, slow travel and stops" {
+    let c = out_and_back(30.0)
+    assert shown_leg(mut c, 0, 1200, 10000, .Some(0), .None) == 1
+    assert shown_leg(mut c, 1, 2000, 10000, .Some(1536), .None) == 1
+    assert shown_leg(mut c, 1, 2000, 10000, .Some(1536), .None) == 1
+    assert shown_leg(mut c, 2, 2200, 10000, .Some(1536), .Some(0)) == 1
+    assert shown_leg(mut c, 3, 2400, 10000, .Some(1536), .Some(1500)) == 1
+    assert shown_leg(mut c, 4, 2500, 10000, .Some(1536), .Some(1500)) == 1
+    assert shown_leg(mut c, 5, 2600, 10000, .Some(1536), .Some(1500)) == 3
+    assert shown_leg(mut c, 6, 0, 10000, .None, .None) == 3
+    c.restart()
+    assert shown_leg(mut c, 7, 0, 10000, .None, .None) == 1
+}
+
+test "a tie favours the leg nearest the finish, a positive heading projection wins within 25 m" {
+    let c = out_and_back(0.0)
+    assert shown_leg(mut c, 0, 0, 10000, .None, .None) == 3
+    c.restart()
+    assert shown_leg(mut c, 0, 0, 10000, .Some(1023), .None) == 1
+    assert shown_leg(mut c, 1, 0, 9800, .Some(2048), .None) == 1
+    assert shown_leg(mut c, 2, 0, 9600, .Some(2048), .None) == 1
+    assert shown_leg(mut c, 3, 0, 9400, .Some(2048), .None) == 3
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum LegFix { Reverse, Across, Idle, Short }
+
+@derive(Copy, Eq, Hash)
+priv struct LegHistory {
+    priv fixes: [LegFix; 4] = [.Idle; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct HoldModel { priv ignore_stop: bool = false }
+
+impl verify.Model<LegHistory, LegFix> for HoldModel {
+    fn init(_m: Self, mut out: Vec<LegHistory>) { out.push(.{}) }
+    fn actions(_m: Self, s: LegHistory, mut out: Vec<LegFix>) {
+        if s.count < s.fixes.len() {
+            for fix in [LegFix.Reverse, .Across, .Idle, .Short] { out.push(fix) }
+        }
+    }
+    fn step(_m: Self, s: LegHistory, fix: LegFix) -> Option<LegHistory> {
+        let next = s
+        next.fixes[s.count] = fix
+        next.count += 1
+        .Some(next)
+    }
+    fn check(m: Self, s: LegHistory, mut broken: Vec<verify.FailureId>) {
+        let c = out_and_back(6.0)
+        let _ = shown_leg(mut c, 0, 0, 20000, .Some(0), .None)
+        let against = 0u32
+        let y = 20000i32
+        for i in 0..s.count {
+            let f = s.fixes[i]
+            if f == .Reverse { against += 1 }
+            else if f == .Across || (f == .Idle && !m.ignore_stop) { against = 0 }
+            if f != .Short { y -= 250 }
+            let heading = if f == .Reverse { 2048u16 } else { 1024u16 }
+            let speed = if f == .Idle { 0u32 } else { 5000u32 }
+            let leg = shown_leg(mut c, i + 1, 0, y, .Some(heading), .Some(speed))
+            if (leg == 3) != (against >= 3) {
+                broken.push(verify.FailureId.invariant("leg", .Custom("changed without a confirmed reversal")))
+            }
+            if leg == 3 { return }
+        }
+    }
+}
+
+test "only three contrary moving fixes switch the held direction" {
+    let graph = verify.spec<HoldModel, LegHistory, LegFix>(HoldModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 341
+    let bad = verify.spec<HoldModel, LegHistory, LegFix>(HoldModel { ignore_stop: true }).try_explore(.{})
+    assert bad.verdict is .Violated { .. }
+}
+
+priv fn leg_pick(mut state: u64, n: u64) -> u64 {
+    state = (state * 1664525 + 1013904223) & 0xffffffff
+    (state >> 8) % n
+}
+
+// Rust route_leg::RouteLeg::observe on the same four-fix histories.
+// Stop short of the fifth fix, where the follower can take over.
+test "the displayed leg agrees with Rust near parallel roads at the heading and speed thresholds" {
+    let headings: [Option<u16>; 9] = [.None, .Some(0), .Some(1023), .Some(1024), .Some(1536),
+        .Some(1537), .Some(2048), .Some(2560), .Some(3072)]
+    let speeds: [Option<u32>; 5] = [.None, .Some(0), .Some(1387), .Some(1388), .Some(20000)]
+    let state = 12u64
+    let legs = Vec.with_capacity<u8>(8192)
+    for _ in 0..2048 {
+        let c = out_and_back(leg_pick(mut state, 51).to_f32())
+        let x = leg_pick(mut state, 7000).to_i32() - 2000
+        let y = 10000i32
+        for k in 0u64..4 {
+            if k > 0 {
+                x += leg_pick(mut state, 5001).to_i32() - 2500
+                y += leg_pick(mut state, 1001).to_i32() - 500
+            }
+            let heading = headings[leg_pick(mut state, headings.len())]
+            let speed = speeds[leg_pick(mut state, speeds.len())]
+            legs.push(shown_leg(mut c, k, x, y, heading, speed).to_u8())
+        }
+    }
+    assert std.hash.crc32(legs) == 0xeb15ffc9
+}

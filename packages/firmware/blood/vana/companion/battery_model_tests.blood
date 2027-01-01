@@ -1,0 +1,120 @@
+namespace vana.companion
+
+@derive(Copy, Eq, Hash)
+priv enum BatteryStep {
+    Poll,
+    Closed,
+    Opened,
+    BatLow,
+    BatGood,
+    Loss,
+}
+
+@derive(Copy, Eq, Hash)
+priv struct BatteryTrace {
+    priv steps: [BatteryStep; 4] = [.Poll; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct BatteryLifecycleModel { priv leak_on_switch: bool }
+
+impl verify.Model<BatteryTrace, BatteryStep> for BatteryLifecycleModel {
+    fn init(_m: Self, mut out: Vec<BatteryTrace>) { out.push(BatteryTrace {}) }
+
+    fn actions(_m: Self, s: BatteryTrace, mut out: Vec<BatteryStep>) {
+        if s.count == 4 { return }
+        out.push(.Poll)
+        out.push(.Closed)
+        out.push(.Opened)
+        out.push(.BatLow)
+        out.push(.BatGood)
+        out.push(.Loss)
+    }
+
+    fn step(_m: Self, s: BatteryTrace, a: BatteryStep) -> Option<BatteryTrace> {
+        let next = s
+        next.steps[s.count] = a
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: BatteryTrace, mut broken: Vec<verify.FailureId>) {
+        if !battery_handoff_agrees(s, m.leak_on_switch) {
+            broken.push(verify.FailureId.invariant("sensor_battery", .Custom("stale or misattributed battery")))
+        }
+    }
+}
+
+priv fn battery_handoff_agrees(trace: BatteryTrace, leak_on_switch: bool) -> bool {
+    let link = ride_link(two_hearts())
+    let _ = transmit(mut link, 3000)
+    let _ = feed(mut link, 3001, frame(1, OPENED))
+    let _ = feed(mut link, 3002, common_battery_frame(120, 0, 0x80, 0x42))
+    assert link.sensor_battery(HEART).map { move b => b.status } == .Some(.Low)
+    assert link.prefer(OTHER_HEART, 3003)
+    assert transmit(mut link, 3003)[11] == 1
+    let released = false
+    let sent = false
+    let live = false
+    let want: Option<vana.sensors.BatteryStatus> = .None
+    for i in 0..trace.count {
+        let now = 3004 + i
+        match trace.steps[i] {
+            .Poll => {
+                if link.poll(now) is .Some(bytes) {
+                    if !released || bytes[7..12] != [120, 0x34, 0x13, 5, 0] { return false }
+                    link.submitted(now, true)
+                    sent = true
+                }
+            },
+            .Closed => {
+                let _ = feed(mut link, now, frame(1, CLOSED))
+                released = true
+                live = false
+                want = .None
+            },
+            .Opened => {
+                let _ = feed(mut link, now, frame(1, OPENED))
+                if sent {
+                    live = true
+                    sent = false
+                    want = .None
+                    if leak_on_switch {
+                        // Deliberate defect: inject HEART's old Low battery into OTHER_HEART on open.
+                        let assert .Some(idx) = index_of(120)
+                        note_battery(mut link.rx.channels[idx], vana.sensors.Battery { status: .Low })
+                    }
+                }
+            },
+            .BatLow => {
+                let _ = feed(mut link, now, common_battery_frame(120, 0, 0x80, 0x42))
+                if live { want = .Some(.Low) }
+            },
+            .BatGood => {
+                let _ = feed(mut link, now, common_battery_frame(120, 0, 0x00, 0x23))
+                if live { want = .Some(.Good) }
+            },
+            .Loss => {
+                link.loss(now)
+                sent = false
+                live = false
+                want = .None
+            },
+        }
+        if link.sensor_battery(HEART).is_some() { return false }
+        let got_other = link.sensor_battery(OTHER_HEART).map { move b => b.status }
+        let got_active = link.active_sensor_battery(120).map { move b => b.status }
+        if got_other != want || got_active != want { return false }
+    }
+    true
+}
+
+test "sensor battery resets on switch and loss and never leaks from previous peer" {
+    let sound = verify.spec<BatteryLifecycleModel, BatteryTrace, BatteryStep>(BatteryLifecycleModel { leak_on_switch: false }).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.states_len() == 1555
+    let broken = verify.spec<BatteryLifecycleModel, BatteryTrace, BatteryStep>(BatteryLifecycleModel { leak_on_switch: true }).try_explore(.{})
+    verify.breaks("leaked previous peer battery", broken.verdict,
+        op: .Some("sensor_battery"), kind: .Some(.Custom("stale or misattributed battery"))).assert_caught()
+}

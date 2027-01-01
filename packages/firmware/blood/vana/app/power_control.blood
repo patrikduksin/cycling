@@ -1,0 +1,111 @@
+namespace vana.app
+
+pub fn App.power_locked(app: App) -> bool { app.rest.locked }
+
+pub fn App.power_command(mut app: App, mut link: vana.companion.Link, text: str, now: u64, busy: bool)
+    -> vana.console.Reply {
+    if text == "POWER" || text == "POWER STATUS" {
+        let prompt = match app.power_prompt() {
+            .None => "none",
+            .Some(.Confirm) => "confirm",
+            .Some(.SyncFirst(_)) => "sync",
+            .Some(.Warning(_)) => "warning",
+            .Some(.TurningOff(_)) => "off",
+        }
+        let s = link.power_status()
+        return .{ data: "standby=${app.standby()} prompt=$prompt dimmed=${app.dimmed()} brightness=${app.brightness()} idle_ms=${app.inactive_ms(now)} state=${s.state} operation=${s.operation} ready=${s.ready} sequence=${s.sequence} failure=${s.failure} unsaved=${app.unsaved()}" }
+    }
+    let invalid = vana.console.Reply { status: "INVALID", data: "invalid power operation" }
+    let delay = match text {
+        "POWER SLEEP" | "POWER WAKE" | "POWER SHUTDOWN" => 0u64,
+        _ => {
+            let input = std.text.strip_prefix(text, "POWER SHUTDOWN AFTER ") ?? return invalid
+            let n = std.num.parse_u64(input) ?? return invalid
+            if n > 30000 { return invalid }
+            n
+        },
+    }
+    if text == "POWER WAKE" {
+        if link.request_wake() == .Accepted { return .{ status: "ACCEPTED", data: "wake requested" } }
+        return .{ status: "UNAVAILABLE", data: "no charging wake" }
+    }
+    if busy || !app.can_sleep() || app.rest.mode != .Awake {
+        return .{ status: "BUSY", data: "active work" }
+    }
+    if app.holds_unsynced() { return .{ status: "UNSYNCED", data: "sync RAM rides first" } }
+    let request = if text == "POWER SLEEP" { link.request_sleep(now) } else { link.request_shutdown(now, delay) }
+    match request {
+        .Accepted => {
+            app.rest.locked = true
+            app.controls.sheet = false
+            .{ status: "ACCEPTED", data: "sequence=${link.power_status().sequence}" }
+        },
+        .Invalid => invalid,
+        .Unavailable => .{ status: "UNAVAILABLE", data: "power unavailable" },
+    }
+}
+
+@derive(Copy)
+pub struct PowerPlatform {
+    pub central: bool,
+    pub drained: bool,
+    pub dark: bool,
+    pub panel_ok: bool,
+}
+
+/// Stop radio owners once. Their normal poll methods deliver the close
+/// completions, so the companion can wait for them without blocking input.
+pub fn App.service_power(mut app: App, mut link: vana.companion.Link, mut wifi: vana.wifi.Client,
+                         mut ble: vana.ble.Client, mut phone: PhoneSync, now: u64, platform: PowerPlatform)
+    needs { vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.phone.Peripheral, vana.ntp.Udp } {
+    let state = link.power_status()
+    if state.ready || state.state == .Initializing {
+        if app.rest.locked {
+            app.controls.activity(now)
+            app.rest.quiet_since = .None
+            app.rest.locked = false
+            app.request_redraw()
+        }
+        if state.ready || app.startup().is_some() { link.power_tick(now, platform.drained, true) }
+        return
+    }
+    app.rest.locked = true
+    let restored = true
+    if state.suspend() {
+        if !app.rest.suspended {
+            app.rest.suspended = true
+            app.controls.touch = Touch.new()
+            app.controls.waking = false
+            phone.suspend()
+            app.poll_time(now, false)
+            if !ble.suspend(now) { link.power_abort(now, .Ble) }
+            if !wifi.suspend(now) { link.power_abort(now, .Wifi) }
+            app.request_redraw()
+        }
+        let requires_dark = state.operation == .Some(.Sleep)
+        if requires_dark && !platform.panel_ok { link.power_abort(now, .Display) }
+        restored = !wifi.active() && !ble.active() && !phone.active() && (!requires_dark || platform.dark)
+    } else if app.rest.suspended {
+        if wifi.active() || ble.active() { restored = false }
+        else {
+            app.rest.suspended = false
+            app.connect_saved(now, mut wifi, mut ble, platform.central)
+            app.request_redraw()
+        }
+    }
+    link.power_tick(now, platform.drained, restored)
+}
+
+/// Reads on either side of the light sleep gap must never form a single sample.
+pub fn App.sleep_returned(mut app: App, mut link: vana.companion.Link, now: u64, result: vana.companion.SleepOutcome) needs { vana.trace.Sink } {
+    link.sleep_returned(now, result)
+    app.gps_loss()
+    app.battery = vana.battery.Monitor.new()
+    app.heart = Gauge {}
+    app.cadence = Gauge {}
+    app.power = Gauge {}
+    app.rest.anchor = .None
+    let _ = app.input(now, .Sensor(.Loss))
+    app.observe_trace(now, .Sensor(.Loss))
+    app.request_redraw()
+}

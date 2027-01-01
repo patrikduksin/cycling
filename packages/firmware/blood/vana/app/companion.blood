@@ -1,0 +1,130 @@
+namespace vana.app
+
+@derive(Copy)
+pub enum Delivery { Idle, Drive(Event), Restart }
+
+priv struct Ant {
+    priv radar: vana.radar.Radar = vana.radar.Radar.new(),
+    priv heart: Gauge = Gauge {},
+    priv power: Gauge = Gauge {},
+    priv pedal: vana.sensors.Cadence = vana.sensors.Cadence.new(),
+    priv combined: vana.sensors.Cadence = vana.sensors.Cadence.new(),
+    priv meter: Gauge = Gauge {},
+}
+
+priv fn recent(gauge: Gauge, now: u64) -> Option<u16> {
+    if now.saturating_sub(gauge.measured_at) <= 3000 { gauge.value } else { .None }
+}
+
+priv fn ant_cadence(ant: Ant, now: u64) -> Option<u16> {
+    if ant.pedal.tenths(now) is .Some(rate) { return .Some(rate) }
+    if ant.combined.tenths(now) is .Some(rate) { return .Some(rate) }
+    .Some(recent(ant.meter, now)? * 10)
+}
+
+pub fn App.radar(app: App) -> vana.radar.Snapshot { app.ant.radar.snapshot(app.last_ms) }
+
+pub fn App.traffic(app: App) -> Option<vana.radar.Snapshot> {
+    if app.radar_paired { .Some(app.radar()) } else { .None }
+}
+
+priv const ANT_KINDS: [u8; 6] = [11, 40, 120, 121, 122, 123]
+
+pub fn App.reconcile(mut app: App, mut link: vana.companion.Link, now: u64) needs { vana.trace.Sink } {
+    charging_standby(mut app, mut link, now)
+    let change = link.take_saved_change()
+    if change != .Unchanged {
+        if change == .WheelChanged { app.sensors.reset_calibration() }
+        app.radar_paired = link.saved().active(40).is_some()
+        app.deferred.peers = true
+        app.deferred.changed = .Some(now)
+    }
+    if !link.channels_changed() { return }
+    for kind in ANT_KINDS {
+        if link.owns(kind) { trace_received(mut app, now, .Link(kind, .Connected)) }
+        else { app.ant_lost(now, kind) }
+    }
+}
+
+/// A new connection cannot inherit a reading or a revolution counter.
+pub fn App.ant_lost(mut app: App, now: u64, kind: u8) needs { vana.trace.Sink } {
+    trace_received(mut app, now, .Link(kind, .Disconnected))
+    match kind {
+        11 => {
+            app.ant.power = Gauge {}
+            app.ant.meter = Gauge {}
+        },
+        40 => app.ant.radar = vana.radar.Radar.new(),
+        120 => app.ant.heart = Gauge {},
+        121 => {
+            app.ant.combined = vana.sensors.Cadence.new()
+            app.sensors.forget_wheel(true)
+        },
+        122 => app.ant.pedal = vana.sensors.Cadence.new(),
+        123 => app.sensors.forget_wheel(false),
+        _ => {},
+    }
+}
+
+pub fn App.ant_command(mut app: App, mut link: vana.companion.Link, text: str, now: u64) -> vana.console.Reply needs { vana.trace.Sink } {
+    let response = link.ant_command(text, now)
+    app.reconcile(mut link, now)
+    response
+}
+
+pub fn App.next_report(mut app: App, mut link: vana.companion.Link, now: u64) -> Option<Delivery> needs { vana.trace.Sink } {
+    let event = link.next()
+    app.reconcile(mut link, now)
+    .Some(app.deliver(now, event?))
+}
+
+pub fn App.deliver(mut app: App, now: u64, event: vana.companion.Event) -> Delivery needs { vana.trace.Sink } {
+    trace_received(mut app, now, .Report(event))
+    app.companion(now, event)
+}
+
+/// Check the emergency hold before wake, debounce or transfer suppression.
+pub fn App.companion(mut app: App, now: u64, event: vana.companion.Event) -> Delivery {
+    match event {
+        .Button { id, code } => {
+            if app.hold.report(now, id, code) { return .Restart }
+            if code == vana.companion.HELD_CODE { app.rest.quiet_since = .None }
+            let .Some(action) = app.switches.report(now, id, code) else { return .Idle }
+            // The transfer owner may discard this press before App.pass sees it.
+            if action == .Press(.Move) { app.controls.pressed = .None }
+            .Drive(.Switch(action))
+        },
+        .PowerStatus { status } => .Drive(.Battery(.Power(status))),
+        .Battery { percent, millivolts } => .Drive(.Battery(.Level { percent, millivolts: .Some(millivolts) })),
+        .Sensor(report) => {
+            let _ = app.input(now, .Sensor(report))
+            .Idle
+        },
+        .Radar(data) => {
+            app.ant.radar.receive(data, now)
+            .Drive(.Tick)
+        },
+        .Heart { bpm } => {
+            app.ant.heart = Gauge { value: if bpm == 0 { .None } else { .Some(bpm.to_u16()) }, measured_at: now }
+            .Drive(.Tick)
+        },
+        .Power { watts, cadence_rpm } => {
+            app.ant.power = Gauge { value: if watts == 65535 { .None } else { .Some(watts) }, measured_at: now }
+            app.ant.meter = Gauge { value: cadence_rpm.map { move rpm => rpm.to_u16() }, measured_at: now }
+            .Drive(.Tick)
+        },
+        .Wheel { count, ticks, crank } => {
+            if crank is .Some(turn) { app.ant.combined.receive(now, turn) }
+            app.sensors.ant_wheel(now, count, ticks, app.wheel.mm, crank.is_some())
+            .Drive(.Tick)
+        },
+        .Cadence(turn) => {
+            app.ant.pedal.receive(now, turn)
+            .Drive(.Tick)
+        },
+    }
+}
+
+pub fn App.gps_fix(mut app: App, now: u64, position: vana.sensors.Position, epoch: u32, good: bool, speed: Option<u32>) -> bool {
+    app.sensors.gps_fix(now, position, epoch, good, speed)
+}

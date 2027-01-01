@@ -1,0 +1,208 @@
+namespace vana.card
+
+pub const FILE_CAPACITY: u64 = 128
+pub const MAX_FILE: u32 = 1048576
+priv const FILE_DATA: u32 = 64
+priv const FILE_COPY_B: u32 = 32
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum FileError {
+    Io, NoVolume, Uninitialized, Foreign, Corrupt, Name, TooLarge, Full, NotFound, Stale, Range, Mismatch,
+}
+
+@derive(Eq)
+priv struct FileHeader {
+    priv files: Extent,
+    priv base: u32,
+    priv id: u64,
+    priv generation: u64,
+    priv cursor: u32,
+    priv count: u64,
+    priv crcs: [u32; 16] = [0; 16],
+}
+
+@derive(Copy, Eq)
+pub struct FileEntry {
+    pub slot: u64,
+    pub name: [u8; 40] = [0; 40],
+    pub length: u32,
+    pub crc: u32,
+    pub revision: u32,
+    priv start: u32,
+}
+
+@derive(Copy, Eq)
+pub struct FileVersion {
+    priv id: u64,
+    priv name: [u8; 40],
+    priv revision: u32,
+    priv length: u32,
+    priv crc: u32,
+    priv start: u32,
+}
+
+priv fn version(id: u64, file: FileEntry) -> FileVersion {
+    .{ id, name: file.name, revision: file.revision, length: file.length, crc: file.crc, start: file.start }
+}
+
+pub struct FileDirectory {
+    pub id: u64,
+    pub generation: u64,
+    pub data: u32,
+    pub entries: Vec<FileEntry>,
+}
+
+priv fn decode_directory(files: Extent, base: u32, b: [u8]) -> Option<FileHeader> fails { FileError } {
+    if b[..13] != b"CYCLING-FILES" || !zero(b[13..16]) || !sealed(b) { return .None }
+    let count = std.bytes.load_u16_le(b, 18).to_u64()
+    if std.bytes.load_u16_le(b, 16) != 2 || count > FILE_CAPACITY || !zero(b[20..24])
+        || !zero(b[44..64]) || !zero(b[128..508]) { fail .Foreign }
+
+    let generation = std.bytes.load_u64_le(b, 32)
+    let dir = FileHeader {
+        files, base, generation, count,
+        id: std.bytes.load_u64_le(b, 24), cursor: std.bytes.load_u32_le(b, 40),
+    }
+    for i in 0..16 { dir.crcs[i] = std.bytes.load_u32_le(b, 64 + i * 4) }
+    .Some(dir)
+}
+
+priv fn file_header(mode: MountMode) -> FileHeader needs { Blocks } fails { FileError } {
+    let table = volumes(mode) catch {
+        Error.Io => fail .Io,
+        Error.Foreign => fail .Foreign,
+        Error.Corrupt => fail .Corrupt,
+        Error.Range => fail .Range,
+    }
+    let .Some(files) = table.files else { fail .NoVolume }
+    if files.sectors < FILE_DATA { fail .Range }
+    let b: [u8; 512] = [0; 512]
+    let best: Option<FileHeader> = .None
+    for offset in [0u32, FILE_COPY_B] {
+        let base = files.start + offset
+        Blocks.read(base, mut b) catch { _ => fail .Io }
+        let .Some(dir) = decode_directory(files, base, b)? else { continue }
+        // Rust max_by_key takes B on a tie. Only headers participate in selection.
+        if best is .Some(previous) && previous.generation > dir.generation { continue }
+        best = .Some(dir)
+    }
+    let .Some(dir) = best else { fail .Uninitialized }
+    dir
+}
+
+priv fn valid_name(name: [u8]) -> bool {
+    name.len() > 0 && name.len() <= 40 && std.slice.all(name, { c =>
+        std.text.is_ascii_alnum(c) || c == '.' || c == '_' || c == '-' || c == '/'
+    })
+}
+
+priv fn file_sectors(length: u32) -> u32 { (length + 511) / 512 }
+
+priv fn decode_file(slot: u64, b: [u8], capacity: u32) -> FileEntry fails { FileError } {
+    let n = std.slice.find_index(b[..40], { c => c == 0 }).unwrap_or(40)
+    if !valid_name(b[..n]) || !zero(b[n..40]) || !zero(b[56..]) { fail .Corrupt }
+    let length = std.bytes.load_u32_le(b, 40)
+    let start = std.bytes.load_u32_le(b, 44)
+    if length > MAX_FILE || start > capacity || file_sectors(length) > capacity - start { fail .Corrupt }
+    let file = FileEntry {
+        slot, start, length, crc: std.bytes.load_u32_le(b, 48), revision: std.bytes.load_u32_le(b, 52),
+    }
+    let _ = std.slice.copy_bytes(mut file.name, b[..40])
+    file
+}
+
+priv fn overlaps(file: FileEntry, start: u32, end: u32) -> bool {
+    file.length > 0 && file.start < end && start < file.start + file_sectors(file.length)
+}
+
+priv fn load_entries(dir: FileHeader) -> Vec<FileEntry> needs { Blocks } fails { FileError } {
+    let entries = Vec.with_capacity<FileEntry>(dir.count)
+    let b: [u8; 512] = [0; 512]
+    for i in 0..16 {
+        Blocks.read(dir.base + 1 + i.to_u32(), mut b) catch { _ => fail .Io }
+        if std.hash.crc32(b) != dir.crcs[i] { fail .Corrupt }
+        for j in 0..8 {
+            let slot = b[j * 64..j * 64 + 64]
+            if zero(slot) { continue }
+            if entries.len() == dir.count { fail .Corrupt }
+            let file = decode_file(i * 8 + j, slot, dir.files.sectors - FILE_DATA)?
+            for other in entries {
+                if file.name == other.name || (file.length > 0 &&
+                    overlaps(other, file.start, file.start + file_sectors(file.length))) { fail .Corrupt }
+            }
+            entries.push(file)
+        }
+    }
+    if entries.len() != dir.count { fail .Corrupt }
+    entries
+}
+
+/// Occupied slots in ascending order, preserving holes in the slot numbers.
+pub fn file_directory() -> FileDirectory needs { Blocks } fails { FileError } {
+    let dir = file_header(.Read)?
+    FileDirectory {
+        id: dir.id, generation: dir.generation, data: dir.files.sectors - FILE_DATA, entries: load_entries(dir)?,
+    }
+}
+
+priv fn named(file: FileEntry, name: [u8]) -> bool {
+    file.name[..name.len()] == name && zero(file.name[name.len()..])
+}
+
+priv fn lookup(name: [u8]) -> (u32, u64, FileEntry) needs { Blocks } fails { FileError } {
+    if !valid_name(name) { fail .Name }
+    let dir = file_header(.Read)?
+    let entries = load_entries(dir)?
+    for file in entries {
+        if named(file, name) { return (dir.files.start + FILE_DATA + file.start, dir.id, file) }
+    }
+    fail .NotFound
+}
+
+pub fn file_stat(name: [u8]) -> FileEntry needs { Blocks } fails { FileError } {
+    let (_, _, file) = lookup(name)?
+    file
+}
+
+priv fn read_extent(first: u32, offset: u64, mut out: [u8]) needs { Blocks } fails { Error } {
+    let b: [u8; 512] = [0; 512]
+    let done: u64 = 0
+    while done < out.len() {
+        let pos = offset + done
+        let within = pos % 512
+        Blocks.read(first + (pos / 512).to_u32(), mut b)?
+        done += std.slice.copy_bytes(mut out[done..], b[within..])
+    }
+}
+
+/// Read up to EOF. The second result is the CRC of the entire file.
+pub fn file_read(name: [u8], offset: u64, mut out: [u8]) -> (u64, u32) needs { Blocks } fails { FileError } {
+    let (first, _, file) = lookup(name)?
+    if offset > file.length.to_u64() { fail .Range }
+    let n = std.num.min(out.len(), file.length.to_u64() - offset)
+    read_extent(first, offset, mut out[..n]) catch { _ => fail .Io }
+    (n, file.crc)
+}
+
+/// Two table reads, two headers, sixteen directory sectors, then ceil(length / 512).
+pub fn read_kept(name: str, limit: u32) -> Option<Vec<u8>> needs { Blocks } fails { Error } {
+    let .Some((bytes, _)) = read_versioned(name, limit)? else { return .None }
+    .Some(move bytes)
+}
+
+pub fn read_versioned(name: str, limit: u32) -> Option<(Vec<u8>, FileVersion)> needs { Blocks } fails { Error } {
+    if name.len() > 40 { fail .Range }
+    let (first, id, file) = lookup(std.bytes.of_str(name)) catch {
+        FileError.NotFound => return .None,
+        FileError.Name | FileError.Range => fail .Range,
+        FileError.NoVolume | FileError.Foreign => fail .Foreign,
+        FileError.Io => fail .Io,
+        _ => fail .Corrupt,
+    }
+    if file.length > limit { fail .Range }
+    let length = file.length.to_u64()
+    let bytes = Vec.filled<u8>(length, 0)
+    read_extent(first, 0, mut bytes.items.slice_mut(0, length))?
+    if std.hash.crc32(bytes) != file.crc { fail .Corrupt }
+    .Some((move bytes, version(id, file)))
+}

@@ -1,0 +1,27 @@
+namespace c606
+
+priv extern service Datagram {
+    fn send(host: std.ffi.CStr, port: u16, packet: [u8]) -> i32 = "board_udp_send"
+    fn receive(mut out: [u8], mut matched: u8) -> i32 = "board_udp_receive"
+    fn close() = "board_udp_close"
+}
+
+priv layer TimeServer: vana.ntp.Udp needs { Datagram } {
+    fn send(packet: [u8]) -> vana.ntp.Send {
+        match Datagram.send(c"time.cloudflare.com", 123, packet) {
+            1 => .Sent,
+            0 => .Pending,
+            _ => .Failed,
+        }
+    }
+
+    fn receive(mut out: [u8]) -> vana.ntp.Receive {
+        let matched: u8 = 0
+        let n = Datagram.receive(mut out, mut matched)
+        if n == -2 { return .Empty }
+        if n < 0 { return .Failed }
+        .Datagram(n.to_u16(), matched != 0)
+    }
+
+    fn close() { Datagram.close() }
+}

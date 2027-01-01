@@ -1,0 +1,48 @@
+namespace vana.ride
+
+test "distance laps use the open lap and a manual lap restarts the interval" {
+    let ride = Ride.new()
+    let speed = Motion.Measured(.Wheel, 10000)
+    assert ride.step(0, .Act, speed, false) == .Some(.Start)
+    for second in 1..1251 {
+        assert ride.step(second * 1000, .Tick, speed, false) == .Some(.Sample)
+        assert ride.distance_lap(5) == (second == 500 || second == 1000)
+    }
+    assert ride.summary().laps == 2
+    assert ride.step(1250000, .Back, speed, false) == .Some(.Lap)
+    for second in 1251..1751 {
+        assert ride.step(second * 1000, .Tick, speed, false) == .Some(.Sample)
+        assert ride.distance_lap(5) == (second == 1750)
+    }
+    assert ride.summary().laps == 4 && ride.summary().distance_mm == 17500000
+}
+
+test "off still credits distance and an overshoot closes once without carrying a remainder" {
+    let ride = Ride.new()
+    let speed = Motion.Measured(.Gps, 1200000)
+    assert ride.step(0, .Act, speed, false) == .Some(.Start)
+    assert ride.step(2000, .Tick, speed, false) == .Some(.Sample)
+    assert !ride.distance_lap(0) && ride.summary().laps == 0
+    assert ride.step(3000, .Tick, .Lost, false) == .Some(.Sample)
+    assert ride.distance_lap(1) && !ride.distance_lap(1)
+    assert ride.step(4000, .Tick, .Measured(.Wheel, 600000), false) == .Some(.Sample)
+    assert !ride.distance_lap(1)
+    assert ride.step(5999, .Back, .Lost, false) == .Some(.Sample)
+    assert ride.step(6000, .Back, .Lost, false) == .Some(.Lap)
+    assert ride.summary().laps == 2
+}
+
+test "workout steps split without debounce and reset both manual and distance laps" {
+    let ride = Ride.new()
+    let speed = Motion.Measured(.Wheel, 500000)
+    assert ride.step(0, .Act, speed, false) == .Some(.Start)
+    assert ride.step(3000, .Tick, speed, false) == .Some(.Sample)
+    ride.step_lap()
+    ride.step_lap()
+    assert ride.summary().laps == 2
+    assert ride.step(4000, .Tick, speed, false) == .Some(.Sample)
+    assert !ride.distance_lap(1)
+    assert ride.step(5999, .Back, .Lost, false) == .Some(.Sample)
+    assert ride.step(6000, .Back, .Lost, false) == .Some(.Lap)
+    assert ride.summary().laps == 3
+}

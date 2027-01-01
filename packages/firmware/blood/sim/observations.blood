@@ -1,0 +1,52 @@
+namespace sim
+
+priv fn observation(mut app: vana.app.App, now: u64, command: str) -> Option<vana.app.Delivery> needs { vana.trace.Sink } {
+    if command == "GPS_LOST" {
+        app.gps_loss()
+        return .Some(.Drive(.Tick))
+    }
+    if command.len() > 64 { return .None }
+    let fields = command.split(" ")
+    let event: vana.companion.Event = match fields[0] {
+        "BUTTON" if fields.len() == 3 => {
+            let id = std.num.parse_u8(fields[1]) ?? return .None
+            let code = std.num.parse_u16(fields[2]) ?? return .None
+            if id > 2 || code == 0 || code > 32767 { return .None }
+            .Button { id, code }
+        },
+        "GPS_FIX" if fields.len() == 5 || fields.len() == 6 => {
+            let lat_e7 = std.num.parse_i32(fields[1]) ?? return .None
+            let lon_e7 = std.num.parse_i32(fields[2]) ?? return .None
+            let epoch = std.num.parse_u32(fields[3]) ?? return .None
+            let good = match fields[4] { "0" => false, "1" => true, _ => return .None }
+            let speed: Option<u32> = .None
+            if fields.len() == 6 { speed = .Some(std.num.parse_u32(fields[5]) ?? return .None) }
+            if !app.gps_fix(now, .{ lat_e7, lon_e7 }, epoch, good, speed) { return .None }
+            return .Some(.Drive(.Tick))
+        },
+        "ANT_LOST" if fields.len() == 2 => {
+            let kind = std.num.parse_u8(fields[1]) ?? return .None
+            if kind != 11 && kind != 40 && (kind < 120 || kind > 123) { return .None }
+            app.ant_lost(now, kind)
+            return .Some(.Drive(.Tick))
+        },
+        "ANT_PAGE" if fields.len() == 3 => {
+            let kind = std.num.parse_u8(fields[1]) ?? return .None
+            let page: [u8; 8] = [0; 8]
+            if fields[2].len() != 16 || (std.enc.hex_decode(fields[2], mut page) ?? 0) != 8 { return .None }
+            let .Some(data) = vana.companion.ant_page(kind, page) else { return .Some(.Idle) }
+            data
+        },
+        "BATTERY" if fields.len() == 3 => {
+            let percent = std.num.parse_u8(fields[1]) ?? return .None
+            let mv = std.num.parse_u16(fields[2]) ?? return .None
+            vana.companion.battery(percent, mv)?
+        },
+        "POWER_STATUS" if fields.len() == 2 => {
+            let status = std.num.parse_u8(fields[1]) ?? return .None
+            .PowerStatus { status }
+        },
+        _ => return .None,
+    }
+    .Some(app.deliver(now, event))
+}

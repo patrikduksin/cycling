@@ -1,0 +1,209 @@
+namespace vana.app
+
+@derive(Copy, Eq, Show)
+pub enum Contact { Up, Down { x: u16, y: u16 }, Idle, Invalid }
+
+pub fn contact(bytes: [u8]) -> Contact {
+    if bytes.len() != 7 || bytes[6] != 0xab || bytes[5] > 1 { return .Invalid }
+    if bytes[0] == 0xab { return .Idle }
+    let code = bytes[0] & 15
+    if bytes[5] == 0 || code == 0 { return .Up }
+    if code != 6 { return .Invalid }
+    let x = bytes[1].to_u16() * 16 + (bytes[3] >> 4).to_u16()
+    let y = bytes[2].to_u16() * 16 + (bytes[3] & 15).to_u16()
+    if x >= 240 || y >= 320 { .Invalid } else { .Down { x, y } }
+}
+
+@derive(Copy, Eq)
+priv enum Gesture {
+    Button(vana.ride.Action), Swipe(Direction), Begin(vana.ui.Start), Extend(u16), Map, CourseOff, Mark,
+    OpenSheet, OpenSensors, Sheet(vana.ui.SheetControl),
+    SensorTap(u16, u16, u16, u16),
+    PhoneTap(u64, bool),
+}
+
+priv fn ride_action(g: Gesture) -> vana.ride.Action {
+    match g { .Button(action) => action, .Begin(_) => .Act, _ => .Tick }
+}
+
+@derive(Copy, Eq)
+priv enum Surface {
+    Plain, Brand, HomeDetail, Choices, Preview, Ride(Page), Step(u16, bool), Sign(Page, bool),
+    Sheet(bool), Sensors, Phone(vana.ui.PhoneView), Answer,
+}
+
+priv fn touch_surface(app: App, now: u64) -> Surface {
+    if app.sheet_open() { return .Sheet(can_share(app)) }
+    if app.reveal != .Done { return .Brand }
+    if app.phone.view is .Some(view) { return .Phone(view) }
+    if app.menu.view.is_some() { return .Sensors }
+    match (app.summary().phase, app.page) {
+        (.Home, .Workout) => .Preview,
+        (.Home, _) if app.choice.is_some() => .Choices,
+        (.Home, .Detail) => .HomeDetail,
+        (.Recording, .Workout) if !app.training.done() => .Step(app.training.stats().steps_done, app.radar_paired),
+        (phase, .Main | .Climb) if ride_visible(app, phase) && vana.ui.banner(app.course.announcement(now)) => .Sign(app.page, app.radar_paired),
+        (phase, _) if ride_visible(app, phase) => .Ride(app.page),
+        _ => .Plain,
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Claim { Free, Pull, Sideways, Spent }
+
+@derive(Copy)
+pub struct Touch {
+    priv surface: Surface = .Plain,
+    priv claim: Claim = .Free,
+    priv held: Option<(u16, u16)> = .None,
+    priv phase: vana.ride.Phase = .Home,
+    priv last: Option<(u16, u16)> = .None,
+    priv since: u64 = 0,
+    priv last_down: u64 = 0,
+    priv cancelled: bool = false,
+}
+
+pub fn Touch.new() -> Touch { Touch {} }
+
+pub fn Touch.held(touch: Touch) -> bool { touch.held.is_some() && !touch.cancelled }
+
+pub fn App.sheet_view(app: App) -> Option<vana.ui.Sheet> {
+    if !app.sheet_open() { return .None }
+    let touch = app.controls.touch
+    let pressed: Option<vana.ui.SheetControl> = .None
+    let phone = can_share(app)
+    if !app.controls.waking && touch.held() && touch.surface == .Sheet(phone) && touch.claim == .Free
+        && touch.phase == app.summary().phase && touch.held is .Some((x, y)) {
+        pressed = vana.ui.sheet_at(x, y, phone)
+    }
+    .Some(.{
+        level: app.configured_brightness(), light: app.light, pressed, phone, glance: app.menu.glance,
+        paired: app.phone.row != .NotPaired, connected: app.phone.row == .Connected,
+        recording: !(app.summary().phase is .Home | .Done),
+    })
+}
+
+priv fn track_motion(mut touch: Touch, x: u16, y: u16) -> Option<Gesture> {
+    let modal = touch.surface == .Answer || touch.surface == .Sensors || touch.surface is .Phone(.Compare(_) | .Paired)
+    let (left, top) = touch.held?
+    let open = touch.surface is .Sheet(_)
+    let pull_down = !modal && top < 24 && touch.phase != .Confirm
+    let swipes = !modal && !open && (touch.phase == .Recording || touch.phase == .Paused || touch.phase == .AutoPaused)
+    if open && vana.ui.sheet_at(left, top) is .Some(.Level(_)) {
+        return .Some(.Sheet(.Level(vana.ui.sheet_level(x))))
+    }
+    let dx = std.num.max(left, x) - std.num.min(left, x)
+    let dy = std.num.max(top, y) - std.num.min(top, y)
+    let pulling = if open { y < top } else { pull_down && y > top }
+    if touch.claim == .Free {
+        if pulling && dy >= 10 && dy > dx {
+            touch.claim = .Pull
+        } else if swipes && dx >= 10 && dx > dy {
+            touch.claim = .Sideways
+        } else if dx >= 16 || dy >= 16 {
+            touch.claim = .Spent
+        }
+    }
+    if touch.claim == .Pull && pulling && dy >= 40 {
+        touch.claim = .Spent
+        return .Some(if open { .Sheet(.Close) } else { .OpenSheet })
+    }
+    .None
+}
+
+pub fn Touch.push(mut touch: Touch, now: u64, point: Contact, phase: vana.ride.Phase) -> Option<Event> {
+    let .Button(action) = push_contact(mut touch, now, point, phase, .Plain)? else { return .None }
+    .Some(.Button(action))
+}
+
+priv fn push_contact(mut touch: Touch, now: u64, point: Contact, phase: vana.ride.Phase,
+                     surface: Surface) -> Option<Gesture> {
+    match point {
+        .Idle => if now.saturating_sub(touch.last_down) > 250 { touch = Touch.new() },
+        .Invalid => if touch.held.is_some() { touch.cancelled = true },
+        .Down { x, y } => {
+            touch.last_down = now
+            if touch.held.is_none() {
+                touch.held = .Some((x, y))
+                touch.phase = phase
+                touch.surface = surface
+                touch.since = now
+            }
+            touch.last = .Some((x, y))
+            if phase != touch.phase || surface != touch.surface { touch.cancelled = true }
+            if !touch.cancelled { return track_motion(mut touch, x, y) }
+        },
+        .Up => {
+            let .Some((x, y)) = touch.held else { return .None }
+            let .Some((end_x, end_y)) = touch.last else { return .None }
+            let age = now.saturating_sub(touch.since)
+            let since = touch.since
+            let changed = phase != touch.phase || touch.cancelled || surface != touch.surface
+            let claim = touch.claim
+            touch = Touch.new()
+            if changed || claim == .Spent || claim == .Pull { return .None }
+            if claim == .Sideways {
+                let dx = std.num.max(x, end_x) - std.num.min(x, end_x)
+                let dy = std.num.max(y, end_y) - std.num.min(y, end_y)
+                if age > 1000 || dx < 48 || dx / 2 < dy { return .None }
+                return .Some(.Swipe(if end_x < x { .Next } else { .Previous }))
+            }
+            if surface == .Ride(.Map) && age >= 1000 { return .Some(.CourseOff) }
+            if age > 600 { return .None }
+            if surface == .Answer {
+                let role = vana.ui.answer_at(x, y)?
+                if vana.ui.answer_at(end_x, end_y) != .Some(role) { return .None }
+                return .Some(.Button(role))
+            }
+            if surface is .Sheet(phone) {
+                let control = vana.ui.sheet_at(x, y, phone)?
+                if control is .Level(_) || vana.ui.sheet_at(end_x, end_y, phone) != .Some(control) {
+                    return .None
+                }
+                return .Some(.Sheet(control))
+            }
+            if surface is .Phone(view) {
+                let accept = vana.ui.phone_at(view, x, y)?
+                if vana.ui.phone_at(view, end_x, end_y) != .Some(accept) { return .None }
+                return .Some(.PhoneTap(since, accept))
+            }
+            if surface == .Sensors {
+                return .Some(.SensorTap(x, y, end_x, end_y))
+            }
+            if phase == .Done { return .Some(.Button(.Act)) }
+            if surface is .Sign(_, radar) {
+                if !vana.ui.on_sign(x, y, radar) || !vana.ui.on_sign(end_x, end_y, radar) { return .None }
+                return .Some(.Map)
+            }
+            if phase == .Home {
+                if surface == .Brand || surface == .Preview { return .None }
+                if vana.ui.home_sensor_hit(x, y) && vana.ui.home_sensor_hit(end_x, end_y) {
+                    return .Some(.OpenSensors)
+                }
+                if surface == .Choices {
+                    let choice = vana.ui.start_at(x, y)?
+                    if vana.ui.start_at(end_x, end_y) != .Some(choice) { return .None }
+                    return .Some(.Begin(choice))
+                }
+                if vana.ui.ride_hit(x, y) && vana.ui.ride_hit(end_x, end_y) { return .Some(.Button(.Act)) }
+                return .None
+            }
+            match surface {
+                .Step(step, radar) if vana.ui.on_remaining(x, y, radar) => {
+                    if !vana.ui.on_remaining(end_x, end_y, radar) { return .None }
+                    return .Some(.Extend(step))
+                },
+                .Ride(_) if phase != .Recording => return .None,
+                _ => {},
+            }
+            match phase {
+                .Paused | .AutoPaused | .Confirm => {
+                    let action = vana.ui.pause_at(x, y)?
+                    if vana.ui.pause_at(end_x, end_y) == .Some(action) { return .Some(.Button(action)) }
+                },
+                _ => {},
+            }
+        },
+    }
+    .None
+}

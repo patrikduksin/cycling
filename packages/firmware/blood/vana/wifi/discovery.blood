@@ -1,0 +1,52 @@
+namespace vana.wifi
+
+@derive(Copy)
+priv struct Discovery {
+    priv ssid: [u8; 32] = [0; 32],
+    priv len: u8 = 0,
+    priv rssi: i32 = 0,
+    priv secure: bool = false,
+}
+
+@budget(max_heap_allocs: 0)
+priv fn keep(mut found: [Discovery; 8], ssid: [u8; 32], ap: Observation) {
+    let n = std.slice.find_index(ssid, { b => b == 0 }) ?? ssid.len()
+    if n == 0 || (try std.bytes.validate_utf8(ssid[..n])).is_err() { return }
+
+    let at = found.len() - 1
+    for i in 0..found.len() {
+        let entry = found[i]
+        if entry.len == 0 || std.slice.eq(entry.ssid[..entry.len.to_u64()], ssid[..n]) {
+            at = i
+            break
+        }
+    }
+    if found[at].len != 0 && found[at].rssi >= ap.rssi { return }
+    while at > 0 && found[at - 1].rssi < ap.rssi {
+        found[at] = found[at - 1]
+        at -= 1
+    }
+    found[at] = Discovery { ssid, len: n.to_u8(), rssi: ap.rssi, secure: ap.auth != .Open }
+}
+
+// Only the authenticated phone response may include network names.
+pub fn Scan.networks(s: Scan, limit: u64 = 1120) -> str {
+    if s.phase != .Done { return "[]" }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for entry in s.found {
+        if entry.len == 0 { break }
+        let mark = out.len()
+        if mark > 1 { out.push_str(",") }
+        out.push_str("{\"ssid\":")
+        std.json.push_str_bytes(mut out, entry.ssid[..entry.len.to_u64()])
+        out.push_str(",\"rssi\":")
+        out.push_i64(entry.rssi.to_i64())
+        out.push_str(",\"secure\":")
+        out.push_str(if entry.secure { "true" } else { "false" })
+        out.push_str("}")
+        if out.len() + 1 > limit { out.truncate(mark); break }
+    }
+    out.push_str("]")
+    out.to_str() ?? "[]"
+}

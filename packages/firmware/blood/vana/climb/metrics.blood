@@ -1,0 +1,118 @@
+namespace vana.climb
+
+@derive(Copy, Eq)
+priv enum Trend { Level, Climbing, Descending }
+
+/// Live readings can be staged with a journal write. Only record() advances ride totals.
+@derive(Copy)
+pub struct Metrics {
+    pub gradient_tenths: Option<i16> = .None,
+    pub power_3s_watts: Option<u16> = .None,
+    pub altitude_dm: Option<i32> = .None,
+    pub ascent_dm: u32 = 0,
+    pub descent_dm: u32 = 0,
+    priv base: Option<(u32, u32)> = .None,
+    priv watts: [Option<u16>; 3] = [.None; 3],
+    priv second: u32 = 0,
+    priv quarter_dm: i32 = 0,
+    priv anchor_dm: i32 = 0,
+    priv trend: Trend = .Level,
+    priv fresh: bool = false,
+}
+
+pub fn Metrics.new() -> Metrics { .{} }
+
+/// Start a ride without interrupting the live pressure and power windows.
+@budget(max_heap_allocs: 0)
+pub fn Metrics.reset(mut m: Metrics) {
+    m.altitude_dm = .None
+    m.ascent_dm = 0
+    m.descent_dm = 0
+    m.trend = .Level
+    m.fresh = false
+}
+
+/// One odometer step. Distance is the increment since the previous step.
+@budget(max_heap_allocs: 0)
+pub fn Metrics.update(mut m: Metrics, now_ms: u64, pressure: Option<vana.sensors.Pressure>,
+                      speed_mm_s: Option<u32>, distance_mm: u64, power_watts: Option<u16>) {
+    m.update_power(now_ms, power_watts)
+    let p = match pressure {
+        .Some(p) if (speed_mm_s ?? 0) >= 1000 => p,
+        _ => {
+            m.base = .None
+            m.gradient_tenths = .None
+            return
+        },
+    }
+    if m.base is .Some((base, run)) {
+        let run_mm = run.to_u64().saturating_add(distance_mm)
+        if run_mm < 30_000 {
+            m.base = .Some((base, run_mm.to_u32()))
+            return
+        }
+        let drop = base.to_i64() - p.centi_pa.to_i64()
+        let grade = drop * 8_434_000_000 / base.to_i64() / run_mm.to_i64()
+        m.gradient_tenths = if grade >= -400 && grade <= 400 { .Some(grade.to_i16()) } else { .None }
+    }
+    m.base = .Some((p.centi_pa, 0))
+}
+
+/// Keep the last reading per second, including zero. A lost meter clears all three.
+@budget(max_heap_allocs: 0)
+pub fn Metrics.update_power(mut m: Metrics, now_ms: u64, power_watts: Option<u16>) {
+    let .Some(watts) = power_watts else {
+        m.watts = [.None; 3]
+        m.power_3s_watts = .None
+        return
+    }
+    let second = (now_ms / 1000).to_u32()
+    for i in 0..std.num.min(3, second.wrapping_sub(m.second)).to_u64() {
+        m.watts[(m.second.to_u64() + i + 1) % 3] = .None
+    }
+    m.second = second
+    m.watts[second.to_u64() % 3] = .Some(watts)
+    let sum: u32 = 0
+    let count: u32 = 0
+    for slot in m.watts {
+        if slot is .Some(value) {
+            sum += value.to_u32()
+            count += 1
+        }
+    }
+    m.power_3s_watts = .Some(((sum + count / 2) / count).to_u16())
+}
+
+/// Return only a fresh smoothed altitude for detection. Keep the last one for display.
+@budget(max_heap_allocs: 0)
+pub fn Metrics.record(mut m: Metrics, pressure: Option<vana.sensors.Pressure>) -> Option<i32> {
+    m.fresh = pressure.is_some()
+    let raw = pressure?.altitude_dm()
+    if m.altitude_dm.is_none() {
+        m.quarter_dm = raw * 4
+        m.anchor_dm = raw
+    } else {
+        m.quarter_dm += raw - (m.quarter_dm >> 2)
+    }
+    let altitude = m.quarter_dm >> 2
+    m.altitude_dm = .Some(altitude)
+    let rise = altitude - m.anchor_dm
+    if rise > 30 || (rise > 0 && m.trend == .Climbing) {
+        m.ascent_dm = m.ascent_dm.saturating_add(rise.to_u32())
+        m.trend = .Climbing
+        m.anchor_dm = altitude
+    } else if rise < -30 || (rise < 0 && m.trend == .Descending) {
+        m.descent_dm = m.descent_dm.saturating_add((-rise).to_u32())
+        m.trend = .Descending
+        m.anchor_dm = altitude
+    }
+    m.altitude_dm
+}
+
+/// Journal code in fifths of a metre above -500 m, with 0xffff reserved.
+@budget(max_heap_allocs: 0)
+pub fn Metrics.recorded_altitude(m: Metrics) -> Option<u16> {
+    if !m.fresh { return .None }
+    let fifths_m = (m.altitude_dm? + 1) >> 1
+    .Some(std.num.clamp(fifths_m + 2500, 0, 65534).to_u16())
+}

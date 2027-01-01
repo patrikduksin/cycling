@@ -1,0 +1,103 @@
+namespace vana.phone
+
+@derive(Copy, Eq, Show)
+pub enum Post { Copied, Busy, Failed }
+
+/// The adapter publishes both receive limits when a channel opens. A busy
+/// adapter owns no bytes. Once copied, a packet must never be resubmitted.
+pub service Bearer {
+    fn next(mut bytes: [u8], mut mtu: u16, mut mps: u16) -> LinkEvent
+    fn post(bytes: [u8]) -> Post
+}
+
+pub service Stream {
+    /// An empty destination services control events and TX without consuming RX.
+    fn receive(mut bytes: [u8]) -> LinkEvent
+    fn discard()
+    fn room() -> u32
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Pending {
+    priv head: u32 = 0,
+    priv count: u32 = 0,
+    priv offset: u16 = 0,
+    priv limit: u16 = 0,
+}
+
+priv fn open(mtu: u16, mps: u16) -> Pending {
+    if mtu < 23 || mps < 23 { return Pending {} }
+    // A single credit covers the SDU, including the two-byte length in its first PDU.
+    Pending { limit: std.num.min(mtu, mps - 2) }
+}
+
+priv fn packets(capacity: u32) -> Vec<std.cell.Cell<[u8; 256]>> {
+    let queue = Vec.with_capacity<std.cell.Cell<[u8; 256]>>(capacity.to_u64())
+    for _ in 0..capacity.to_u64() { queue.push(std.cell.Cell.new([0u8; 256])) }
+    queue
+}
+
+priv fn submit(mut p: Pending, capacity: u32, frame: [u8; 256]) -> bool needs { Bearer } {
+    let length = std.bytes.load_u16_le(frame, 0) + 2
+    let size = std.num.min(length - p.offset, p.limit)
+    let end = p.offset + size
+    match Bearer.post(frame[p.offset.to_u64()..end.to_u64()]) {
+        .Failed => return false,
+        .Busy => return true,
+        .Copied => {
+            if end == length {
+                p.head = (p.head + 1) % capacity
+                p.count -= 1
+                p.offset = 0
+            } else {
+                p.offset = end
+            }
+        },
+    }
+    true
+}
+
+/// One app task owns the queue. Closing a channel discards every unsent
+/// fragment before the same peer can open another channel.
+pub layer Buffered(capacity: u32): Stream, Channel needs { Bearer } {
+    let queue: Vec<std.cell.Cell<[u8; 256]>> = packets(capacity)
+    let pending: std.cell.Cell<Pending> = std.cell.Cell.new(Pending {})
+
+    fn discard() { pending.set(Pending {}) }
+    fn room() -> u32 { capacity - pending.get().count }
+
+    fn send(frame: [u8]) -> bool {
+        let p = pending.get()
+        if p.limit == 0 || p.count >= capacity || frame.len() < 2 || frame.len() > FRAME_BYTES ||
+            std.bytes.load_u16_le(frame, 0).to_u64() != frame.len() - 2 { return false }
+        let packet: [u8; 256] = [0; 256]
+        for i in 0..frame.len() { packet[i] = frame[i] }
+        let tail = (p.head + p.count) % capacity
+        queue[tail.to_u64()].set(packet)
+        p.count += 1
+        pending.set(p)
+        true
+    }
+
+    fn receive(mut bytes: [u8]) -> LinkEvent {
+        let mtu: u16 = 0
+        let mps: u16 = 0
+        let event = Bearer.next(mut bytes, mut mtu, mut mps)
+        let p = pending.get()
+        match event {
+            .ChannelOpen => {
+                p = open(mtu, mps)
+                if p.limit == 0 || capacity == 0 { pending.set(Pending {}); return .Failed }
+            },
+            .Idle | .Data(_) => {
+                if p.count != 0 && !submit(mut p, capacity, queue[p.head.to_u64()].get()) {
+                    pending.set(Pending {})
+                    return .Failed
+                }
+            },
+            .ChannelClosed | .Failed | .Disconnected => p = Pending {},
+        }
+        pending.set(p)
+        event
+    }
+}

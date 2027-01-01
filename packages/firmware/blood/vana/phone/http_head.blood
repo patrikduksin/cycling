@@ -1,0 +1,105 @@
+namespace vana.phone
+
+priv const HTTP_HEAD: u64 = 1024
+
+priv enum HttpHead {
+    Refuse(u16),
+    Request(InboundHead, Access, bool),
+}
+
+priv fn http_length(value: str) -> Option<u64> {
+    if value.is_empty() { return .None }
+    let n: u64 = 0
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if !std.text.is_ascii_digit(c) { return .None }
+        n = n.saturating_mul(10).saturating_add((c - 48).to_u64())
+    }
+    .Some(n)
+}
+
+// The last session header wins. Only a URL token can replace a stale cookie
+// and issue a new one. Keep credentials out of the application's request.
+priv fn http_head(bytes: [u8], token: std.Redacted<str>) -> HttpHead {
+    let head = std.text.from_utf8_slice(bytes) ?? return .Refuse(400)
+    defer std.text.zeroize(mut head)
+    parse_head(head, token)
+}
+
+priv fn parse_head(head: str, token: std.Redacted<str>) -> HttpHead {
+    let end = head.find("\r\n") ?? head.len()
+    let line = head[..end]
+    let m = line.find(" ") ?? return .Refuse(400)
+    let v = line.find_from(" ", m + 1) ?? return .Refuse(400)
+    if line[v + 1..].contains(" ") { return .Refuse(400) }
+    if !line[v + 1..].starts_with("HTTP/1.") { return .Refuse(505) }
+    let method: Method = match line[..m] {
+        "GET" => .Get, "HEAD" => .Head, "OPTIONS" => .Options,
+        "PUT" => .Put, "POST" => .Post, "DELETE" => .Delete,
+        _ => return .Refuse(405),
+    }
+    let target = line[m + 1..v]
+    let split = target.find("?") ?? target.len()
+    if !target.starts_with("/") || split > INBOUND_PATH_MAX { return .Refuse(414) }
+    let raw = target[std.num.min(split + 1, target.len())..]
+    if raw.len() > INBOUND_QUERY_MAX { return .Refuse(414) }
+    let length: Option<u64> = .None
+    let valid = false
+    let at = end + 2
+    while at < head.len() {
+        let stop = head.find_from("\r\n", at) ?? head.len()
+        let field = head[at..stop]
+        let colon = field.find(":") ?? return .Refuse(400)
+        let name = field[..colon]
+        let value = std.text.trim_view(field[colon + 1..])
+        if std.text.eq_ignore_ascii_case(name, "X-Session") {
+            valid = token.eq_str(value)
+        } else if std.text.eq_ignore_ascii_case(name, "Cookie") {
+            let start: u64 = 0
+            while start < value.len() {
+                let until = value.find_from(";", start) ?? value.len()
+                let cookie = std.text.trim_view(value[start..until])
+                if cookie.starts_with("vana=") { valid = token.eq_str(cookie[5..]) }
+                start = until + 1
+            }
+        } else if std.text.eq_ignore_ascii_case(name, "Content-Length") {
+            let n = http_length(value) ?? return .Refuse(400)
+            if length is .Some(known) && known != n { return .Refuse(400) }
+            length = .Some(n)
+        } else if std.text.eq_ignore_ascii_case(name, "Transfer-Encoding") {
+            return .Refuse(501)
+        }
+        at = stop + 2
+    }
+    let body = length ?? 0
+    if body > INBOUND_BODY_MAX.to_u64() || (body > 0 && method != .Put && method != .Post) {
+        return .Refuse(413)
+    }
+    let fresh = false
+    let query = ""
+    let start: u64 = 0
+    while start < raw.len() {
+        let until = raw.find_from("&", start) ?? raw.len()
+        let pair = raw[start..until]
+        start = until + 1
+        if pair == "t" || pair.starts_with("t=") {
+            if !fresh { valid = pair.len() > 2 && token.eq_str(pair[2..]) }
+            fresh = true
+        } else {
+            if !query.is_empty() { query.push("&") }
+            query.push(pair)
+        }
+    }
+    let request = InboundHead { method, path: target[..split].clone(), query, content_length: body.to_u32() }
+    .Request(move request, if valid { .Authorized } else { .Denied }, fresh && valid)
+}
+
+priv fn http_reason(status: u16) -> str {
+    match status {
+        200 => "OK", 202 => "Accepted", 204 => "No Content", 400 => "Bad Request", 401 => "Unauthorized",
+        404 => "Not Found", 405 => "Method Not Allowed", 409 => "Conflict",
+        413 => "Content Too Large", 414 => "URI Too Long", 422 => "Unprocessable Content",
+        431 => "Request Header Fields Too Large", 501 => "Not Implemented", 503 => "Service Unavailable",
+        505 => "HTTP Version Not Supported", 507 => "Insufficient Storage", _ => "Error",
+    }
+}

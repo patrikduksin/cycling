@@ -1,0 +1,85 @@
+namespace vana.sensors
+
+@derive(Copy)
+priv struct Revolution {
+    priv count: u32,
+    priv ticks: u16,
+    priv at: u64,
+}
+
+priv struct Wheel {
+    priv reading: Reading = Reading {},
+    priv turns: u64 = 0,
+    priv previous: Option<Revolution> = .None,
+    priv speed: Option<u32> = .None,
+    priv interval_ms: u64 = 0,
+    priv dropout: bool = false,
+    priv standing: bool = false,
+}
+
+/// Cumulative wrapping count and event time (1/1024 s) from one wheel sensor.
+pub fn Sensors.revolution(mut s: Sensors, now_ms: u64, count: u16, ticks: u16, wheel_mm: u16) {
+    revolution(mut s.wheel, Revolution { count: count.to_u32(), ticks, at: now_ms }, wheel_mm, 65535)
+}
+
+pub fn Sensors.ant_wheel(mut s: Sensors, now: u64, count: u16, ticks: u16, wheel_mm: u16, combined: bool) {
+    let turn = Revolution { count: count.to_u32(), ticks, at: now }
+    if combined { revolution(mut s.combined, turn, wheel_mm, 65535) }
+    else { revolution(mut s.speed, turn, wheel_mm, 65535) }
+}
+
+/// The standalone speed sensor only, even when another wheel wins ride speed.
+pub fn Sensors.ant_speed(s: Sensors, now: u64) -> Option<u16> {
+    let speed = s.speed.reading
+    if now < speed.at || now - speed.at > 3000 { return .None }
+    if speed.motion is .Measured(_, mm_s) { return .Some(mm_s.to_u16()) }
+    .None
+}
+
+pub fn Sensors.forget_wheel(mut s: Sensors, combined: bool) {
+    disconnect(mut s.learner, if combined { .Combined } else { .Speed })
+    if combined { s.combined = Wheel {} } else { s.speed = Wheel {} }
+}
+
+priv fn revolution(mut wheel: Wheel, event: Revolution, wheel_mm: u16, mask: u32) {
+    let last = wheel.reading
+    let stopped = last.motion is .Measured(.Wheel, 0)
+    if event.at.saturating_sub(last.at) > 1000 { wheel.dropout = true }
+    receive(mut wheel, event, wheel_mm.to_u64(), stopped, mask)
+    let motion = wheel_motion(wheel, event.at, wheel_mm.to_u64())
+    wheel.reading = Reading { at: event.at, motion }
+}
+
+priv fn receive(mut wheel: Wheel, event: Revolution, mm: u64, stopped: bool, mask: u32) {
+    if wheel.previous is .Some(prev) {
+        let dt = event.ticks.wrapping_sub(prev.ticks).to_u64()
+        let turns = (event.count.wrapping_sub(prev.count) & mask).to_u64()
+        if dt != 0 { wheel.turns = wheel.turns.saturating_add(turns) }
+        if wheel.standing || event.at.saturating_sub(prev.at) > 60000 {
+            wheel.standing = dt == 0 && turns == 0
+            wheel.speed = if wheel.standing { .Some(0) } else { .None }
+        } else if dt == 0 || turns == 0 {
+            return
+        } else {
+            if !stopped && !wheel.dropout {
+                let interval = dt * 1000 / 1024
+                wheel.interval_ms = std.num.min(interval, 1500)
+            }
+            let speed = turns * mm * 1024 / dt
+            wheel.speed = if speed <= 40000 { .Some(speed.to_u32()) } else { .None }
+        }
+    }
+    wheel.previous = .Some(event)
+    wheel.dropout = false
+}
+
+priv fn wheel_motion(wheel: Wheel, now: u64, mm: u64) -> vana.ride.Motion {
+    let .Some(prev) = wheel.previous else { return .Unknown(.Wheel) }
+    let age = now.saturating_sub(prev.at)
+    let overdue = age.saturating_sub(wheel.interval_ms + 300)
+    let bound = mm * 1000 / std.num.max(overdue, 1)
+    if bound < 556 { return .Measured(.Wheel, 0) }
+    let .Some(speed) = wheel.speed else { return .Unknown(.Wheel) }
+    if speed < 556 { return .Measured(.Wheel, 0) }
+    .Measured(.Wheel, std.num.min(speed.to_u64(), bound).to_u32())
+}

@@ -1,0 +1,66 @@
+namespace vana.ui
+
+priv fn check_sensor_frame(view: SensorView, dark: u64, day: u64) {
+    for light in [false, true] {
+        let pixels = Vec.filled<u16>(240 * 320, 0)
+        provide { Text.Silent } { paint_sensors(view, light, 0, mut pixels) }
+        let expected = if light { day } else { dark }
+        assert gallery_hash(pixels.view_of()) == expected
+    }
+}
+
+test "C606 sensor detail and confirmation match Rust Menu.frame in both looks" {
+    let v = SensorView { page: .Detail }
+    v.rows[0] = .{ kind: .Heart, number: 100, state: .Live, connected: true }
+    check_sensor_frame(v, 0xda6aa43bf29e2b7c, 0xf3f1d49d43244630)
+    v.page = .Forget
+    check_sensor_frame(v, 0xc517dbcb4e8c92a8, 0x3fb4650b999f0ccf)
+
+    v.page = .Detail
+    v.rows[0] = .{ kind: .Radar, number: 100, state: .WaitingForData, battery: .Some(.{ status: .Good }) }
+    check_sensor_frame(v, 0xc39ecc66e582f287, 0x358d57a2d7c95535)
+    v.rows[0] = .{ kind: .Power, number: 100, manufacturer: 263, state: .Live, connected: true,
+                   reading: .Some(249), battery: .Some(.{ status: .Low, volts_tenths: .Some(25) }) }
+    check_sensor_frame(v, 0xd0e143c27d30813b, 0x51d2021595447d2a)
+    v.rows[0].state = .DataLost
+    v.rows[0].reading = .None
+    v.rows[0].battery = .Some(.{ status: .Critical })
+    v.zero = .Done(std.i16.MIN)
+    check_sensor_frame(v, 0xacb3519ecd0f7760, 0x7da255ab5617828c)
+    v.page = .Forget
+    check_sensor_frame(v, 0x612402ecffd70b81, 0x032def99988b6798)
+}
+
+test "sensor action tiles and key cues leave the gaps and facts inert" {
+    let v = SensorView { page: .Detail }
+    v.rows[0].kind = .Heart
+    assert sensor_hit(v, 239, 30) == .Some(.Back)
+    assert sensor_hit(v, 120, 31) == .None
+    assert sensor_hit(v, 120, 284) == .Some(.Select(1))
+    assert sensor_hit(v, 22, 319) == .Some(.Select(1))
+    assert sensor_hit(v, 81, 307) == .Some(.Select(1))
+    assert sensor_hit(v, 82, 307) == .None
+    assert sensor_hit(v, 180, 319) == .None
+
+    v.rows[0].kind = .Power
+    for page in [SensorPage.Detail, .Forget] {
+        v.page = page
+        let left: SensorHit = if page == .Detail { .Select(1) } else { .Select(0) }
+        let right: SensorHit = if page == .Detail { .Select(0) } else { .Select(1) }
+        assert sensor_hit(v, 60, 190) == .None
+        assert sensor_hit(v, 180, 261) == .None
+        assert sensor_hit(v, 5, 284) == .None
+        assert sensor_hit(v, 6, 262) == .Some(left)
+        assert sensor_hit(v, 116, 306) == .Some(left)
+        assert sensor_hit(v, 117, 284) == .None
+        assert sensor_hit(v, 122, 284) == .None
+        assert sensor_hit(v, 123, 262) == .Some(right)
+        assert sensor_hit(v, 233, 306) == .Some(right)
+        assert sensor_hit(v, 234, 284) == .None
+        assert sensor_hit(v, 22, 319) == .Some(left)
+        assert sensor_hit(v, 157, 307) == .Some(right)
+        assert sensor_hit(v, 216, 319) == .Some(right)
+        assert sensor_hit(v, 217, 319) == .None
+    }
+    assert sensor_hit(v, 10, 10) == .None
+}

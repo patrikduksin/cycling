@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""Build the native C606 application. Only cargo dev writes to a device."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+import tomllib
+
+ROOT = Path(__file__).resolve().parent
+PROJECT = ROOT / "c606"
+MANIFEST = ROOT.parent / "c606/device.toml"
+
+
+def update(path, data):
+    if not path.exists() or path.read_bytes() != data:
+        path.write_bytes(data)
+
+
+def layout(device):
+    rows = device["partitions"]["rows"]
+    dump = next(row for row in rows if row["name"] == "coredump")
+    intent, crash = (device["owned"][name] for name in ("intent", "crash"))
+    if (dump["type"] != "data" or dump["subtype"] != "coredump" or
+            any(r["within"] != "coredump" or r["size"] != 8192 for r in (intent, crash)) or
+            intent["offset"] < dump["offset"] or intent["offset"] % 4096 or
+            intent["offset"] + intent["size"] != crash["offset"] or
+            crash["offset"] + crash["size"] != dump["offset"] + dump["size"]):
+        raise ValueError("invalid intent and crash reservations")
+    apps = {row["name"]: row for row in rows if row["type"] == "app"}
+    a, b = apps["ota_0"], apps["ota_1"]
+    if (a["size"] != b["size"] or a["offset"] + a["size"] > b["offset"] or
+            a["offset"] < device["partitions"]["table"] + 4096 or
+            b["offset"] + b["size"] > int(device["build"]["flash"]["size"].removesuffix("MB")) << 20):
+        raise ValueError("invalid OTA slots")
+    for name in ("data", "configuration"):
+        if device["owned"][name]["within"] != "ota_1":
+            raise ValueError(f"{name} must be in ota_1")
+    limits = []
+    for name in ("ota_0", "ota_1"):
+        slot = apps[name]
+        if slot["subtype"] != name or slot["offset"] % 65536 or slot["size"] <= 0 or slot["size"] % 4096:
+            raise ValueError(f"invalid slot {name}")
+        limits.append(slot["size"])
+        regions = [r for r in device["owned"].values() if r["within"] == name]
+        end = slot["offset"] + slot["size"]
+        for region in sorted(regions, key=lambda r: r["offset"], reverse=True):
+            start = region["offset"]
+            if (start <= slot["offset"] or start % 4096 or region["size"] <= 0 or
+                    region["size"] % 4096 or start + region["size"] != end):
+                raise ValueError(f"invalid reservation in {name}")
+            limits.append(start - slot["offset"])
+            end = start
+    cap = min(limits)
+    csv = ""
+    for row in rows:
+        size = cap if row["name"] in apps else row["size"]
+        csv += f'{row["name"]},{row["type"]},{row["subtype"]},{row["offset"]:#x},{size:#x}\n'
+    return cap, csv
+
+
+def fitted(device):
+    buttons = ",".join(f"{b['id']}:{b['role']}" for b in device["controls"]["buttons"])
+    fields = [f"device={device['device']['name']}", f"buttons={buttons}"]
+    for sensor in ("barometer", "light"):
+        fields.append(f"{sensor}={'fitted' if device['fitted'][sensor] else 'absent'}")
+    for name, region in device["owned"].items():
+        fields.extend([f"{name}_offset={region['offset']:#x}", f"{name}_size={region['size']:#x}", f"{name}_erase=0x1000"])
+    return " ".join(fields)
+
+
+def manifest_header(device):
+    panel = device["panel"]
+    cap, _ = layout(device)
+    apps = {row["name"]: row for row in device["partitions"]["rows"] if row["type"] == "app"}
+    header = f"""#define C606_WIDTH {panel['width']}
+#define C606_HEIGHT {panel['height']}
+#define C606_APP_STACK {device['build']['app_stack']}
+#define C606_PRODUCT {json.dumps(device['device']['product'])}
+#define C606_FIT_PRODUCT {device['device']['fit_product']}
+#define C606_OTA_0_OFFSET {apps['ota_0']['offset']:#x}
+#define C606_OTA_1_OFFSET {apps['ota_1']['offset']:#x}
+#define C606_OTA_SIZE {apps['ota_1']['size']:#x}
+#define C606_IMAGE_LIMIT {cap:#x}
+#define C606_INTENT_OFFSET {device['owned']['intent']['offset']:#x}
+#define C606_INTENT_SIZE {device['owned']['intent']['size']:#x}
+#define C606_DATA_OFFSET {device['owned']['data']['offset']:#x}
+#define C606_DATA_SIZE {device['owned']['data']['size']:#x}
+#define C606_CONFIG_OFFSET {device['owned']['configuration']['offset']:#x}
+#define C606_CONFIG_SIZE {device['owned']['configuration']['size']:#x}
+extern const char c606_revision[];
+extern const char c606_fitted[];
+"""
+    for button in device["controls"]["buttons"]:
+        header += f'#define C606_{button["role"].upper()} {button["id"]}\n'
+    return header.encode()
+
+
+def write_revision(out, device, ride):
+    revision = subprocess.check_output(
+        ["git", "describe", "--always", "--dirty", "--abbrev=12", "--match="], cwd=ROOT, text=True,
+    ).strip()
+    # Link these constants directly to avoid regenerating IDF's linker script.
+    constants = '#include "board.h"\n'
+    constants += f'bool board_ride(void) {{ return {json.dumps(ride)}; }}\n'
+    constants += f'const char c606_revision[] = "{revision}";\n'
+    constants += f'const char c606_fitted[] = {json.dumps(fitted(device))};\n'
+    update(out / "revision.c", constants.encode())
+    update(out / "manifest.h", manifest_header(device))
+
+
+def configure(out, device, csv, ride, sensors, options):
+    build = device["build"]
+    flash = build["flash"]
+    update(out / "partitions.csv", csv.encode())
+    role = "ride" if sensors else "phone"
+    # External noinit excludes the retained ring from both the boot test and heap.
+    psram = "ALLOW_NOINIT_SEG_EXTERNAL_MEMORY" if ride else "IGNORE_NOTFOUND"
+    defaults = (PROJECT / "sdkconfig.defaults").read_text() + (PROJECT / f"sdkconfig.{role}").read_text() + f"""
+CONFIG_SPIRAM_{psram}=y
+CONFIG_ESPTOOLPY_FLASHSIZE_{flash['size']}=y
+CONFIG_ESPTOOLPY_FLASHMODE_{flash['mode'].upper()}=y
+CONFIG_ESPTOOLPY_FLASHFREQ_{flash['freq'].upper().removesuffix('HZ')}=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE={build['app_stack']}
+CONFIG_PARTITION_TABLE_OFFSET={device['partitions']['table']:#x}
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="{out}/partitions.csv"
+"""
+    command = [
+        shutil.which("cmake"), "--fresh", "-G", "Ninja", "-S", PROJECT, "-B", out,
+        "-DCMAKE_POLICY_VERSION_MINIMUM=3.5", "-DESP_PLATFORM=1",
+        "-DCCACHE_ENABLE=" + ("0" if os.environ.get("CCACHE_DISABLE") == "1" else "1"),
+        "-DPYTHON_DEPS_CHECKED=1", f"-DPYTHON={sys.executable}",
+        f"-DSDKCONFIG={out}/sdkconfig", f"-DSDKCONFIG_DEFAULTS={out}/defaults",
+        f"-DVANA_PRODUCT={build['package']}", "-DPROJECT_VER=blood", *options,
+    ]
+    cmake_files = (PROJECT / "CMakeLists.txt", PROJECT / "main/CMakeLists.txt")
+    project = tuple(path.read_bytes() for path in cmake_files)
+    stamp = out / "configured"
+    inputs = repr((command, project, defaults, csv, build, os.environ["IDF_PATH"], os.environ["ESP_CLANG"],
+                   shutil.which("xtensa-esp32s3-elf-gcc"), shutil.which("xtensa-esp32s3-elf-g++"))).encode()
+    if all((out / name).exists() for name in ("build.ninja", "sdkconfig", "configured")):
+        if stamp.read_bytes() == inputs:
+            return
+    stamp.unlink(missing_ok=True)
+    (out / "sdkconfig").unlink(missing_ok=True)
+    (out / "defaults").write_text(defaults)
+    # IDF appends to response files. Ninja sees only their names.
+    flags = out / "toolchain"
+    compiler = ("cflags", "cxxflags", "asmflags")
+    for name in (*compiler, "ldflags"):
+        (flags / name).unlink(missing_ok=True)
+    subprocess.run(command, check=True)
+    options = b"\0".join((flags / name).read_bytes() for name in compiler)
+    previous = out / "compiler-options"
+    if (out / ".ninja_log").exists() and (not previous.exists() or previous.read_bytes() != options):
+        subprocess.run(["ninja", "-C", out, "-t", "clean"], check=True)
+    update(previous, options)
+    stamp.write_bytes(inputs)
+
+
+def compile_blood(out, profile, target):
+    clang = os.environ["ESP_CLANG"]
+    stage = out / "archive"
+    stage.mkdir(exist_ok=True)
+    # At -O0 std.enc_hex_vec32 exceeds Xtensa's L32R literal reach.
+    flags = ["--dev", "--opt", "1"] if profile == "dev" else ["--release"]
+    subprocess.run([
+        "blood", "build", "c606", *flags, "--emit", "staticlib",
+        "--target", target, "--emit-header", stage / "vana.h", "-o", stage / "libvana.a",
+    ], cwd=ROOT, check=True, env=dict(os.environ, BLOOD_CC=clang + "/clang", BLOOD_LLVM_BIN=clang))
+    for name in ("libvana.a", "vana.h"):
+        update(out / name, (stage / name).read_bytes())
+
+
+def build(profile, snapshot, ride, sensors):
+    prefix = "sensors-" if sensors else "ride-" if ride else ""
+    out = ROOT.parents[2] / ".local/blood" / (prefix + profile)
+    out.mkdir(parents=True, exist_ok=True)
+    with (out.parent / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        build_locked(out, profile, snapshot, ride, sensors)
+
+
+def ninja(out, target):
+    subprocess.run(["ninja", "-C", out, "-j", "8", target], check=True,
+                   env=dict(os.environ, CCACHE_BASEDIR=str(out)))
+
+
+def check_dual_ble(elf):
+    # A missing role acquisition call lets the linker discard controller setup and phone security.
+    symbols = subprocess.check_output([
+        "xtensa-esp32s3-elf-nm", "-j", "--defined-only", elf,
+    ], text=True).splitlines()
+    required = {"ble_hs_cfg": 2, "esp_bt_controller_init": 1,
+                "__wrap_ble_sm_sc_io_action": 1, "__wrap_ble_sm_alg_gen_dhkey": 1}
+    for name, count in required.items():
+        if symbols.count(name) != count:
+            sys.exit(f"Expected {count} definitions of {name} in {elf}, found {symbols.count(name)}")
+
+
+def build_locked(out, profile, snapshot, ride, sensors):
+    started = time.monotonic()
+    device = tomllib.loads(MANIFEST.read_text())
+    chip = device["build"]["chip"]
+    os.environ.update(IDF_TARGET=chip, IDF_COMPONENT_MANAGER="0", IDF_SKIP_CHECK_SUBMODULES="1")
+    cap, csv = layout(device)
+    compile_blood(out, profile, "xtensa-" + chip)
+    compiled = time.monotonic()
+    options = []
+    dual = ride and not sensors
+    if dual:
+        # Both profiles use the same IDF flags. Share only the C subbuild under the build lock.
+        host = out.parent / "sensor-host"
+        host.mkdir(exist_ok=True)
+        configure(host, device, csv, ride=True, sensors=True, options=["-DVANA_SENSOR_HOST=1"])
+        ninja(host, "libsensor.a")
+        options.append(f"-DVANA_SENSOR_ARCHIVE={host}/libsensor.a")
+    write_revision(out, device, ride)
+    configure(out, device, csv, ride, sensors, options)
+    product = device["build"]["package"]
+    binary = out / (product + ".bin")
+    # IDF declares the stamp as Ninja's output, so a deleted image alone
+    # would otherwise leave the packaging step up to date.
+    if not binary.exists():
+        (out / ".bin_timestamp").unlink(missing_ok=True)
+    if snapshot and not binary.with_suffix(".map").exists():
+        binary.with_suffix(".elf").unlink(missing_ok=True)
+    ninja(out, "app")
+    if dual:
+        check_dual_ble(binary.with_suffix(".elf"))
+    image = binary.read_bytes()
+    if not 0x120 + 32 <= len(image) <= cap or image[0] != 0xe9:
+        sys.exit(f"Invalid application image ({len(image)} bytes, cap {cap})")
+    # esp_app_desc_t starts at 0x20, after the image and first segment headers.
+    if image[0x20:0x24] != b"\x32\x54\xcd\xab" or image[0x50:0x70].rstrip(b"\0") != product.encode():
+        sys.exit("Application descriptor does not match device.toml")
+    if image[23] != 1 or hashlib.sha256(image[:-32]).digest() != image[-32:]:
+        sys.exit("Invalid application image digest")
+    with binary.with_suffix(".elf").open("rb") as elf:
+        if image[0xb0:0xd0] != hashlib.file_digest(elf, "sha256").digest():
+            sys.exit("Application image does not match linked ELF")
+    if snapshot:
+        try:
+            snapshot.mkdir(mode=0o700, parents=True)
+        except FileExistsError:
+            sys.exit(f"Output directory already exists: {snapshot}")
+        for suffix in (".elf", ".map", ".bin"):
+            source = binary.with_suffix(suffix)
+            shutil.copyfile(source, snapshot / source.name)
+        binary = snapshot / binary.name
+    print(f"{profile}: Blood {compiled-started:.3f}s, total {time.monotonic()-started:.3f}s, "
+          f"{len(image)}/{cap} bytes\n{binary}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--release", action="store_true")
+    parser.add_argument("--ride", action="store_true", help="enable boot recovery, recording, phone sync and public BLE sensors")
+    parser.add_argument("--sensors", action="store_true", help="use public BLE sensors instead of phone sync (requires --ride)")
+    parser.add_argument("--out", type=Path, help="copy the checked image, ELF and map into a new directory")
+    args = parser.parse_args()
+    if args.sensors and not args.ride:
+        parser.error("--sensors requires --ride")
+    profile = "release" if args.release else "dev"
+    if "ESP_CLANG" not in os.environ:
+        sys.exit("Run in nix develop .#blood-s3")
+    try:
+        build(profile, args.out, args.ride, args.sensors)
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode)

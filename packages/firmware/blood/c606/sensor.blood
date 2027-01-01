@@ -1,0 +1,86 @@
+namespace c606
+
+priv fn ble_command(mut device: Device, text: str, now: u64) -> vana.console.Reply
+    needs { Board, vana.ble.Radio, vana.preferences.Reader, vana.preferences.Writer } {
+    if text.starts_with("BLE SELECT") || text.starts_with("BLE FORGET") {
+        if Board.flash_writable() != 1 { return .{ status: "READONLY", data: "settings locked" } }
+        if device.transfer.active() || sharing(device) { return .{ status: "BUSY", data: "radio unavailable" } }
+        let reply = device.app.select_ble(mut device.ble, mut device.settings, text, mut device.last_save)
+        if device.last_save == .Some(.Saved) { device.settings_from = .Current }
+        return reply
+    }
+    if (text.starts_with("BLE SENSOR ") || text == "BLE CONNECT" || text == "BLE RECONNECT") && !Board.sensors() && !Board.dual() {
+        return .{ status: "UNAVAILABLE", data: "use --ride --sensors" }
+    }
+    if !device.app.radio_ready(text, sharing(device), device.wifi, device.ble) {
+        return .{ status: "BUSY", data: "radio unavailable" }
+    }
+    device.ble.command(text, now)
+}
+
+priv layer Central: vana.ble.Central needs { Ble } {
+    fn request(generation: u32, op: vana.ble.Request) -> vana.ble.Start {
+        if op is .Discover(_) | .Connect(_, _) {
+            match Ble.acquire(true) { 0 => {}, 1 => return .Pending, _ => return .Failed }
+        }
+        let rc = match op {
+            .Discover(ms) => Ble.request(generation, 1, ms, 0, b""),
+            .Connect(address, random) => Ble.request(generation, 2, if random { 1 } else { 0 }, 0, address),
+            .Service(uuid) => Ble.request(generation, 3, uuid.to_u32(), 0, b""),
+            .Characteristics(first, last) => Ble.request(generation, 4, first.to_u32(), last.to_u32(), b""),
+            .Descriptors(value, last) => Ble.request(generation, 5, value.to_u32(), last.to_u32(), b""),
+            .Subscribe(cccd) => Ble.request(generation, 6, cccd.to_u32(), 0, b""),
+            .Close => Ble.request(generation, 7, 0, 0, b""),
+            .FirstService(uuid) => Ble.request(generation, 8, uuid.to_u32(), 0, b""),
+            .FirstCharacteristic(first, last, uuid) =>
+                Ble.request(generation, 9, first.to_u32() | (last.to_u32() << 16), uuid.to_u32(), b""),
+            .Read(value) => Ble.request(generation, 10, value.to_u32(), 0, b""),
+        }
+        match rc { 0 => .Started, 1 => .Pending, _ => .Failed }
+    }
+
+    fn receive(mut out: [u8]) -> Option<vana.ble.Callback> {
+        let fields: [u32; 5] = [0; 5]
+        let address: [u8; 6] = [0; 6]
+        let kind = Ble.receive(mut fields, mut address, mut out)
+        if kind == 0 { return .None }
+        .Some(.{ generation: fields[0], event: sensor_event(kind, fields, address) })
+    }
+}
+
+priv fn sensor_event(kind: i32, fields: [u32; 5], address: [u8; 6]) -> vana.ble.Event {
+    if kind == 11 { return .Dropped(fields[1]) }
+    if fields[1] > 65535 || fields[2] > 65535 || fields[3] > 65535 || fields[4] > 255 { return .Failed }
+    let a = fields[1].to_u16()
+    let b = fields[2].to_u16()
+    match kind {
+        1 if a <= 1 && b <= 31 => .Advertisement(address, a == 1, b.to_u64()),
+        2 => .Connected,
+        3 => .Service(a, b),
+        4 => .ServicesDone,
+        5 => .Characteristic(a, b, fields[3].to_u16(), fields[4].to_u8()),
+        6 => .CharacteristicsDone,
+        7 => .Descriptor(a, b),
+        8 => .DescriptorsDone,
+        9 => .Subscribed,
+        10 if fields[3] <= 60 => .Notification(a, b, fields[3].to_u64()),
+        13 => .Closed,
+        14 => .Read(a, b.to_u64()),
+        15 => .OptionalFailed,
+        _ => .Failed,
+    }
+}
+
+test "NimBLE callbacks retain peer type, handles, notification bounds and queue loss" {
+    let addr: [u8; 6] = [1, 2, 3, 4, 5, 6]
+    assert sensor_event(1, [1, 1, 31, 0, 0], addr) == .Advertisement(addr, true, 31)
+    assert sensor_event(1, [1, 0, 32, 0, 0], addr) == .Failed
+    assert sensor_event(5, [1, 3, 4, 0x2a37, 16], addr) == .Characteristic(3, 4, 0x2a37, 16)
+    assert sensor_event(7, [1, 5, 0x2902, 0, 0], addr) == .Descriptor(5, 0x2902)
+    assert sensor_event(10, [2, 4, 23, 18, 0], addr) == .Notification(4, 23, 18)
+    assert sensor_event(10, [2, 4, 99, 61, 0], addr) == .Failed
+    assert sensor_event(11, [1, 70000, 0, 0, 0], addr) == .Dropped(70000)
+    assert sensor_event(13, [1, 0, 0, 0, 0], addr) == .Closed
+    assert sensor_event(14, [1, 7, 1, 0, 0], addr) == .Read(7, 1)
+    assert sensor_event(15, [1, 0, 0, 0, 0], addr) == .OptionalFailed
+}

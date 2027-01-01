@@ -1,0 +1,129 @@
+namespace vana.ui
+
+// SCREENS_OUT/index.tsv from vana/src/screens/gallery.rs hashes each
+// RGB565 pixel as one word.
+priv fn gallery_hash(frame: [u16]) -> u64 {
+    let hash = std.hash.FNV_BASIS
+    for pixel in frame {
+        hash = (hash ^ pixel.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
+    }
+    hash
+}
+
+test "power on starts with VANA alone and matches the Rust gallery as the ring closes" {
+    provide { Text.Silent } {
+        for light in [false, true] {
+            let first = paint_bands(8, { y, mut buf => paint_reveal(0, light, y, mut buf) })
+            let theme = theme_for(light)
+            assert count_non_bg(first.view_of(), theme.bg) > 50
+            for i in 0..first.len() {
+                if first[i] != theme.bg {
+                    assert i / 240 >= 140 && i / 240 < 174 && first[i] != theme.focus
+                }
+            }
+            let half = paint_bands(8, { y, mut buf => paint_reveal(500, light, y, mut buf) })
+            let whole = paint_bands(7, { y, mut buf => paint_reveal(1000, light, y, mut buf) })
+            assert gallery_hash(half.view_of()) == if light { 0x91ac3dc5e2623859 } else { 0xc0a5137786c15698 }
+            assert gallery_hash(whole.view_of()) == if light { 0x2518630535040dd2 } else { 0x47df95167a454353 }
+        }
+    }
+}
+
+test "power sheets match the C606 Rust gallery in both looks" {
+    let prompts: [(PowerPrompt, u64, u64); 4] = [
+        (.Confirm, 0x9ec4e983e0005812, 0x6a09b1619b3e196e),
+        (.SyncFirst(2), 0x8ff466edb4d79ab4, 0xbece0cf4812dc0ea),
+        (.Warning(30), 0x907c9abc1757faed, 0xda22b614c41aa47c),
+        (.TurningOff(500), 0xbb5fcd7c9787d361, 0x33ed290226f64510),
+    ]
+    provide { Text.Silent } {
+        for light in [false, true] {
+            for (prompt, night, day) in prompts {
+                let frame = paint_bands(8, { y, mut buf => paint_power_prompt(prompt, light, y, mut buf) })
+                assert gallery_hash(frame.view_of()) == if light { day } else { night }
+            }
+            let screen = Screen { ride: .{}, light, battery: .Some(64), charge_step: .Some(1) }
+            let frame = paint_bands(8, { y, mut buf => paint_standby(screen, y, mut buf) })
+            assert gallery_hash(frame.view_of()) == if light { 0x14788ad5c6a87294 } else { 0x36733c9d999c40be }
+        }
+    }
+}
+
+test "the format questions and wait match the C606 Rust gallery in both looks" {
+    let prompts: [(FormatView, u64, u64); 9] = [
+        (.Wait, 0x0747260e3e956260, 0x0b3aabe6f596fb28),
+        (.Question(vana.erase.RIDES | vana.erase.SETTINGS), 0xa4a3c5f0931669d1, 0x2239dd106a47b3d2),
+        (.Question(vana.erase.TABLE), 0x48f9262b0383535c, 0xaf93bb9b49a7483e),
+        (.Question(vana.erase.RIDES), 0xb18d48f7eb7ecaab, 0x1b7b51708ae025b5),
+        (.Question(vana.erase.FILES), 0xeca728d981d4dcd9, 0xdc0bf8e56f241172),
+        (.Question(vana.erase.TRACES), 0x2924196cef60c48d, 0x0dd043ed6e6d9d59),
+        (.Question(vana.erase.INTERNAL), 0x1533d18041805c04, 0x28c009c8a00c17a1),
+        (.Question(vana.erase.SETTINGS), 0xa5b48787016b602a, 0x266e207041b25614),
+        (.Question(vana.erase.RIDES | vana.erase.TRACES), 0xf855f0779aac8d17, 0x3276c68765a42a2c),
+    ]
+    provide { Text.Silent } {
+        for light in [false, true] {
+            for (prompt, night, day) in prompts {
+                let frame = paint_bands(7, { y, mut buf => paint_format(prompt, light, y, mut buf) })
+                assert gallery_hash(frame.view_of()) == if light { day } else { night }
+            }
+        }
+    }
+}
+
+test "one unsynced ride asks to sync it and leaves only the back cue" {
+    let hits = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    let frame = provide { CaptureText(hits) } {
+        paint_bands(7, { y, mut buf => paint_power_prompt(.SyncFirst(1), false, y, mut buf) })
+    }
+    let labels = unwrap_hits(move hits)
+    assert has_text(labels.view_of(), "SYNC RIDE FIRST")
+    assert frame[80 * 240] == DARK.sub && frame[319 * 240 + 187] == DARK.bg
+}
+
+test "the last farewell clears the whole screen and the warning empties from the right" {
+    provide { Text.Silent } {
+        for light in [false, true] {
+            let frame = paint_bands(7, { y, mut buf => paint_power_prompt(.TurningOff(1000), light, y, mut buf) })
+            assert count_non_bg(frame.view_of(), theme_for(light).bg) == 0
+        }
+        let half = paint_bands(8, { y, mut buf => paint_power_prompt(.Warning(15), false, y, mut buf) })
+        assert half[152 * 240 + 50] == DARK.warn
+        assert half[152 * 240 + 190] != DARK.warn
+    }
+}
+
+test "charge labels distinguish an unknown level, USB power and a full battery" {
+    let cases: [(Option<u8>, Option<u8>, str, str); 4] = [
+        (.None, .None, "--", "ON USB POWER"),
+        (.Some(3), .None, "3%", "ON USB POWER"),
+        (.Some(3), .Some(2), "3%", "CHARGING"),
+        (.Some(100), .Some(3), "100%", "CHARGED"),
+    ]
+    for (battery, charge_step, level, state) in cases {
+        let screen = Screen { ride: .{}, battery, charge_step }
+        let hits = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+        provide { CaptureText(hits) } {
+            let _ = paint_bands(7, { y, mut buf => paint_standby(screen, y, mut buf) })
+        }
+        let labels = unwrap_hits(move hits)
+        assert labels.len() == 2 && labels[0].value == level && labels[1].value == state
+    }
+}
+
+test "power notices float over the page and drop the dot for the longest message" {
+    for text in ["CANNOT TURN OFF", "TURN OFF FAILED", "CHANGES NOT SAVED"] {
+        let hits = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+        let frame = provide { CaptureText(hits) } {
+            paint_bands(7, { y, mut buf =>
+                for pixel in mut buf { pixel = 0x1234 }
+                paint_power_notice(text, false, y, mut buf)
+            })
+        }
+        let labels = unwrap_hits(move hits)
+        assert labels.len() == 1 && labels[0].value == text
+        assert frame[281 * 240 + 120] == 0x1234 && frame[312 * 240 + 120] == 0x1234
+        let dot = frame[297 * 240 + labels[0].x.to_u64() - 10] == DARK.bad
+        assert dot == (text != "CHANGES NOT SAVED")
+    }
+}

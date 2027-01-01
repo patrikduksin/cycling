@@ -1,0 +1,259 @@
+namespace vana.phone
+
+priv const TRACES: str = "GET /api/traces"
+priv const TRACE_GET: str = "GET /api/traces/000001-12345678.trace"
+
+priv service TraceProbe {
+    fn take() -> u32
+    fn corrupt(sector: u32)
+    fn generation(n: u8)
+}
+
+priv fn seal_trace_sector(mut out: [u8]) {
+    let crc = std.hash.crc32(out[..508])
+    std.bytes.store_u32_le_slice(mut out, 508, crc)
+}
+
+priv fn trace_metadata(count: u32) -> Vec<[u8; 512]> {
+    let sectors = 130 + (count + 1) * 512
+    let disk = Vec.filled<[u8; 512]>(19, [0; 512])
+    let _ = std.slice.copy_bytes(mut disk[0], b"CYCLING-VOLUMES")
+    disk[0][16] = 2
+    disk[0][18] = 1
+    disk[0][21] = 2
+    disk[0][24] = 1
+    std.bytes.store_u32_le_slice(mut disk[0], 32, sectors)
+    let _ = std.slice.copy_bytes(mut disk[0][64..], b"STORE")
+    disk[0][80] = 2
+    std.bytes.store_u32_le_slice(mut disk[0], 88, sectors - 2)
+    seal_trace_sector(mut disk[0])
+    let _ = std.slice.copy_bytes(mut disk[2], b"CYCLING-STORE")
+    disk[2][16] = 3
+    disk[2][18] = 15
+    disk[2][20] = 1
+    disk[2][24] = 42
+    disk[2][32] = 1
+    disk[2][40] = 122
+    disk[2][48] = count.to_u8() + 1
+    disk[2][53] = 2
+    for i in 0..count.to_u64() + 1 {
+        let path = match i {
+            0 => "unrelated",
+            1 => "traces/000001-12345678.trace",
+            2 => "traces/000002-abcd1234.trace",
+            _ => "traces/long-file-name-12345678-$i.trace",
+        }
+        let start = i % 8 * 64
+        let _ = std.slice.copy_bytes(mut disk[3 + i / 8][start..], path)
+        disk[3 + i / 8][start + 40] = i.to_u8() + 1
+        disk[18][4 * i] = i.to_u8() + 1
+    }
+    for i in 0..16 {
+        let crc = std.hash.crc32(disk[3 + i])
+        std.bytes.store_u32_le_slice(mut disk[2], 64 + i * 4, crc)
+    }
+    disk
+}
+
+priv layer TraceCard(count: u32): vana.card.Blocks, TraceProbe {
+    let disk: Vec<[u8; 512]> = trace_metadata(count)
+    let reads: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    let bad: std.cell.Cell<u32> = std.cell.Cell.new(std.u32.MAX)
+    let seq: std.cell.Cell<u8> = std.cell.Cell.new(1u8)
+    fn take() -> u32 { reads.replace(0) }
+    fn corrupt(sector: u32) { bad.set(sector) }
+    fn generation(n: u8) { seq.set(n) }
+    fn sectors() -> u32 { 130 + (count + 1) * 512 }
+    fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
+        reads.set(reads.get() + 1)
+        std.slice.fill(mut out, 0)
+        if sector < 19 {
+            let _ = std.slice.copy_bytes(mut out, disk[sector.to_u64()])
+            if sector == 2 { out[32] = seq.get(); seal_trace_sector(mut out) }
+        } else if sector >= 130 {
+            let file = (sector - 130) / 512 + 1
+            let record = (sector - 130) % 512
+            if record >= 10 || record == 2 { return }
+            let _ = std.slice.copy_bytes(mut out, b"CSRD")
+            out[4] = 42
+            out[12] = file.to_u8()
+            out[16] = record.to_u8()
+            let n: u64 = if record == 0 { 3 } else { 486 }
+            std.bytes.store_u16_le_slice(mut out, 20, n.to_u16())
+            std.slice.fill(mut out[22..22 + n], record.to_u8())
+            seal_trace_sector(mut out)
+        } else { assert sector == 66 }
+        if sector == bad.get() { out[31] ^= 1 }
+    }
+}
+
+test "trace requests authenticate before touching STORE and cannot read other files" {
+    provide { Journal, TraceCard(1), NoPlans } {
+        let h = Http.new(Session.latest(.Internal, 15, 7)?, TEST_KEY, false)
+        for line in ["$TRACES$HEADERS", "$TRACE_GET?t=expired$AUTH"] {
+            let r = visit(mut h, line, .{ read: 1, write: 1 })
+            assert r.to_str()?.starts_with("HTTP/1.1 401 ") && !r.to_str()?.contains("12345678.trace")
+        }
+        for method in ["PUT", "DELETE", "OPTIONS", "HEAD"] {
+            assert visit(mut h, "$method /api/traces$AUTH").to_str()?.starts_with("HTTP/1.1 405 ")
+        }
+        let riding = Http.new(Session.latest(.Bulk, 0, 7, true)?, TEST_KEY, false)
+        let denied = visit(mut riding, "$TRACES$AUTH").to_str()?
+        assert denied.contains("Retry-After: 60\r\n") && denied.ends_with(r#"{"error":"ride"}"#)
+        h.trace_source(.Busy)
+        let busy = visit(mut h, "$TRACE_GET$AUTH").to_str()?
+        assert busy.starts_with("HTTP/1.1 503 ") && busy.contains("Retry-After: 2\r\n")
+        assert busy.ends_with(r#"{"error":"busy"}"#) && TraceProbe.take() == 0
+        h.trace_source(.Off)
+        for path in ["", "unrelated", "../unrelated", "a/b", "000001-12345678.trace%00"] {
+            let reply = visit(mut h, "$TRACES/$path$AUTH").to_str()?
+            assert reply.starts_with("HTTP/1.1 404 ") && reply.ends_with(r#"{"error":"trace"}"#)
+        }
+        for query in ["length", "offset=", "length=18446744073709551616", "offset=-1", "offset=bad"] {
+            assert visit(mut h, "$TRACE_GET?$query$AUTH").to_str()?.starts_with("HTTP/1.1 400 ")
+        }
+        assert visit(mut h, "DELETE /api/activities$AUTH").to_str()?.contains("indexing")
+    }
+}
+
+test "trace bytes cross short writes and holes without publishing a FIT receipt" {
+    provide { Journal, TraceCard(2), NoPlans } {
+        let h = Http.new(Session.latest(.Internal, 15, 7)?, TEST_KEY, false)
+        let list = visit(mut h, "$TRACES$AUTH", .{ read: 1, write: 7, pause: true }).to_str()?
+        assert list.ends_with(r#"{"traces":[{"name":"000002-abcd1234.trace","open":false},{"name":"000001-12345678.trace","open":false}]}"#)
+        let path = "$TRACE_GET?offset=2&length=2600$AUTH"
+        let (cut, lost) = exchange(mut h, path, .{ cut: 800 }, no_clear)
+        assert !lost.download && cut.len() == 800
+        assert visit(mut h, "$TRACE_GET$HEADERS").to_str()?.starts_with("HTTP/1.1 401 ")
+        let (r, e) = exchange(mut h, path, .{ read: 1, write: 3, pause: true }, no_clear)
+        assert e.request && !e.download && !e.close && h.unsynced()
+        assert r[..800] == cut.view_of()
+        let at = std.bytes.find(r, 0, r.len(), b"\r\n\r\n")
+        let head = std.text.from_utf8_slice(r[..at])?
+        assert head.starts_with("HTTP/1.1 200 ") && head.contains("Content-Length: 2600\r\n")
+        assert head.contains("X-Trace-Size: 3891") && head.contains("Content-Type: application/octet-stream")
+        assert !head.contains("X-Receipt") && !head.contains(TEST_KEY)
+        let body = r[at + 4..]
+        assert body.len() == 2600 && body[0] == 0
+        for i in 1..body.len() {
+            let k = (i - 1) / 486
+            assert body[i] == (if k == 0 { 1 } else { k.to_u8() + 2 })
+        }
+        let end = visit(mut h, "$TRACE_GET?offset=3891$AUTH").to_str()?
+        assert end.contains("Content-Length: 0\r\n") && end.ends_with("\r\n\r\n")
+        let past = visit(mut h, "$TRACE_GET?offset=3892$AUTH").to_str()?
+        assert past.starts_with("HTTP/1.1 416 ") && past.contains("X-Trace-Size: 3891")
+        assert past.ends_with(r#"{"error":"range"}"#)
+        let rest = visit(mut h, "$TRACE_GET?offset=3890&length=99$AUTH")
+        assert rest[rest.len() - 1] == 9
+        assert visit(mut h, "DELETE /api/activities$AUTH").to_str()?.contains("indexing")
+    }
+}
+
+test "the newest 32 traces fit a fragmented listing without authorizing a RAM clear" {
+    provide { Journal, TraceCard(35), NoPlans } {
+        let h = Http.new(Session.latest(.Internal, 15, 7)?, TEST_KEY, false)
+        let expected = "{\"traces\":["
+        for k in 0..32 {
+            if k != 0 { expected.push(",") }
+            expected.push("{\"name\":\"long-file-name-12345678-${35 - k}.trace\",\"size\":3891,\"open\":false}")
+        }
+        expected.push("]}")
+        provide { Browser("$TRACES$AUTH", .{}) } {
+            for i in 0..2300 {
+                let _ = browser_poll(mut h, i * 5, no_clear)
+                assert TraceProbe.take() <= 12
+            }
+            assert Client.closed()
+        }
+        let reply = visit(mut h, "$TRACES$AUTH", .{ write: 7, pause: true }).to_str()?
+        assert reply.contains("Content-Length: ${expected.len()}\r\n") && reply.ends_with(expected)
+        assert visit(mut h, "DELETE /api/activities$AUTH").to_str()?.contains("indexing")
+        let first = visit(mut h, "$TRACE_GET?length=0$AUTH").to_str()?
+        assert first.starts_with("HTTP/1.1 200 ") && first.contains("X-Trace-Size: 3891")
+    }
+}
+
+test "indexing resumes between peers and a damaged directory never serves cached data" {
+    provide { Journal, TraceCard(1), NoPlans } {
+        let h = Http.new(Session.latest(.Bulk, 0, 7)?, TEST_KEY, false)
+        provide { Browser("$TRACE_GET$AUTH", .{}) } {
+            for i in 0..16 {
+                let _ = browser_poll(mut h, i * 100, no_clear)
+                assert TraceProbe.take() <= 12
+                if Client.closed() { break }
+            }
+            let retry = Client.response().to_str()?
+            assert retry.starts_with("HTTP/1.1 503 ") && retry.contains("Retry-After: 2\r\n")
+            assert retry.ends_with(r#"{"error":"indexing"}"#)
+            for i in 0..55 {
+                let _ = browser_poll(mut h, 2000 + i * 5, no_clear)
+                assert TraceProbe.take() <= 12
+            }
+        }
+        let reply = visit(mut h, "$TRACES$AUTH").to_str()?
+        assert reply.ends_with(r#"{"traces":[{"name":"000001-12345678.trace","size":3891,"open":false}]}"#)
+        TraceProbe.generation(2)
+        TraceProbe.corrupt(17)
+        let bad = visit(mut h, "$TRACE_GET$AUTH").to_str()?
+        assert bad.starts_with("HTTP/1.1 503 ") && bad.ends_with(r#"{"error":"storage"}"#)
+        assert !bad.contains("Retry-After")
+    }
+}
+
+priv fn open_trace(size: u64) -> TraceSource {
+    let path: [u8; 40] = [0; 40]
+    let _ = std.slice.copy_bytes(mut path, b"traces/000001-12345678.trace")
+    .Open(path, size)
+}
+
+test "a live trace snapshots durable size across growth and stops if the card becomes busy" {
+    provide { Journal, TraceCard(1), NoPlans } {
+        let h = Http.new(Session.latest(.Bulk, 0, 7)?, TEST_KEY, false)
+        h.trace_source(open_trace(2700))
+        let list = visit(mut h, "$TRACES$AUTH").to_str()?
+        assert list.ends_with(r#"{"traces":[{"name":"000001-12345678.trace","size":2700,"open":true}]}"#)
+        for busy in [false, true] {
+            h.trace_source(open_trace(2700))
+            provide { Browser("$TRACE_GET$AUTH", .{ write: 97 }) } {
+                let _ = browser_poll(mut h, 0, no_clear)
+                let _ = browser_poll(mut h, 5, no_clear)
+                let head = Client.response().to_str()?
+                assert head.contains("Content-Length: 2700\r\n") && head.contains("X-Trace-Size: 2700")
+                TraceProbe.generation(2)
+                h.trace_source(if busy { .Busy } else { open_trace(3891) })
+                for i in 0..100 {
+                    let _ = browser_poll(mut h, 10 + i * 5, no_clear)
+                    if Client.closed() { break }
+                }
+                assert Client.closed()
+                let reply = Client.response()
+                assert reply.len() == head.len() + (if busy { 0 } else { 2700 })
+            }
+        }
+        h.trace_source(.Off)
+        let closed = visit(mut h, "$TRACES$AUTH").to_str()?
+        assert closed.contains("\"open\":false")
+    }
+}
+
+test "a trace that reads short closes the peer and corrects the size on retry" {
+    provide { Journal, TraceCard(1), NoPlans } {
+        let h = Http.new(Session.latest(.Bulk, 0, 7)?, TEST_KEY, false)
+        let _ = visit(mut h, "$TRACE_GET?length=0$AUTH")
+        TraceProbe.corrupt(130 + 512 + 9)
+        for active in [false, true] {
+            if active { h.trace_source(open_trace(3891)) }
+            let cut = visit(mut h, "$TRACE_GET$AUTH")
+            let end = std.bytes.find(cut, 0, cut.len(), b"\r\n\r\n")
+            assert std.text.from_utf8_slice(cut[..end])?.contains("Content-Length: 3891")
+            assert cut.len() - end - 4 < 3891
+            let retry = visit(mut h, "$TRACE_GET$AUTH")
+            let stop = std.bytes.find(retry, 0, retry.len(), b"\r\n\r\n")
+            assert std.text.from_utf8_slice(retry[..stop])?.contains("X-Trace-Size: 3405")
+            assert retry.len() - stop - 4 == 3405
+        }
+        h.trace_source(open_trace(3941))
+        assert visit(mut h, "$TRACES$AUTH").to_str()?.contains("\"size\":3455,\"open\":true")
+    }
+}

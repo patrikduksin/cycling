@@ -1,0 +1,289 @@
+namespace vana.app
+
+priv const CHARGE_FRAME_MS: u64 = 500
+priv const MOTION_GAP_MS: u64 = 40
+
+@derive(Copy, Eq)
+priv struct DisplayMoment {
+    phase: vana.ride.Phase = .Home,
+    second: u64 = 0,
+    page: Page = .Main,
+    inspecting: bool = false,
+    laps: u32 = 0,
+    climbing: bool = false,
+    mode: vana.preferences.DisplayMode = .Normal,
+}
+
+@derive(Eq)
+priv struct Readout {
+    ride: vana.ride.Summary = .{},
+    current_pause_ms: u64 = 0,
+    pin_distance_mm: u64 = 0,
+    motion: vana.ride.Motion = .Lost,
+    heart_bpm: Option<u16> = .None,
+    cadence_rpm: Option<u16> = .None,
+    power_w: Option<u16> = .None,
+    power_3s_w: Option<u16> = .None,
+    grade_tenths: Option<i16> = .None,
+    altitude_dm: Option<i32> = .None,
+    ascent_dm: u32 = 0,
+    normalized_power: Option<u16> = .None,
+}
+
+priv struct Shown {
+    taken: Option<DisplayMoment> = .None,
+    readout: Readout = .{},
+}
+
+@derive(Eq)
+priv struct FrameTrigger {
+    standby: Standby = .Awake,
+    prompt: Option<vana.ui.PowerPrompt> = .None,
+    power_notice: Option<PowerNotice> = .None,
+    phone: Option<vana.ui.PhoneView> = .None,
+    sheet: Option<vana.ui.Sheet> = .None,
+    phase: vana.ride.Phase = .Home,
+    page: Page = .Main,
+    inspecting: bool = false,
+    choice: Option<vana.ui.Start> = .None,
+    light: bool = false,
+    mode: vana.preferences.DisplayMode = .Normal,
+    alert: Option<vana.alerts.Alert> = .None,
+    notice: Option<vana.ui.Notice> = .None,
+    battery_news: Option<vana.battery.News> = .None,
+    charging: bool = false,
+    sign: vana.course.NavSign = .None,
+    countdown: Option<u8> = .None,
+    radar: Option<vana.radar.Snapshot> = .None,
+    local_minute: Option<u16> = .None,
+    course_loaded: bool = false,
+    workout_loaded: bool = false,
+    workout_steps: u16 = 0,
+    on_card: bool = false,
+    on_internal: bool = false,
+    fault: Option<MediaError> = .None,
+    shown_moment: Option<DisplayMoment> = .None,
+}
+
+@inline(never)
+priv fn new_schedule() -> std.Box<FrameSchedule> {
+    std.Box.new(FrameSchedule {})
+}
+
+priv struct FrameSchedule {
+    shown: Shown = Shown {},
+    motion: vana.radar.Motion = vana.radar.Motion.new(),
+    rows: [Option<u16>; 8] = [.None; 8],
+    drawn_ms: u64 = 0,
+    last: Option<FrameTrigger> = .None,
+    next_ms: u64 = 0,
+    dirty: bool = true,
+}
+
+priv fn charge_step(battery: vana.battery.Status, now: u64) -> Option<u8> {
+    if !battery.power_fresh || battery.charging != .Some(true) { return .None }
+    if battery.percent == .Some(100) { return .Some(0) }
+    .Some((now / CHARGE_FRAME_MS % 4).to_u8())
+}
+
+priv fn radar_rows(app: App, now: u64) -> [Option<u16>; 8] {
+    if !app.radar_paired || app.display_mode == .Saver { return [.None; 8] }
+    vana.ui.radar_rows(app.schedule.view().motion, now)
+}
+
+priv fn take_radar(mut app: App) {
+    let schedule = app.schedule.view_of_mut()
+    if app.display_mode == .Normal && app.radar_paired {
+        schedule[0].motion.take(app.ant.radar, app.last_ms)
+    } else {
+        schedule[0].motion = vana.radar.Motion.new()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn readout_moment(app: App) -> DisplayMoment {
+    let ride = app.summary()
+    let second = if ride.phase == .Recording { ride.active_ms / 1000 } else { app.last_ms / 1000 }
+    DisplayMoment {
+        phase: ride.phase,
+        second,
+        page: app.page(),
+        inspecting: inspecting(app),
+        laps: ride.laps,
+        climbing: app.climbing().is_some(),
+        mode: app.display_mode,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn live_readout(app: App) -> Readout {
+    let ride = app.summary()
+    let pin_distance_mm = ride.distance_mm
+    ride.distance_mm = app.odometer_mm()
+    let m = app.metrics()
+    Readout {
+        ride,
+        current_pause_ms: app.ride.current_pause_ms(),
+        pin_distance_mm,
+        motion: app.motion(),
+        heart_bpm: app.heart(),
+        cadence_rpm: app.cadence(),
+        power_w: app.power(),
+        power_3s_w: m.power_3s_watts,
+        grade_tenths: m.gradient_tenths,
+        altitude_dm: m.altitude_dm,
+        ascent_dm: m.ascent_dm,
+        normalized_power: app.ride_metrics().normalized_power,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn latch_numbers(mut app: App) {
+    if app.display_mode.policy().numbers == .OnArrival { return }
+    let moment = readout_moment(app)
+    if app.schedule.view().shown.taken == .Some(moment) { return }
+    let current = live_readout(app)
+    let schedule = app.schedule.view_of_mut()
+    schedule[0].shown = Shown { taken: .Some(moment), readout: move current }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn displayed_readout(app: App) -> Readout {
+    if app.display_mode.policy().numbers == .OnArrival { return live_readout(app) }
+    let moment = readout_moment(app)
+    let schedule = app.schedule.view()
+    if schedule.shown.taken == .Some(moment) { schedule.shown.readout.clone() } else { live_readout(app) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn displayed_metrics(app: App, readout: Readout) -> vana.climb.Metrics {
+    let m = app.metrics()
+    m.gradient_tenths = readout.grade_tenths
+    m.power_3s_watts = readout.power_3s_w
+    m.altitude_dm = readout.altitude_dm
+    m.ascent_dm = readout.ascent_dm
+    m
+}
+
+@budget(max_heap_allocs: 0)
+priv fn displayed_local(app: App, phase: vana.ride.Phase) -> Option<vana.clock.Local> {
+    let utc: Option<u64> = match phase {
+        .Home => app.utc(app.last_ms),
+        _ if app.page() == .Map => app.utc(app.last_ms),
+        .Done => {
+            let (_, start) = app.journal.writer.identity()
+            start
+        },
+        _ => .None,
+    }
+    app.zone.local(utc?)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn local_minute(app: App, phase: vana.ride.Phase) -> Option<u16> {
+    let clock = displayed_local(app, phase)?
+    .Some(clock.hour.to_u16() * 60 + clock.minute.to_u16())
+}
+
+@budget(max_heap_allocs: 0)
+priv fn frame_trigger(app: App) -> FrameTrigger {
+    let standby = app.standby()
+    if standby == .Black {
+        return FrameTrigger { standby: .Black, mode: app.display_mode }
+    }
+    let ride = app.summary()
+    let battery = app.battery_status(app.last_ms)
+    let moment: Option<DisplayMoment> = if standby == .Awake && app.display_mode.policy().numbers == .EverySecond {
+        .Some(readout_moment(app))
+    } else {
+        .None
+    }
+    FrameTrigger {
+        standby,
+        prompt: app.power_prompt(),
+        power_notice: power_notice(app),
+        phone: app.phone_view(),
+        sheet: app.sheet_view(),
+        phase: ride.phase,
+        page: app.page(),
+        inspecting: inspecting(app),
+        choice: app.choice,
+        light: app.light,
+        mode: app.display_mode,
+        alert: app.alert(),
+        notice: app.notice(),
+        battery_news: battery.news,
+        charging: charge_step(battery, app.last_ms).is_some(),
+        sign: if ride_visible(app, ride.phase) { app.course.announcement(app.last_ms) } else { .None },
+        countdown: app.training.countdown(),
+        radar: if ride_visible(app, ride.phase) { app.traffic() } else { .None },
+        local_minute: local_minute(app, ride.phase),
+        course_loaded: app.course.loaded(),
+        workout_loaded: workout_active(app),
+        workout_steps: app.training.stats().steps_done,
+        on_card: app.on_card(),
+        on_internal: app.on_internal(),
+        fault: app.error(),
+        shown_moment: moment,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn next_frame_at(trigger: FrameTrigger, sampled_ms: u64, now: u64) -> u64 {
+    if trigger.standby == .Black { return std.u64.MAX }
+    let charge_at = sampled_ms.saturating_add(CHARGE_FRAME_MS)
+    if trigger.standby == .Sheet { return charge_at }
+    let policy = trigger.mode.policy()
+    let period = if policy.numbers == .EverySecond { std.u64.MAX }
+        else if trigger.phase == .Recording { policy.ride_frame_ms }
+        else { policy.idle_frame_ms }
+    let deadline = now.saturating_add(period)
+    if trigger.charging { std.num.min(deadline, charge_at) } else { deadline }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn App.request_redraw(mut app: App) {
+    let schedule = app.schedule.view_of_mut()
+    schedule[0].dirty = true
+}
+
+@budget(max_heap_allocs: 0)
+pub fn App.frame_due(app: App, now: u64) -> bool {
+    let schedule = app.schedule.view()
+    if app.standby() == .Awake && app.reveal is .Showing(first, _) {
+        let elapsed = now.saturating_sub(first)
+        if elapsed > BRAND_MS - MOTION_FRAME_MS { return elapsed >= BRAND_MS }
+        return schedule.dirty || now >= schedule.next_ms
+    }
+    let trigger = frame_trigger(app)
+    let .Some(last) = schedule.last else { return true }
+    if last != trigger { return true }
+    if trigger.standby == .Black { return false }
+    if schedule.dirty || now >= schedule.next_ms { return true }
+    trigger.radar.is_some() && trigger.mode == .Normal && trigger.sheet.is_none()
+        && trigger.prompt.is_none() && trigger.phone.is_none()
+        && now.saturating_sub(schedule.drawn_ms) >= MOTION_GAP_MS
+        && radar_rows(app, app.last_ms) != schedule.rows
+}
+
+@budget(max_heap_allocs: 0)
+pub fn App.frame_drawn(mut app: App, now: u64) {
+    power_drawn(mut app, true)
+    if app.clear is .Some(request) && request.result == .Asking && !request.drawn {
+        app.clear = .Some(ClearRequest { bound: request.bound, result: .Asking, drawn: true })
+    }
+    if app.reveal == .Done && app.storage.answer == .Offered && app.storage.drawn.is_none() { app.storage.drawn = .Some(now) }
+    app.notices.announcement = boot_announcement(app, now)
+    latch_numbers(mut app)
+    let trigger = frame_trigger(app)
+    let deadline = if trigger.standby == .Awake && app.reveal is .Showing(_, at) {
+        at.saturating_add(MOTION_FRAME_MS)
+    } else { next_frame_at(trigger, app.last_ms, now) }
+    let rows = radar_rows(app, app.last_ms)
+    let schedule = app.schedule.view_of_mut()
+    schedule[0].rows = rows
+    schedule[0].drawn_ms = app.last_ms
+    schedule[0].last = .Some(move trigger)
+    schedule[0].dirty = false
+    schedule[0].next_ms = deadline
+}

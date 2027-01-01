@@ -1,0 +1,139 @@
+namespace c606
+
+priv extern service Board {
+    fn timer_us() -> i64 = "esp_timer_get_time"
+    fn wait(ms: u32) = "board_wait"
+    fn sleep() -> u32 = "board_sleep"
+    fn slot() -> u32 = "board_slot"
+    fn ride() -> bool = "board_ride"
+    fn sensors() -> bool = "board_ble_sensors"
+    fn dual() -> bool = "board_ble_dual"
+    fn revision(mut out: [u8]) -> u32 = "board_revision"
+    fn fitted(mut out: [u8]) -> u32 = "board_fitted"
+    fn product(mut name: [u8], mut fit_id: u16) -> u32 = "board_product"
+    fn stack() -> u32 = "board_stack"
+    fn heap() -> u32 = "board_heap"
+    fn low_heap() -> u32 = "board_low_heap"
+    fn psram() -> u32 = "board_psram"
+    fn largest() -> u32 = "board_largest"
+    fn random() -> u32 = "esp_random"
+    fn open_usb(frame_bytes: u32) -> u32 = "board_open"
+    fn read(mut bytes: [u8]) -> i32 = "board_read"
+    fn send(bytes: [u8]) -> i32 = "board_send"
+    fn restart() = "board_restart"
+    fn panel(clock_hz: u32) -> u32 = "panel_init"
+    fn panel_close() = "board_panel_close"
+    fn panel_wait(ms: u32) = "board_panel_wait"
+    fn delay_us(us: u32) = "esp_rom_delay_us"
+    fn panel_command(op: u32, data: [u8]) -> u32 = "board_panel_command"
+    fn brightness(duty: u32) -> u32 = "panel_brightness"
+    fn config(offset: u32, mut bytes: [u8]) -> u32 = "board_config"
+    fn intent(offset: u32, mut bytes: [u8]) -> u32 = "board_intent"
+    fn intent_erase(offset: u32) -> u32 = "board_intent_erase"
+    fn intent_program(offset: u32, bytes: [u8]) -> u32 = "board_intent_program"
+    fn flash_writable() -> u32 = "board_flash_writable"
+    fn data_slots() -> u32 = "board_data_slots"
+    fn data_erase(sector: u32) -> u32 = "board_data_erase"
+    fn data_read(index: u32, mut out: [u8]) -> u32 = "board_data_read"
+    fn data_program(index: u32, offset: u32, bytes: [u8]) -> u32 = "board_data_program"
+    fn config_erase(offset: u32) -> u32 = "board_config_erase"
+    fn config_program(offset: u32, bytes: [u8]) -> u32 = "board_config_program"
+    fn write(op: u32, timeout_ms: u32, pixels: [u16]) -> u32 = "panel_write"
+    fn open_ports() -> u32 = "board_serial_open"
+    fn open_touch() -> u32 = "board_touch_open"
+    fn touch_read(command: [u8], mut out: [u8], ms: u32) -> u32 = "board_touch_read"
+    fn touch_write(command: [u8], ms: u32) -> u32 = "board_touch_write"
+    fn gps(mut bytes: [u8]) -> i32 = "board_gps"
+    fn companion(mut bytes: [u8]) -> i32 = "board_companion"
+    fn command(bytes: [u8]) -> u32 = "board_command"
+}
+
+priv fn uptime_us() -> u64 needs { Board } { Board.timer_us().to_u64() }
+
+priv layer IntentLog: vana.intent.Reader needs { Board } {
+    fn read(offset: u32, mut out: [u8]) fails { vana.intent.Error } {
+        if Board.intent(offset, mut out) != 1 { fail .Read }
+    }
+}
+
+priv layer IntentWriter: vana.intent.Writer needs { Board } {
+    fn erase(offset: u32) fails { vana.intent.Error } {
+        if Board.intent_erase(offset) != 1 { fail .Write }
+    }
+    fn program(offset: u32, bytes: [u8]) fails { vana.intent.Error } {
+        if Board.intent_program(offset, bytes) != 1 { fail .Write }
+    }
+}
+
+priv layer WipeData: vana.erase.Data needs { Board } {
+    fn slots() -> u32 { Board.data_slots() }
+    fn read(index: u32, mut slot: [u8]) fails { vana.erase.Error } {
+        if Board.data_read(index, mut slot) != 1 { fail .Io }
+    }
+    fn erase(sector: u32) fails { vana.erase.Error } {
+        if Board.data_erase(sector) != 1 { fail .Io }
+    }
+}
+
+priv layer Data(enabled: bool): vana.app.Internal needs { Board } {
+    fn capacity() -> u32 { Board.data_slots() }
+    fn read(index: u32, mut slot: [u8]) fails { vana.app.MediaError } {
+        if Board.data_read(index, mut slot) != 1 { fail .Read }
+    }
+    fn program(index: u32, offset: u32, bytes: [u8]) fails { vana.app.MediaError } {
+        if !enabled { fail .ReadOnly }
+        if Board.data_program(index, offset, bytes) != 1 { fail .Write }
+    }
+}
+
+priv layer Configuration: vana.preferences.Reader, vana.preferences.Writer needs { Board } {
+    fn read(offset: u32, mut out: [u8]) fails { vana.preferences.Error } {
+        if Board.config(offset, mut out) != 1 { fail .Read }
+    }
+    fn erase(offset: u32) fails { vana.preferences.Error } {
+        if Board.config_erase(offset) != 1 { fail .Write }
+    }
+    fn program(offset: u32, bytes: [u8]) fails { vana.preferences.Error } {
+        if Board.config_program(offset, bytes) != 1 { fail .Write }
+    }
+}
+
+priv layer Panel: vana.panel.Bus needs { Board } {
+    fn open(clock_hz: u32) -> u32 { Board.panel(clock_hz) }
+    fn close() { Board.panel_close() }
+    fn wait_ms(ms: u32) { Board.panel_wait(ms) }
+    fn delay_us(us: u32) { Board.delay_us(us) }
+    fn command(op: u32, data: [u8]) -> u32 { Board.panel_command(op, data) }
+    fn color(op: u32, timeout_ms: u32, pixels: [u16]) -> u32 {
+        Board.write(op, timeout_ms, pixels)
+    }
+    fn duty(value: u32) -> u32 { Board.brightness(value) }
+}
+
+priv extern service Ble {
+    fn acquire(sensor: bool) -> i32 = "board_ble_acquire"
+    fn request(generation: u32, op: u32, a: u32, b: u32, address: [u8]) -> i32 = "board_sensor_request"
+    fn receive(mut fields: [u32], mut address: [u8], mut bytes: [u8]) -> i32 = "board_sensor_next"
+    fn scan(duration_ms: u32) -> i32 = "board_ble_scan"
+    fn next(mut out: [u8], mut address: [u8]) -> i32 = "board_ble_next"
+    fn drops() -> u32 = "board_ble_drops"
+    fn stop() -> i32 = "board_ble_cancel"
+}
+
+priv layer Observer: vana.ble.Radio needs { Ble } {
+    fn scan(duration_ms: u32) -> vana.ble.Start {
+        match Ble.acquire(false) { 0 => {}, 1 => return .Pending, _ => return .Failed }
+        match Ble.scan(duration_ms) { 0 => .Started, 1 => .Pending, _ => .Failed }
+    }
+    fn next(mut out: [u8]) -> vana.ble.Report {
+        let address: [u8; 6] = [0; 6]
+        let n = Ble.next(mut out, mut address)
+        match n {
+            -1 => .Empty,
+            -2 => .Complete,
+            _ => if n >= 0 && n.to_u64() <= out.len() { .Data { length: n.to_u64(), address } } else { .Failed(n) },
+        }
+    }
+    fn drops() -> u32 { Ble.drops() }
+    fn stop() -> bool { Ble.stop() == 0 }
+}

@@ -1,0 +1,309 @@
+namespace vana.companion
+
+priv const STOP_SOUND: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 1, 19, 0, 0, 0, 0, 0, 0x1e, 0x16]
+
+priv fn prepare_power(mut link: Link, now: u64) {
+    link.power_tick(now, true, false)
+    assert link.power_status().suspend()
+    assert transmit(mut link, now) == GNSS_CLOSE
+    assert transmit(mut link, now) == STOP_SOUND
+    assert link.poll(now + 1500).is_none()
+}
+
+test "shutdown closes admission immediately but starts the preparation budget after the delay" {
+    let cold = Link.new(0)
+    assert cold.power_status().state == .Initializing
+    assert cold.request_shutdown(0) == .Unavailable
+    let link = running()
+    assert link.request_shutdown(3000, 30001) == .Invalid
+    assert link.power_status() == PowerStatus {}
+    assert link.request_shutdown(3000, 30000) == .Accepted
+    let s = link.power_status()
+    assert s.prepare_at_ms == .Some(33000) && !s.ready && !s.suspend()
+    assert link.request_shutdown(3001) == .Unavailable && link.power_status() == s
+    assert link.ant_command("ANT SCAN", 3001).status == "UNAVAILABLE"
+    link.power_tick(32999, true, true)
+    assert link.poll(32999).is_none()
+    link.power_tick(62999, false, false)
+    assert link.power_status() == s
+    link.power_tick(63000, false, false)
+    assert link.power_status().failure == .Some(.PreparationTimeout)
+    assert link.power_status().state == .Recovering
+    link.power_tick(63001, true, true)
+    assert link.power_status().ready && link.power_status().state == .Failed
+    assert !link.power_status().suspend()
+    assert link.request_shutdown(63002) == .Accepted && link.power_status().sequence == 2
+}
+
+test "stock shutdown admission waits for renewed silence and consumes even an uncertain attempt" {
+    for ok in [false, true] {
+        let link = running()
+        assert link.request_shutdown(3000) == .Accepted
+        prepare_power(mut link, 3000)
+        link.power_tick(4500, true, false)
+        assert link.poll(4500).is_none()
+        link.gnss_rx(4501, false)
+        link.gnss_standby(4502, false)
+        assert link.gnss_resume(4502) == .Unavailable
+        link.power_tick(6000, true, true)
+        assert link.poll(6000).is_none()
+        assert link.poll(6001).is_none()
+        link.power_tick(6001, true, true)
+        let assert .Some(bytes) = link.poll(6001)
+        assert bytes[..14] == [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 2, 0, 0, 0, 0, 0, 0]
+        assert std.bytes.load_u16_le(bytes, 14) == crc16(bytes[..14])
+        assert link.shutdown_boundary() && link.poll(6001).is_none()
+        link.submitted(6001, ok)
+        assert !link.shutdown_boundary()
+        link.power_tick(11000, true, true)
+        if ok { assert link.power_status().state == .Submitted }
+        else { assert link.power_status().failure == .Some(.Submission) }
+        link.power_tick(11001, true, true)
+        if ok { assert link.power_status().failure == .Some(.CompletionUnobservable) }
+        bridge(mut link, 11002)
+        power_reason(mut link, 11002, 4)
+        link.submitted(11003, true)
+        link.power_abort(11003, .Wifi)
+        assert link.power_status().state == .Uncertain && !link.power_status().ready
+        assert link.request_shutdown(11004) == .Unavailable && link.poll(11004).is_none()
+    }
+}
+
+test "a failed close restores GNSS and waits for sound and the platform" {
+    let link = running()
+    assert link.request_shutdown(3000) == .Accepted
+    link.power_tick(3000, true, true)
+    assert transmit(mut link, 3000, false) == GNSS_CLOSE
+    link.power_tick(3001, true, true)
+    assert link.power_status().failure == .Some(.Gnss)
+    link.power_tick(3002, true, true)
+    assert transmit(mut link, 3002) == GNSS
+    assert transmit(mut link, 3002) == STOP_SOUND
+    link.gnss_rx(3003, true)
+    link.power_tick(3101, true, true)
+    assert !link.power_status().ready
+    link.power_tick(3102, true, false)
+    assert !link.power_status().ready
+    link.power_tick(3103, true, true)
+    assert link.power_status().ready && link.power_status().failure == .Some(.Gnss)
+}
+
+test "only unrecovered shutdown falls back after IO drains" {
+    for charging in [true, false] {
+        let link = if charging { charging_link() } else { running() }
+        if !charging { assert link.request_shutdown(3100) == .Accepted }
+        prepare_power(mut link, 3100)
+        link.loss(4601)
+        link.power_tick(4601, true, true)
+        assert link.power_status().failure == .Some(.Companion)
+        link.power_tick(34601, false, false)
+        assert link.power_status().state == .Failed && link.power_status().suspend()
+        assert link.poll(34601).is_none()
+        link.power_tick(34602, true, false)
+        if charging { assert link.poll(34602).is_none() }
+        else { assert transmit(mut link, 34602) == SHUTDOWN }
+    }
+}
+
+test "USB charging waits indefinitely and wake requires restored streams and platform" {
+    let link = charging_link()
+    prepare_power(mut link, 3100)
+    assert link.request_wake() == .Unavailable
+    link.power_tick(4600, true, true)
+    link.power_tick(60000, true, true)
+    assert link.power_status().state == .Charging
+    assert link.request_shutdown(60000) == .Unavailable && link.poll(60000).is_none()
+    bridge(mut link, 60001)
+    assert link.request_wake() == .Accepted
+    link.power_tick(60001, true, true)
+    assert !link.power_status().suspend() && !link.power_status().ready
+    assert transmit(mut link, 60001) == WAKE
+    assert transmit(mut link, 60001) == GNSS
+    link.gnss_rx(60002, true)
+    link.power_tick(60002, true, true)
+    assert !link.power_status().ready
+    power_reason(mut link, 60003, 5)
+    streams(mut link, 60004)
+    streams(mut link, 60005)
+    link.power_tick(60005, true, true)
+    assert link.power_status().state == .Completed && link.power_status().ready
+}
+
+test "physical wake during preparation restores accepted work without another startup command" {
+    let link = charging_link()
+    link.power_tick(3100, true, false)
+    assert transmit(mut link, 3100) == GNSS_CLOSE
+    power_reason(mut link, 3101, 6)
+    link.power_tick(3101, true, false)
+    assert link.power_status().operation == .Some(.Wake)
+    assert transmit(mut link, 3101) == GNSS
+    assert transmit(mut link, 3101) == STOP_SOUND
+    link.power_tick(33101, true, true)
+    assert link.power_status().failure == .Some(.Recovery)
+    streams(mut link, 33102)
+    link.gnss_rx(33102, true)
+    link.power_tick(33102, true, true)
+    assert !link.power_status().ready && link.poll(33102).is_none()
+}
+
+test "power reports retain unknown raw values and expire after five seconds across transport resets" {
+    let link = running()
+    let bytes = frame(16, [0xf0, 2, 7, 0, 0, 0, 0, 0])
+    let _ = feed(mut link, 3100, bytes[..9])
+    link.loss(3101)
+    assert link.power_report(3101).is_none()
+    let _ = feed(mut link, 3353, bytes)
+    assert link.power_report(3352).is_none()
+    assert link.power_report(8353) == .Some(7)
+    assert link.power_report(8354).is_none()
+}
+
+test "shutdown stops a scan once and drains both the stop and timer replies" {
+    let link = running()
+    assert link.ant_command("ANT SCAN", 3000).status == "OK"
+    assert transmit(mut link, 3000) == SCAN
+    assert link.request_shutdown(3001) == .Accepted
+    link.power_tick(3001, true, true)
+    assert transmit(mut link, 3001) == GNSS_CLOSE
+    let stop = transmit(mut link, 3001)
+    assert stop[5..14] == [16, 0xe1, 2, 0, 0, 0, 255, 0, 0]
+    assert transmit(mut link, 3001) == STOP_SOUND
+    let end = frame(16, [0xf3, 3, 0, 0, 0, 0, 0, 0])
+    let _ = feed(mut link, 3002, end)
+    assert link.poll(9000).is_none()
+    link.power_tick(9000, true, true)
+    assert link.poll(9000).is_none()
+    let _ = feed(mut link, 9001, end)
+    link.power_tick(9001, true, true)
+    assert transmit(mut link, 9001) == SHUTDOWN
+}
+
+test "abort restores the selected peer only after confirmed ANT closure" {
+    let link = running()
+    attach(mut link, 120, 3000)
+    assert link.request_shutdown(3001) == .Accepted
+    link.power_tick(3001, true, true)
+    assert transmit(mut link, 3001) == GNSS_CLOSE
+    let close = transmit(mut link, 3001)
+    assert close[5..14] == [1, 0x17, 120, 0, 0, 0, 1, 0, 0]
+    assert transmit(mut link, 3001) == STOP_SOUND
+    assert link.poll(4501).is_none()
+    link.power_tick(4501, true, true)
+    assert link.poll(4501).is_none()
+    link.power_abort(4502, .Display)
+    link.power_tick(4502, true, true)
+    assert transmit(mut link, 4502) == GNSS
+    link.gnss_rx(4503, true)
+    assert link.poll(4503).is_none()
+    let _ = feed(mut link, 4504, frame(1, [0x17, 120, 0x34, 0, 5, 4, 0, 0]))
+    link.power_tick(4504, true, true)
+    let open = transmit(mut link, 4504)
+    assert open[5..14] == [1, 0x17, 120, 0x34, 0x12, 5, 0, 10, 0]
+    let _ = feed(mut link, 4505, frame(1, [0x17, 120, 0x34, 0, 5, 3, 0, 0]))
+    link.power_tick(4505, true, true)
+    assert link.power_status().ready && link.owns(120)
+}
+
+test "rejected sound stop and platform recovery failure cannot reopen admission" {
+    let link = running()
+    assert link.request_shutdown(3000) == .Accepted
+    link.power_tick(3000, true, true)
+    assert transmit(mut link, 3000) == GNSS_CLOSE
+    let _ = feed(mut link, 3000, [0xa5])
+    assert link.poll(3000).is_none()
+    link.power_tick(3251, true, true)
+    assert transmit(mut link, 3251, false) == STOP_SOUND
+    link.power_tick(3252, true, true)
+    assert link.power_status().failure == .Some(.Sound)
+    link.power_abort(3253, .Ble)
+    assert link.power_status().failure == .Some(.Recovery)
+    link.power_tick(3254, true, false)
+    assert transmit(mut link, 3254) == SHUTDOWN
+}
+
+test "a wake past the observation deadline cannot rearm on late USB reports" {
+    let link = charging_link()
+    prepare_power(mut link, 3100)
+    link.power_tick(4600, true, true)
+    bridge(mut link, 4601)
+    assert link.request_wake() == .Accepted
+    link.power_tick(4601, true, false)
+    assert transmit(mut link, 4601) == WAKE
+    assert transmit(mut link, 4601) == GNSS
+    link.gnss_rx(4602, true)
+    power_reason(mut link, 14601, 5)
+    bridge(mut link, 14602)
+    streams(mut link, 14603)
+    streams(mut link, 14604)
+    link.power_tick(34601, true, true)
+    assert link.power_status().state == .Failed && !link.power_status().ready
+    assert link.request_wake() == .Unavailable && link.poll(34602).is_none()
+}
+
+test "timer sleep resumes only after fresh pressure, both motion reports, GNSS and platform recovery" {
+    for ok in [true, false] {
+        let link = running()
+        assert link.request_sleep(3000) == .Accepted
+        assert link.request_shutdown(3000) == .Unavailable
+        prepare_power(mut link, 3000)
+        link.power_tick(4500, true, false)
+        assert !link.sleep_boundary()
+        bridge(mut link, 4501)
+        let bytes = frame(16, [0xf0, 2, 7, 0, 0, 0, 0, 0])
+        let _ = feed(mut link, 4501, bytes[..9])
+        link.power_tick(4501, true, true)
+        assert link.sleep_boundary() && !link.sleep_boundary()
+        assert link.power_status().state == .Sleeping && link.power_status().suspend()
+        assert link.poll(4501).is_none()
+        let now: u64 = if ok { 14501 } else { 4502 }
+        link.sleep_returned(now, if ok { .Timer } else { .Interrupted })
+        link.sleep_returned(now + 1, if ok { .Interrupted } else { .Timer })
+        link.sleep_returned(now + 1, .Uncertain)
+        assert link.power_status().state == .Recovering && !link.power_status().ready
+        assert link.power_status().at_ms == now
+        let _ = feed(mut link, now, bytes[9..])
+        assert link.power_report(now).is_none()
+        streams(mut link, now)
+        link.power_tick(now, true, true)
+        assert transmit(mut link, now) == GNSS
+        link.gnss_rx(now + 1, true)
+        for index in 1..=3 {
+            link.power_tick(now + 1, true, true)
+            assert !link.power_status().ready
+            let _ = feed(mut link, now + 1, frame(16, [0xf1, index.to_u8(), 0, 0, 0, 0, 150, 0]))
+        }
+        link.power_tick(now + 1, true, false)
+        link.power_tick(now + 5002, true, true)
+        assert !link.power_status().ready
+        streams(mut link, now + 5003)
+        link.loss(now + 5003)
+        link.power_tick(now + 5003, true, true)
+        assert !link.power_status().ready
+        streams(mut link, now + 5004)
+        link.power_tick(now + 5004, true, true)
+        let s = link.power_status()
+        assert s.ready && s.operation == .Some(.Sleep)
+        if ok { assert s.state == .Completed && s.failure.is_none() }
+        else { assert s.state == .Failed && s.failure == .Some(.Sleep) }
+        assert link.request_sleep(now + 5005) == .Accepted
+    }
+}
+
+test "unexpected wake and failed sleep recovery stay gated without shutdown fallback" {
+    for uncertain in [false, true] {
+        let link = running()
+        assert link.request_sleep(3000) == .Accepted
+        prepare_power(mut link, 3000)
+        link.power_tick(4500, true, true)
+        assert link.sleep_boundary()
+        if uncertain { link.sleep_returned(14500, .Uncertain) }
+        link.sleep_returned(14500, .Timer)
+        link.power_tick(44500, true, true)
+        link.power_tick(44501, true, true)
+        let s = link.power_status()
+        if uncertain { assert s.state == .Uncertain && s.failure == .Some(.Sleep) }
+        else { assert s.state == .Failed && s.failure == .Some(.Recovery) }
+        assert !s.ready && s.suspend() && !link.sleep_boundary()
+        assert link.request_sleep(44501) == .Unavailable && link.poll(44501).is_none()
+    }
+}

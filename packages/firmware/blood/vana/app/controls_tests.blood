@@ -1,0 +1,327 @@
+namespace vana.app
+
+test "a long ride keeps its buttons active until saved" {
+    provide { Ram(16), Storage.Ram } {
+        let app = App.empty()
+        assert app.pass(0, .Button(.Act))? == .Some(.Start)
+        let _ = app.pass(60000, .Tick)?
+        assert app.brightness() == 100
+        assert app.pass(61000, .Button(.Act))? == .Some(.Pause)
+        let _ = app.pass(121000, .Button(.Move))?
+        assert app.summary().phase == .Confirm
+        assert app.pass(122000, .Button(.Act))? == .Some(.Finish)
+        let _ = app.pass(153000, .Tick)?
+        assert app.dimmed()
+    }
+}
+
+test "defaults match Rust shell preferences and mount resets the idle clock" {
+    provide { Ram(8), Storage.Ram } {
+        let app = App.empty()
+        assert app.configured_brightness() == 100
+        assert app.dim_secs() == 30
+        assert app.dim_brightness() == 10
+        assert app.brightness() == 100
+        assert !app.dimmed()
+        assert app.inactive_ms(0) == 0
+
+        assert app.pass(29999, .Tick)? == .None
+        assert !app.dimmed() && app.brightness() == 100 && app.inactive_ms(29999) == 29999
+
+        assert app.pass(30000, .Tick)? == .None
+        assert app.dimmed() && app.brightness() == 10 && app.configured_brightness() == 100
+        assert app.dim_secs() == 30 && app.dim_brightness() == 10 && app.inactive_ms(30000) == 30000
+
+        let mounted = App.mount(100000)?
+        assert !mounted.dimmed() && mounted.brightness() == 100 && mounted.inactive_ms(100000) == 0
+        assert mounted.pass(129999, .Tick)? == .None && !mounted.dimmed()
+        assert mounted.pass(130000, .Tick)? == .None && mounted.dimmed() && mounted.brightness() == 10
+    }
+}
+
+test "BRIGHTNESS and IDLE event parsing enforces exact bounds and rejects malformed lines" {
+    assert event("BRIGHTNESS 5") == .Some(.Brightness(5))
+    assert event("BRIGHTNESS 100") == .Some(.Brightness(100))
+    assert event("IDLE 0 5") == .Some(.Idle { seconds: 0, level: 5 })
+    assert event("IDLE 0 100") == .Some(.Idle { seconds: 0, level: 100 })
+    assert event("IDLE 3600 5") == .Some(.Idle { seconds: 3600, level: 5 })
+    assert event("IDLE 3600 100") == .Some(.Idle { seconds: 3600, level: 100 })
+    for bad in [
+        "BRIGHTNESS", "BRIGHTNESS 0", "BRIGHTNESS 4", "BRIGHTNESS 101",
+        "BRIGHTNESS 256", "BRIGHTNESS 65540", "BRIGHTNESS -1", "BRIGHTNESS AUTO",
+        "BRIGHTNESS 50 10", "BRIGHTNESS  50",
+        "IDLE", "IDLE 30", "IDLE 3601 10", "IDLE 65536 10",
+        "IDLE 0 4", "IDLE 30 4", "IDLE 30 101", "IDLE 30 266",
+        "IDLE 30 10 5", "IDLE -1 10", "IDLE 30 -5", "IDLE  30 10", "IDLE 30  10",
+    ] {
+        assert event(bad).is_none()
+    }
+}
+
+test "configured dim level is preserved across lower then higher brightness" {
+    provide { Ram(8), Storage.Ram } {
+        let app = App.empty()
+        app.configure(.{ brightness: 8, dim_brightness: 20, dim_secs: 1 })
+        assert app.configured_brightness() == 8
+        assert app.dim_brightness() == 20
+        assert app.dim_secs() == 1
+        assert app.pass(1000, .Tick)? == .None
+        assert app.dimmed() && app.brightness() == 8
+
+        assert app.pass(1500, .Brightness(80))? == .None
+        assert !app.dimmed() && app.brightness() == 80
+        assert app.configured_brightness() == 80 && app.dim_brightness() == 20
+        assert app.inactive_ms(1500) == 0
+
+        assert app.pass(2500, .Tick)? == .None
+        assert app.dimmed() && app.brightness() == 20
+
+        assert app.pass(2600, .Brightness(7))? == .None
+        assert !app.dimmed() && app.brightness() == 7 && app.dim_brightness() == 20
+        assert app.pass(3600, .Tick)? == .None
+        assert app.dimmed() && app.brightness() == 7
+        assert app.pass(3700, .Brightness(60))? == .None
+        assert app.pass(4700, .Tick)? == .None
+        assert app.dimmed() && app.brightness() == 20
+    }
+}
+
+test "invalid typed BRIGHTNESS and IDLE events never mutate settings or wake a dimmed screen" {
+    provide { Ram(8), Storage.Ram } {
+        let app = App.empty()
+        assert app.pass(0, .Brightness(75))? == .None
+        assert app.pass(0, .Idle { seconds: 1, level: 15 })? == .None
+        assert app.pass(1000, .Tick)? == .None
+        assert app.dimmed() && app.brightness() == 15
+
+        for bad in [
+            Event.Brightness(0), Event.Brightness(4), Event.Brightness(101),
+            Event.Idle { seconds: 3601, level: 15 },
+            Event.Idle { seconds: 1, level: 4 },
+            Event.Idle { seconds: 0, level: 4 },
+            Event.Idle { seconds: 1, level: 101 },
+        ] {
+            assert app.pass(1500, bad)? == .None
+            assert app.dimmed()
+            assert app.brightness() == 15
+            assert app.configured_brightness() == 75
+            assert app.dim_secs() == 1
+            assert app.dim_brightness() == 15
+            assert app.inactive_ms(1500) == 1500
+        }
+    }
+}
+
+test "disabling idle keeps the screen lit while inactive_ms still advances" {
+    provide { Ram(8), Storage.Ram } {
+        let app = App.empty()
+        assert app.pass(0, .Brightness(65))? == .None
+        assert app.pass(0, .Idle { seconds: 1, level: 15 })? == .None
+        assert app.pass(1000, .Tick)? == .None
+        assert app.dimmed() && app.brightness() == 15
+
+        assert app.pass(1200, .Idle { seconds: 0, level: 25 })? == .None
+        assert !app.dimmed() && app.brightness() == 65
+        assert app.dim_secs() == 0 && app.dim_brightness() == 25
+        assert app.inactive_ms(1200) == 0
+
+        assert app.pass(100000, .Tick)? == .None
+        assert !app.dimmed() && app.brightness() == 65
+        assert app.inactive_ms(100000) == 98800
+
+        assert app.pass(100500, .Idle { seconds: 2, level: 25 })? == .None
+        assert !app.dimmed() && app.inactive_ms(100500) == 0
+        assert app.pass(102499, .Tick)? == .None && !app.dimmed()
+        assert app.pass(102500, .Tick)? == .None && app.dimmed() && app.brightness() == 25
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum TouchPhase { Idle, HeldNormal, HeldWaking, Cancelled }
+
+@derive(Copy, Eq, Hash)
+priv struct ControlState {
+    priv brightness: u8 = DEFAULT_BRIGHTNESS,
+    priv dim: u8 = DEFAULT_DIM_BRIGHTNESS,
+    priv timeout: u64 = 1000,
+    priv elapsed: u64 = 0,
+    priv touch: TouchPhase = .Idle,
+    priv broken: bool = false,
+}
+
+@derive(Copy, Eq)
+priv enum ControlAction {
+    Advance,
+    SetBrightness(u8),
+    SetIdle { seconds: u16, level: u8 },
+    Wake,
+    ButtonAct,
+    TouchDown,
+    TouchUp,
+    TouchInvalid,
+}
+
+@derive(Copy)
+priv enum ControlMutant { None, ClampDimOnBrightness, ForwardWakeButton }
+
+@derive(Copy)
+priv struct ControlModel { priv mutant: ControlMutant = .None }
+
+priv fn build_controls(state: ControlState) -> Controls {
+    let c = Controls { brightness: state.brightness, dim: state.dim, timeout: state.timeout }
+    match state.touch {
+        .Idle => {},
+        .HeldNormal => {
+            let _ = move_contact(mut c, 0, .Down { x: 90, y: 250 }, .Home)
+        },
+        .HeldWaking => {
+            c.timeout = 1000
+            let _ = move_contact(mut c, 1000, .Down { x: 90, y: 250 }, .Home)
+            c.last = 0
+            c.timeout = state.timeout
+        },
+        .Cancelled => {
+            let _ = move_contact(mut c, 0, .Down { x: 90, y: 250 }, .Home)
+            let _ = move_contact(mut c, 0, .Invalid, .Home)
+        },
+    }
+    c
+}
+
+priv fn touch_phase_of(c: Controls) -> TouchPhase {
+    if c.touch.held() {
+        if c.waking { .HeldWaking } else { .HeldNormal }
+    } else if c.touch.cancelled {
+        .Cancelled
+    } else {
+        .Idle
+    }
+}
+
+impl verify.Model<ControlState, ControlAction> for ControlModel {
+    fn init(_m: Self, mut out: Vec<ControlState>) {
+        out.push(ControlState { brightness: 80, dim: 20, timeout: 1000, elapsed: 0, touch: .Idle })
+    }
+
+    fn actions(_m: Self, _state: ControlState, mut out: Vec<ControlAction>) {
+        out.push(.Advance)
+        out.push(.SetBrightness(4))
+        out.push(.SetBrightness(5))
+        out.push(.SetBrightness(80))
+        out.push(.SetBrightness(101))
+        out.push(.SetIdle { seconds: 0, level: 20 })
+        out.push(.SetIdle { seconds: 1, level: 20 })
+        out.push(.SetIdle { seconds: 3601, level: 20 })
+        out.push(.SetIdle { seconds: 1, level: 4 })
+        out.push(.Wake)
+        out.push(.ButtonAct)
+        out.push(.TouchDown)
+        out.push(.TouchUp)
+        out.push(.TouchInvalid)
+    }
+
+    fn step(m: Self, state: ControlState, action: ControlAction) -> Option<ControlState> {
+        let c = build_controls(state)
+        let now: u64 = state.elapsed
+        let was_dimmed = c.dimmed(now)
+        let ok = true
+        match action {
+            .Advance => {
+                now = std.num.min(now + 1000, 1000)
+            },
+            .SetBrightness(level) => {
+                let applied = c.set_brightness(now, level)
+                if m.mutant is .ClampDimOnBrightness && applied {
+                    c.dim = std.num.min(c.brightness, c.dim)
+                }
+                if valid_brightness(level) {
+                    ok = applied && c.brightness == level && c.dim == state.dim
+                        && c.inactive_ms(now) == 0 && !c.dimmed(now)
+                } else {
+                    ok = !applied && c.brightness == state.brightness && c.dim == state.dim
+                        && c.timeout == state.timeout && c.dimmed(now) == was_dimmed
+                        && c.inactive_ms(now) == state.elapsed
+                }
+            },
+            .SetIdle { seconds, level } => {
+                let applied = c.set_idle(now, seconds, level)
+                if valid_idle(seconds, level) {
+                    ok = applied && c.timeout == seconds.to_u64() * 1000 && c.dim == level
+                        && c.inactive_ms(now) == 0 && !c.dimmed(now)
+                } else {
+                    ok = !applied && c.brightness == state.brightness && c.dim == state.dim
+                        && c.timeout == state.timeout && c.dimmed(now) == was_dimmed
+                        && c.inactive_ms(now) == state.elapsed
+                }
+            },
+            .Wake => {
+                c.activity(now)
+                ok = c.inactive_ms(now) == 0 && !c.dimmed(now)
+            },
+            .ButtonAct => {
+                let result = if m.mutant is .ForwardWakeButton {
+                    c.last = now
+                    vana.ride.Action.Act
+                } else {
+                    press_button(mut c, now, .Act)
+                }
+                let expected: vana.ride.Action = if was_dimmed { .Tick } else { .Act }
+                ok = result == expected && c.inactive_ms(now) == 0 && !c.dimmed(now)
+            },
+            .TouchDown => {
+                let result = move_contact(mut c, now, .Down { x: 90, y: 250 }, .Home)
+                ok = result.is_none()
+                if state.touch == .Idle && was_dimmed {
+                    ok = ok && !c.dimmed(now) && c.waking && c.inactive_ms(now) == 0
+                }
+            },
+            .TouchUp => {
+                let result = move_contact(mut c, now, .Up, .Home)
+                if state.touch == .HeldWaking || state.touch == .Cancelled || state.touch == .Idle {
+                    ok = result.is_none()
+                }
+                if state.touch == .HeldNormal {
+                    ok = result == (if now <= 600 { .Some(.Button(.Act)) } else { .None })
+                }
+            },
+            .TouchInvalid => {
+                let result = move_contact(mut c, now, .Invalid, .Home)
+                ok = result.is_none() && !c.touch.held() && !c.waking
+            },
+        }
+        let dimmed = c.dimmed(now)
+        let expected_eff = if dimmed { std.num.min(c.brightness, c.dim) } else { c.brightness }
+        let bounds_ok = valid_brightness(c.brightness) && valid_idle((c.timeout / 1000).to_u16(), c.dim)
+            && c.effective(now) == expected_eff
+            && (c.timeout != 0 || !dimmed)
+        let next_elapsed = std.num.min(c.inactive_ms(now), 1000)
+        .Some(ControlState {
+            brightness: c.brightness,
+            dim: c.dim,
+            timeout: c.timeout,
+            elapsed: next_elapsed,
+            touch: touch_phase_of(c),
+            broken: state.broken || !ok || !bounds_ok,
+        })
+    }
+
+    fn check(_m: Self, state: ControlState, mut broken: Vec<verify.FailureId>) {
+        if state.broken {
+            broken.push(verify.FailureId.invariant("controls", .Custom("violated brightness or idle rule")))
+        }
+    }
+}
+
+test "all reachable brightness, idle, wake and touch transitions satisfy production invariants" {
+    let graph = verify.spec<ControlModel, ControlState, ControlAction>(ControlModel {}).try_explore(.{ deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() >= 16
+
+    let clamped = verify.spec<ControlModel, ControlState, ControlAction>(ControlModel { mutant: .ClampDimOnBrightness }).try_explore(.{})
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = clamped.verdict
+    assert id.op == "controls" && steps.len() == 1
+
+    let forwarded = verify.spec<ControlModel, ControlState, ControlAction>(ControlModel { mutant: .ForwardWakeButton }).try_explore(.{})
+    let assert .Violated { id: wake_id, witness: .Trace { steps: wake_steps, .. }, .. } = forwarded.verdict
+    assert wake_id.op == "controls" && wake_steps.len() == 2
+}

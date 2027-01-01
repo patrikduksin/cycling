@@ -1,0 +1,126 @@
+namespace vana.ui
+
+priv const LAP_TOAST_MAX: u8 = 19
+
+priv fn fmt_lap_notice(lap: LapNotice) -> FmtBuf {
+    let base = fmt_empty()
+    push_literal(mut base, "LAP ")
+    push_u64(mut base, lap.number.to_u64())
+    push_byte(mut base, ' ')
+    push_short_secs(mut base, lap.time_secs.to_u64())
+    let power = fmt_empty()
+    match lap.avg_power {
+        .Some(watts) => {
+            push_u64(mut power, watts.to_u64())
+            push_byte(mut power, 'W')
+        },
+        .None => push_literal(mut power, "--W"),
+    }
+    if base.len.to_u64() + 1 + power.len.to_u64() <= LAP_TOAST_MAX.to_u64() {
+        push_byte(mut base, ' ')
+        for i in 0..power.len.to_u64() {
+            push_byte(mut base, power.bytes[i])
+        }
+    }
+    base
+}
+
+priv fn fmt_workout_step_notice(step: WorkoutStepNotice) -> FmtBuf {
+    let text = fmt_empty()
+    push_literal(mut text, step.intensity.label())
+    if step.repeats > 1 {
+        push_byte(mut text, ' ')
+        push_u64(mut text, step.repetition.to_u64() + 1)
+        push_byte(mut text, '/')
+        push_u64(mut text, step.repeats.to_u64())
+    }
+    match step.length {
+        .Time(secs) => {
+            push_byte(mut text, ' ')
+            push_u64(mut text, secs.to_u64() / 60)
+            push_byte(mut text, ':')
+            push_u64_2d(mut text, secs.to_u64() % 60)
+        },
+        .Distance(metres) => {
+            push_byte(mut text, ' ')
+            push_u64(mut text, metres.to_u64() / 1000)
+            push_byte(mut text, '.')
+            push_byte(mut text, digit_byte((metres.to_u64() % 1000) / 100))
+            push_literal(mut text, "KM")
+        },
+        .Open => {},
+    }
+    text
+}
+
+priv fn draw_notice(notice: Notice, screen: Screen, band: Band, mut pixels: [u16]) needs { Text } {
+    let light = screen.light
+    let text = fmt_empty()
+    match notice {
+        .Transition(change) => push_literal(mut text, match change {
+            .Recording => "RECORDING",
+            .Resumed => "RESUMED",
+            .Recovered => "RIDE RECOVERED",
+            .StorageNotReady => "STORAGE NOT READY",
+        }),
+        .NoSpeed => push_literal(mut text, "AUTO PAUSE OFF"),
+        .RecordingLeft(minutes) => {
+            push_literal(mut text, if screen.ride.phase == .Recording { "REC " } else { "PAUSED " })
+            push_u64(mut text, minutes.to_u64())
+            push_literal(mut text, "M LEFT")
+        },
+        .StorageFull => push_literal(mut text, "STORAGE FULL"),
+        .StorageError => push_literal(mut text, "STORAGE ERROR"),
+        .NotSaved => push_literal(mut text, "NOT SAVED"),
+        .Internal => push_literal(mut text, match screen.ride.phase {
+            .AutoPaused => "AUTO PAUSED INT",
+            .Paused => "PAUSED INT",
+            _ => "RECORDING INT",
+        }),
+        .Lap(lap) => text = fmt_lap_notice(lap),
+        .Mark(count) => {
+            push_literal(mut text, "MARK ")
+            push_u64(mut text, count.to_u64())
+        },
+        .AutoResume => push_literal(mut text, "AUTO RESUME"),
+        .FollowingCourse => push_literal(mut text, "FOLLOWING COURSE"),
+        .CourseOff => push_literal(mut text, "COURSE OFF"),
+        .WheelSet(mm) => {
+            push_literal(mut text, "WHEEL SET ")
+            push_u64(mut text, mm.to_u64())
+            push_literal(mut text, " MM")
+        },
+        .ExtraMinute => push_literal(mut text, "+1 MIN"),
+        .ExtraDistance => push_literal(mut text, "+0.5 KM"),
+        .WorkoutStep(step) => text = fmt_workout_step_notice(step),
+        .WorkoutDone => push_literal(mut text, "WORKOUT DONE"),
+    }
+    let tone = match notice {
+        .Transition(.Recording | .Resumed) | .FollowingCourse | .WheelSet(_) | .WorkoutDone => DARK.good,
+        .RecordingLeft(_) | .NotSaved | .Internal => DARK.warn,
+        .Transition(.StorageNotReady) | .StorageFull | .StorageError => DARK.bad,
+        _ => DARK.info,
+    }
+    let storage: Storage = if screen.ride.phase == .Recording && screen.storage is .Internal | .Volatile
+            && notice is .Transition(_) | .NoSpeed | .RecordingLeft(_) { screen.storage } else { .Ready }
+    draw_toast(band, mut pixels, buf_to_str(text), tone, light, storage)
+}
+
+priv fn draw_alert(alert: vana.alerts.Alert, light: bool, band: Band, mut pixels: [u16]) needs { Text } {
+    let (label, value): (str, Option<u16>) = match alert {
+        .HeartHigh(n) => ("HR HIGH ", .Some(n)),
+        .HeartLow(n) => ("HR LOW ", .Some(n)),
+        .PowerHigh(n) => ("POWER HIGH ", .Some(n)),
+        .PowerLow(n) => ("POWER LOW ", .Some(n)),
+        .CadenceLow(n) => ("CADENCE LOW ", .Some(n)),
+        .Fuel => ("EAT AND DRINK", .None),
+        .RadarClear => ("ALL CLEAR", .None),
+        .Remind => return,
+    }
+    let text = fmt_empty()
+    push_literal(mut text, label)
+    if value is .Some(n) { push_u64(mut text, n.to_u64()) }
+    if alert is .PowerHigh(_) || alert is .PowerLow(_) { push_byte(mut text, 'W') }
+    let info = alert == .Fuel || alert == .RadarClear
+    draw_toast(band, mut pixels, buf_to_str(text), if info { DARK.info } else { DARK.warn }, light)
+}

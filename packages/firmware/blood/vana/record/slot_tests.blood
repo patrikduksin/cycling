@@ -1,0 +1,118 @@
+namespace vana.record
+
+priv const BATCH: [u8; 256] = [
+    82, 73, 68, 69, 2, 2, 4, 2, 4, 0, 0, 0, 10, 0, 0, 0,
+    255, 255, 255, 255, 255, 255, 255, 255, 192, 0, 0, 0, 25, 34, 81, 49,
+    232, 3, 0, 0, 0, 0, 0, 0, 123, 162, 181, 136, 160, 1, 0, 0,
+    251, 1, 0, 0, 204, 243, 28, 236, 216, 210, 7, 42, 255, 255, 255, 255,
+    137, 0, 121, 3, 87, 0, 215, 0, 57, 48, 0, 0, 219, 255, 196, 9,
+    208, 7, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255,
+    0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    184, 11, 0, 0, 0, 0, 0, 0, 123, 162, 181, 136, 160, 1, 0, 0,
+    251, 1, 0, 0, 204, 243, 28, 236, 216, 210, 7, 42, 255, 255, 255, 255,
+    137, 0, 121, 3, 87, 5, 215, 0, 57, 48, 0, 0, 219, 255, 196, 9,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    66, 1, 0, 0, 0, 0, 0, 128, 255, 255, 255, 127, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 1, 255, 255, 255, 255, 255, 255, 0, 128, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 84, 77, 79, 67,
+]
+
+priv const PAUSE_HEADER: [u8; 32] = [
+    82, 73, 68, 69, 2, 3, 0, 2, 4, 0, 0, 0, 9, 0, 0, 0,
+    57, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 165, 8, 129, 217,
+]
+
+test "RIDE v2 Rust pause and four-sample records agree byte for byte" {
+    let slot: [u8; 256] = [0; 256]
+    let pause = Entry { kind: .Pause, ride_id: 4, sequence: 9, active_ms: 12345 }
+    assert encode(pause, mut slot)
+    assert slot[0..32] == PAUSE_HEADER
+    for i in 32..256 { assert slot[i] == 255 }
+    assert decode(slot) is .None
+    assert commit(mut slot)
+    assert slot[252..256] == b"TMOC"
+    assert decode(slot) == .Some(pause)
+
+    let first = Sample {
+        active_ms: 1000, utc_ms: .Some(1789000000123), location_e7: .Some((-333646900, 705155800)),
+        heart_bpm: .Some(137), cadence_tenths: .Some(889), battery_percent: .Some(87),
+        speed_mm_s: .Some(12345), power_watts: .Some(215), gradient_tenths: .Some(-37),
+        altitude: .Some(2500), lap: .Some(.Ride),
+    }
+    let third = first
+    third.active_ms = 3000
+    third.lap = .Some(.Position)
+    let last = Sample {
+        active_ms: std.u64.MAX, location_e7: .Some((std.i32.MIN, std.i32.MAX)),
+        speed_mm_s: .Some(std.u32.MAX), gradient_tenths: .Some(std.i16.MIN), lap: .Some(.Manual),
+    }
+    let entry = Entry {
+        kind: .Samples, ride_id: 4, sequence: 10, active_ms: std.u64.MAX, count: 4,
+        samples: [first, Sample { active_ms: 2000 }, third, last],
+    }
+    assert decode(BATCH) == .Some(entry.clone())
+    assert encode(entry, mut slot)
+    assert commit(mut slot)
+    assert slot == BATCH
+}
+
+test "every prefix and single-bit error fails closed" {
+    for i in 0..256 {
+        assert decode(BATCH[0..i]) is .None
+        let torn: [u8; 256] = [255; 256]
+        for j in 0..i { torn[j] = BATCH[j] }
+        assert decode(torn) is .None
+        if i >= 252 { assert commit(mut torn) }
+        for bit in 0..8 {
+            let damaged = BATCH
+            damaged[i] ^= 1 << bit.to_u8()
+            assert decode(damaged) is .None
+            if i < 252 { assert !commit(mut damaged) }
+        }
+    }
+}
+
+test "valid CRC cannot legitimize a malformed header or sample" {
+    let offsets: [u64; 9] = [4, 5, 6, 7, 16, 24, 26, 48, 68]
+    for i in offsets {
+        let slot = BATCH
+        slot[i] ^= 4
+        if i == 68 { slot[i] = 101 }
+        let crc = checksum(slot)
+        std.bytes.store_u32_le_slice(mut slot, 28, crc)
+        assert decode(slot) is .None
+        assert !commit(mut slot)
+    }
+    let slot = BATCH
+    slot[69] = 6
+    let crc = checksum(slot)
+    std.bytes.store_u32_le_slice(mut slot, 28, crc)
+    let assert .Some(entry) = decode(slot)
+    assert entry.samples[0].lap is .None
+    slot[252] = 0
+    assert !commit(mut slot)
+}
+
+test "bad counts, sentinel collisions, inconsistent clocks and wrong lengths never write" {
+    let entry = Entry { kind: .Samples, ride_id: 1, sequence: 1, active_ms: 0 }
+    let slot: [u8; 256] = [31; 256]
+    assert !encode(entry, mut slot)
+    entry.count = 255
+    assert !encode(entry, mut slot)
+    entry.count = 1
+    entry.samples[0].altitude = .Some(65535)
+    assert !encode(entry, mut slot)
+    entry.samples[0] = Sample { battery_percent: .Some(101) }
+    assert !encode(entry, mut slot)
+    entry.samples[0] = Sample { active_ms: 1 }
+    assert !encode(entry, mut slot)
+    entry.active_ms = 1
+    let short: [u8; 255] = [0; 255]
+    assert !encode(entry, mut short)
+    assert !commit(mut short)
+    entry.kind = .Pause
+    assert !encode(entry, mut slot)
+    for byte in slot { assert byte == 31 }
+}

@@ -1,0 +1,145 @@
+namespace vana.preferences
+
+/// The shell owns the backlight and selected BLE sensor. Only Current
+/// supplies VANA's training, display, time zone and ANT+ settings.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Status { Empty, Interrupted, Foreign, ReadError, ShellOnly, ForeignApp, Current }
+
+@derive(Eq)
+pub struct Settings {
+    pub status: Status = .Empty,
+    pub brightness: u8 = 100,
+    pub dim_secs: u16 = 30,
+    pub dim_brightness: u8 = 10,
+    pub day: bool = false,
+    pub display: DisplayMode = .Normal,
+    pub zone: vana.clock.Zone = .Chile,
+    pub auto_pause: bool = true,
+    pub auto_lap: vana.ride.AutoLap = .Every(5),
+    pub ftp_watts: u16 = 215,
+    pub lthr_bpm: u16 = 185,
+    pub sounds: bool = true,
+    pub alerts: vana.alerts.Settings = vana.alerts.Settings {},
+    pub wheel_mm: u16 = 2136,
+    pub wheel_set: bool = false,
+    pub manual: bool = false,
+    pub rider: vana.ride.Rider = vana.ride.Rider.new(),
+    pub saved: vana.companion.Saved = vana.companion.Saved.new(),
+    pub ble: Option<vana.ble.Selection> = .None,
+    pub ble_profile: Option<vana.ble.Profile> = .None,
+    pub wifi: Option<vana.wifi.Network> = .None,
+    /// An occupied slot must be forgotten even when its bytes are unusable.
+    pub bond_present: bool = false,
+    pub bond: Option<Bond> = .None,
+}
+
+priv fn zero(bytes: [u8]) -> bool { std.slice.all(bytes, { b => b == 0 }) }
+
+priv fn text_field(field: [u8]) -> bool {
+    let end = 1 + field[0].to_u64()
+    if end > field.len() || !zero(field[end..field.len()]) { return false }
+    let bytes = field[1..end]
+    (try std.bytes.validate_utf8(bytes)).is_ok() && std.slice.all(bytes, { b => b != 0 })
+}
+
+priv fn shell_header(p: [u8]) -> bool {
+    if p[0..7] != b"cycling" || p[7] != 10 || p[14] != 0 { return false }
+    let zone = std.bytes.load_i16_le(p, 12)
+    p[8] >= 5 && p[8] <= 100 && std.bytes.load_u16_le(p, 9) <= 3600
+        && p[11] >= 5 && p[11] <= 100 && zone >= -720 && zone <= 840 && zone % 30 == 0
+}
+
+priv fn wifi_field(w: [u8]) -> bool {
+    if w[0] == 0 { return zero(w[1..98]) }
+    w[0] <= 2 && w[1] != 0 && w[34] >= 8 && text_field(w[1..34]) && text_field(w[34..98])
+}
+
+priv fn envelope(p: [u8]) -> bool {
+    if p.len() != 298 || !shell_header(p) || !wifi_field(p[15..113]) { return false }
+    if p[113] == 0 {
+        if !zero(p[114..159]) { return false }
+    } else if p[113] != 1 || !text_field(p[115..148]) || p[148] > 1
+        || (p[148] == 0 && (p[115] == 0 || !zero(p[149..155]))) { return false }
+    if p[159] > 1 || (p[159] == 0 && !zero(p[160..201])) { return false }
+    p[201] <= 96 && zero(p[202 + p[201].to_u64()..298])
+}
+
+pub fn wheel_size(mm: u64) -> bool { mm >= 1500 && mm <= 2400 }
+
+priv const SENSOR_SLOTS: u64 = 10
+priv const OPTIONS_LENGTH: u64 = 21
+
+priv fn sensor_at(index: u64) -> u64 { 6 + 5 * index }
+
+priv fn current(app: [u8]) -> bool {
+    if app.len() < 27 || app[0] != 16 || app[5].to_u64() > SENSOR_SLOTS { return false }
+    let count = app[5].to_u64()
+    let ftp = std.bytes.load_u16_le(app, 1)
+    let lthr = std.bytes.load_u16_le(app, 3)
+    if app.len() != sensor_at(count) + OPTIONS_LENGTH || vana.workout.Profile.new(ftp, lthr).is_none() { return false }
+    for i in 0..count {
+        let at = sensor_at(i)
+        if app[at] == 0 || std.bytes.load_u16_le(app, at + 1) == 0
+            || app[at + 3] == 0 || app[at + 4] >= app[5] { return false }
+        for j in 0..i {
+            let prev = sensor_at(j)
+            if app[at + 4] == app[prev + 4] || app[at..at + 4] == app[prev..prev + 4] { return false }
+        }
+    }
+    let o = app[sensor_at(count)..app.len()]
+    let mm = std.bytes.load_u16_le(o, 14)
+    o[0] <= 3 && (o[1] <= 100 || o[1] == 255) && o[11] <= 1
+        && (mm == 0 || wheel_size(mm.to_u64())) && o[16] <= 1 && DisplayMode.from_byte(o[20]).is_some()
+}
+
+priv fn decode(p: [u8]) -> Settings {
+    if !envelope(p) { return .{ status: .Foreign } }
+    let result = Settings {
+        status: .ShellOnly, brightness: p[8],
+        dim_secs: std.bytes.load_u16_le(p, 9), dim_brightness: p[11],
+    }
+    if p[15] != 0 {
+        result.wifi = vana.wifi.Network.new(p[17..17 + p[16].to_u64()], p[50..50 + p[49].to_u64()], p[15] == 2)
+    }
+    if p[113] == 1 && (p[114] == 1 || p[114] == 2) {
+        result.ble_profile = if p[114] == 1 { .Some(.Hr) } else { .Some(.Csc) }
+        let address: [u8; 6] = [0; 6]
+        let _ = std.slice.copy_bytes(mut address, p[149..155])
+        result.ble = vana.ble.Selection.new(p[116..116 + p[115].to_u64()],
+            if p[148] == 1 { .Some(address) } else { .None })
+    }
+    if p[159] == 1 {
+        result.bond_present = true
+        result.bond = Bond.decode(p[160..201])
+    }
+    if p[201] == 0 { return result }
+    let app = p[202..202 + p[201].to_u64()]
+    result.status = .ForeignApp
+    if !current(app) { return result }
+    let o = app[app.len() - OPTIONS_LENGTH..app.len()]
+    let .Some(zone) = vana.clock.Zone.decode(o[12], o[13]) else { return result }
+    let .Some(rider) = vana.ride.Rider.decode(o[17..20]) else { return result }
+    let .Some(display) = DisplayMode.from_byte(o[20]) else { return result }
+    result.status = .Current
+    result.ftp_watts = std.bytes.load_u16_le(app, 1)
+    result.lthr_bpm = std.bytes.load_u16_le(app, 3)
+    for i in 0..app[5].to_u64() {
+        let at = sensor_at(i)
+        result.saved.remember(app[at + 4], .{
+            device_type: app[at], number: std.bytes.load_u16_le(app, at + 1), transmission: app[at + 3],
+        })
+    }
+    result.day = o[11] == 1
+    result.display = display
+    result.zone = zone
+    result.auto_pause = (o[0] & 1) != 0
+    result.auto_lap = match o[1] { 0 => .Off, 255 => .AtStart, km => .Every(km) }
+    result.sounds = (o[0] & 2) != 0
+    result.alerts = vana.alerts.Settings.decode(o[2..11]) ?? vana.alerts.Settings {}
+    let mm = std.bytes.load_u16_le(o, 14)
+    result.wheel_set = mm != 0
+    if result.wheel_set { result.wheel_mm = mm }
+    result.manual = o[16] == 1
+    result.rider = rider
+    result
+}

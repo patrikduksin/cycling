@@ -1,0 +1,215 @@
+namespace vana.companion
+
+priv fn saved_heart() -> Saved {
+    let saved = Saved.new()
+    saved.remember(0, HEART)
+    saved
+}
+
+priv fn ride_link(saved: Saved) -> Link {
+    let link = Link.new(0, saved)
+    assert !link.ride_sensors_enabled()
+    link.enable_ride_sensors()
+    let assert .Some(first) = link.poll(0)
+    assert first == GNSS
+    link.submitted(0, true)
+    streams(mut link, 100)
+    assert link.poll(2999).is_none()
+    streams(mut link, 3000)
+    assert link.poll(3000, false).is_none()
+    link
+}
+
+priv fn transmit(mut link: Link, now: u64, ok: bool = true) -> [u8; 16] {
+    let assert .Some(bytes) = link.poll(now)
+    assert std.bytes.load_u16_le(bytes, 14) == crc16(bytes[0..14])
+    assert link.poll(now).is_none()
+    link.submitted(now, ok)
+    bytes
+}
+
+@budget(max_heap_allocs: 0)
+priv fn all_profiles() {
+    let saved = Saved.new()
+    let kinds: [u8; 6] = [11, 120, 121, 122, 123, 40]
+    for i in 0..kinds.len() {
+        saved.remember(i.to_u8(), .{ device_type: kinds[i], number: (0x1234 + i).to_u16(), transmission: 5 })
+    }
+    let link = ride_link(saved)
+    assert link.poll(3000, false).is_none()
+    let button = frame(16, [0x49, 2, 0, 0, 0, 0, 1, 0x80])
+    let _ = feed(mut link, 3001, button[..8])
+    assert link.poll(3002).is_none()
+    assert feed(mut link, 3003, button[8..]) is .Some(.Button { .. })
+    assert link.sound.play(10, 3003)
+    let sound = transmit(mut link, 3003)
+    assert sound[5..9] == [16, 0xe2, 1, 10]
+    for i in 0..kinds.len() {
+        let bytes = transmit(mut link, 3004 + i, i != 0)
+        assert bytes[6..14] == [0x17, kinds[i], (0x34 + i).to_u8(), 0x12, 5, 0, 10, 0]
+    }
+    assert link.poll(4003).is_none()
+    assert transmit(mut link, 4004)[7] == 11
+    assert link.poll(4005).is_none()
+}
+
+test "ride UART waits for wake, a complete frame and sound then serves every saved profile" {
+    all_profiles()
+}
+
+test "unsaved, invalid and unsupported peers cannot initiate ride traffic" {
+    let saved = Saved.new()
+    saved.remember(0, .{ device_type: 120, number: 0, transmission: 3 })
+    saved.remember(1, .{ device_type: 121, number: 7, transmission: 0 })
+    saved.remember(2, .{ device_type: 34, number: 2, transmission: 1 })
+    let link = ride_link(saved)
+    assert link.ant_command("ANT STATUS HR", 3000).data == "saved=false channel=idle auto=false state=unsaved"
+    assert link.ant_command("ANT CONNECT HR", 3000).status == "UNAVAILABLE"
+    let _ = feed(mut link, 3001, frame(1, OPENED))
+    assert !link.owns(120)
+    assert link.poll(65000).is_none()
+}
+
+test "an uncertain GNSS write keeps saved sensors off the UART even with running streams" {
+    let link = Link.new(0, saved_heart())
+    link.enable_ride_sensors()
+    assert transmit(mut link, 0, false) == GNSS
+    streams(mut link, 100)
+    streams(mut link, 3000)
+    assert link.poll(3000).is_none()
+    assert link.ant_command("ANT STATUS HR", 3000).data.contains("state=radio_unavailable")
+}
+
+test "timeouts and short writes back off once per attempt until a real page arrives" {
+    let link = ride_link(saved_heart())
+    let now: u64 = 3000
+    let delays: [u64; 7] = [1000, 2000, 4000, 8000, 16000, 30000, 30000]
+    for i in 0..delays.len() {
+        let sent = i % 2 == 0
+        assert transmit(mut link, now, sent)[7] == 120
+        if sent {
+            now += 10000
+            let _ = feed(mut link, now, frame(1, OPENED))
+            assert !link.owns(120)
+        }
+        now += delays[i]
+        link.loss(now - 2)
+        assert link.ant_command("ANT STATUS HR", now - 1).data.contains("state=retry")
+        assert link.poll(now - 1).is_none()
+    }
+    assert transmit(mut link, now)[7] == 120
+    let _ = feed(mut link, now + 1, frame(1, OPENED))
+    assert link.ant_command("ANT STATUS HR", now + 1).data == "saved=true channel=connected auto=true state=waiting_for_data"
+    let _ = feed(mut link, now + 2, frame(1, TIMEOUT))
+    assert link.poll(now + 30001).is_none()
+    assert transmit(mut link, now + 30002)[7] == 120
+    let _ = feed(mut link, now + 30003, frame(1, OPENED))
+    let _ = feed(mut link, now + 30004, frame(120, [0, 0, 0, 0, 0, 0, 0, 78]))
+    link.loss(now + 30005)
+    assert !link.owns(120)
+    assert transmit(mut link, now + 30005)[7] == 120
+}
+
+test "silence runs from a matching open or the last owned page and closes before retry" {
+    let link = ride_link(saved_heart())
+    let open = transmit(mut link, 3000)
+    let _ = feed(mut link, 3100, frame(1, OPENED))
+    assert link.channels_changed()
+    assert link.poll(33099).is_none()
+    let page = frame(120, [0, 0, 0, 0, 0, 0, 0, 74])
+    assert feed(mut link, 33099, page) is .Some(.Heart { .. })
+    assert link.ant_command("ANT STATUS HR", 36098).data.contains("state=live")
+    assert link.ant_command("ANT STATUS HR", 36099).data.contains("state=data_lost")
+    assert link.poll(63098).is_none()
+    assert transmit(mut link, 63099)[7..12] == [120, 0, 0, 0, 1]
+    assert !link.owns(120) && link.channels_changed()
+    assert feed(mut link, 63100, page).is_none()
+    assert link.poll(63100).is_none()
+    let _ = feed(mut link, 63101, frame(1, CLOSED))
+    assert transmit(mut link, 63101) == open
+    let _ = feed(mut link, 63102, frame(1, OPENED))
+    assert link.poll(93101).is_none()
+    assert transmit(mut link, 93102)[11] == 1
+    let _ = feed(mut link, 93103, frame(1, CLOSED))
+    assert link.poll(94102).is_none()
+    assert transmit(mut link, 94103) == open
+}
+
+test "a manual pause survives activation, close, loss, standby and delayed control reports" {
+    let link = ride_link(saved_heart())
+    assert link.ant_command("ANT DISCONNECT HR", 3000).data.contains("auto=false state=paused")
+    assert link.poll(3000).is_none()
+    assert link.ant_command("ANT CONNECT HR", 3000).status == "OK"
+    let open = transmit(mut link, 3001)
+    let _ = feed(mut link, 3002, frame(1, OPENED))
+    assert link.ant_command("ANT DISCONNECT HR", 3003).data.contains("auto=false state=paused")
+    assert transmit(mut link, 3004)[11] == 1
+    let _ = feed(mut link, 3005, frame(1, CLOSED))
+    assert link.ant_command("ANT DISCONNECT HR", 3005).data.contains("channel=disconnected auto=false")
+    assert link.poll(3005).is_none()
+    link.enable_ride_sensors()
+    link.loss(3006)
+    let _ = feed(mut link, 3007, frame(1, OPENED))
+    assert !link.owns(120) && link.poll(50000, false).is_none() && link.poll(60000).is_none()
+    assert link.ant_command("ANT CONNECT HR", 60001).data.contains("auto=true state=searching")
+    assert transmit(mut link, 60002) == open
+}
+
+test "discovery and connection attempts take turns without dropping a retry" {
+    let link = ride_link(saved_heart())
+    let open = transmit(mut link, 3000)
+    assert link.ant_command("ANT SCAN", 3001).status == "BUSY"
+    let _ = feed(mut link, 3010, frame(1, TIMEOUT))
+    assert link.ant_command("ANT SCAN", 3011).status == "OK"
+    assert transmit(mut link, 3011) == SCAN
+    assert link.ant_command("ANT CONNECT HR", 3012).status == "BUSY"
+    assert link.poll(4010).is_none()
+    assert link.poll(9010).is_none()
+    let _ = feed(mut link, 9011, frame(16, [0xf3, 3, 0, 0, 0, 0, 0, 0]))
+    assert transmit(mut link, 9011) == open
+}
+
+test "a saved alternative needs a complete scan, a full match and confirmation the old channel closed" {
+    let saved = saved_heart()
+    saved.remember(9, .{ device_type: 120, number: 0x5678, transmission: 6 })
+    saved.remember(3, .{ device_type: 120, number: 0x4567, transmission: 8 })
+    for scenario in 0..4 {
+        let link = ride_link(saved)
+        let open = transmit(mut link, 3000)
+        assert open[7..11] == [120, 0x34, 0x12, 5]
+        assert link.poll(13000).is_none()
+        assert transmit(mut link, 33000) == SCAN
+        let _ = feed(mut link, 33001, frame(16, [0xf3, 3, 120, 0x78, 0x16, 6, 250, 1]))
+        let _ = feed(mut link, 33002, frame(16, [0xf3, 3, 120, 0x67, 0x45, 7, 251, 1]))
+        if scenario != 0 {
+            let _ = feed(mut link, 33003, frame(16, [0xf3, 3, 120, 0x67, 0x45, 8, 201, 1]))
+            let _ = feed(mut link, 33004, frame(16, [0xf3, 3, 120, 0x78, 0x56, 6, 220, 1]))
+        }
+        if scenario == 1 { deliver(mut link, 33005, .Found, false) }
+        assert link.poll(38999).is_none()
+        if scenario == 2 {
+            deliver(mut link, 41000, .End, false)
+            assert link.saved() == saved
+            assert transmit(mut link, 41000) == open
+            continue
+        }
+        deliver(mut link, 39000, .End, false)
+        if scenario < 2 {
+            assert link.saved() == saved
+            assert transmit(mut link, 39000) == open
+            continue
+        }
+        assert link.ant_command("ANT STATUS HR", 39000).data.contains("state=switching")
+        let close = transmit(mut link, 39000, false)
+        assert close[7..12] == [120, 0, 0, 0, 1]
+        let _ = feed(mut link, 39001, frame(1, [0x17, 120, 0x78, 0, 6, 4, 0, 0]))
+        assert link.poll(39999).is_none()
+        assert transmit(mut link, 40000) == close
+        let _ = feed(mut link, 40001, frame(1, CLOSED))
+        assert transmit(mut link, 40001)[7..11] == [120, 0x78, 0x56, 6]
+        let _ = feed(mut link, 40002, frame(1, OPENED))
+        assert !link.owns(120)
+        let _ = feed(mut link, 40003, frame(1, [0x17, 120, 0x78, 0, 6, 3, 0, 0]))
+        assert link.owns(120)
+    }
+}

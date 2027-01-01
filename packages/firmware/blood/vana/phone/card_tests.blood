@@ -1,0 +1,89 @@
+namespace vana.phone
+
+priv layer History: vana.fit.Source {
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        if index < 15 { return provide { Journal } { vana.fit.Source.read(index)? } }
+        if index == 15 { return list_event(.Start, 4, 0, 0) }
+        if index == 16 { return list_event(.Finish, 4, 1, 0) }
+        fail .Read
+    }
+}
+
+test "selecting a historical ride lists and sends the same bytes as when it was latest" {
+    provide { History, Phone(.None) } {
+        let latest = Session.latest(.Bulk, 15, 7)?
+        let selected = Session.for_card(17, 7, "b12-3")?
+        assert selected == latest && !selected.unsaved()
+        assert selected.activities()? == latest.activities()?
+        let path = "/api/activities/b12-3.fit"
+        assert request(mut latest, .Paired, .Get, path, START) == 200
+        let expected = Capture.body()
+        assert request(mut selected, .Paired, .Get, path, START) == 200
+        assert Capture.body() == expected && Capture.header().is_none()
+        assert request(mut selected, .Paired, .Get, "/api/activities/b15-4.fit", START) == 404
+    }
+}
+
+test "stale, malformed and out of range card ids never select another ride" {
+    provide { History } {
+        for id in ["", "i12-3", "b012-3", "b12-03", "b12-3-", "b12-0", "b12-4", "b13-3",
+                   "b14-3", "b17-4", "b4294967295-4", "b4294967296-3", "b12-4294967296"] {
+            assert (try Session.for_card(17, 0, id)) == .Err(.BadEntry)
+        }
+        let truncated: [u32; 4] = [0, 12, 13, 14]
+        for slots in truncated {
+            assert (try Session.for_card(slots, 0, "b12-3")) == .Err(.BadEntry)
+        }
+    }
+    provide { TornJournal(false, 8) } {
+        assert (try Session.for_card(8, 0, "b4-9")) == .Err(.BadEntry)
+    }
+}
+
+test "listing and export reject a selected ride whose last sample exceeds its duration" {
+    provide { StaleFinish, Phone(.None) } {
+        let session = Session.for_card(15, 0, "b12-3")?
+        assert (try session.activities()) == .Err(.BadEntry)
+        assert request(mut session, .Paired, .Get, "/api/activities/b12-3.fit", START) == 503
+        assert Capture.body().is_empty()
+    }
+}
+
+priv layer Dense(first: u32, end: u32, slots: u32): vana.fit.Source {
+    let reads: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        if index < first || index >= slots || reads.get() >= 33 { fail .Read }
+        reads.set(reads.get() + 1)
+        if index == end { return list_event(.Full, 1, index - first, 0) }
+        let ride: u32 = if index > end { 2 } else { 1 }
+        let offset = if index > end { index - end - 1 } else { index - first }
+        if offset == 0 { return list_event(.Start, ride, 0, 0) }
+        if index > end && index == slots - 1 { return list_event(.Finish, ride, offset, 0) }
+        let batch = list_event(.Samples, ride, offset, 0)
+        batch.count = 1
+        batch
+    }
+}
+
+test "one start and at most 32 probes locate a dense ride even at the u32 limit" {
+    for length in 2..258 {
+        let size = length.to_u32()
+        provide { Dense(0, size - 1, 513) } {
+            let session = Session.for_card(513, 0, "b0-1")?
+            let assert .Ride(activity) = session.offer
+            assert activity.slots() == size
+        }
+    }
+    let slots = std.u32.MAX
+    let starts: [u32; 2] = [0, slots - 2]
+    for first in starts {
+        provide { Dense(first, slots - 1, slots) } {
+            let session = Session.for_card(slots, 0, "b$first-1")?
+            let assert .Ride(activity) = session.offer
+            assert activity.slots() == slots - first
+        }
+    }
+    provide { Dense(0, slots, slots) } {
+        assert (try Session.for_card(slots, 0, "b0-1")) == .Err(.BadEntry)
+    }
+}

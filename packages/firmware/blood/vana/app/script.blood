@@ -1,0 +1,122 @@
+namespace vana.app
+
+pub fn event(text: str) -> Option<Event> {
+    match text {
+        "BLE CONNECT" => return .Some(.BleLink(true)),
+        "BLE DISCONNECT" | "BLE CANCEL" => return .Some(.BleLink(false)),
+        "ACT" => return .Some(.Button(.Act)),
+        "BACK" => return .Some(.Button(.Back)),
+        "MOVE" => return .Some(.Button(.Move)),
+        "TICK" => return .Some(.Tick),
+        "ACTIVITY" => return .Some(.Wake),
+        "TOUCH LOSS" => return .Some(.Contact(.Invalid)),
+        "UP" => return .Some(.Contact(.Up)),
+        "COURSE DEMO" => return .Some(.Course(true)),
+        "COURSE OFF" => return .Some(.Course(false)),
+        "WORKOUT VO2" => return .Some(.Workout(.Some(.Vo2Max))),
+        "WORKOUT THRESHOLD" => return .Some(.Workout(.Some(.Threshold))),
+        "WORKOUT ENDURANCE" => return .Some(.Workout(.Some(.Endurance))),
+        "WORKOUT RAMP" => return .Some(.Workout(.Some(.FtpRamp))),
+        "WORKOUT OFF" => return .Some(.Workout(.None)),
+        "LOST" => return .Some(.Speed(.Lost)),
+        "WHEEL ?" => return .Some(.Speed(.Unknown(.Wheel))),
+        "GPS ?" => return .Some(.Speed(.Unknown(.Gps))),
+        "LIGHT ON" => return .Some(.Light(true)),
+        "LIGHT OFF" => return .Some(.Light(false)),
+        "AUTO ON" => return .Some(.Automatic(true)),
+        "AUTO OFF" => return .Some(.Automatic(false)),
+        "SOUNDS ON" => return .Some(.Sounds(true)),
+        "SOUNDS OFF" => return .Some(.Sounds(false)),
+        "WHEEL_MM AUTO" => return .Some(.WheelSize(0)),
+        _ => {},
+    }
+    if text.starts_with("BLE ") { return notification(text) }
+    let parts = std.text.split_once(text, " ") catch { std.NotFound { .. } => return .None }
+    if parts.before == "ZONE" { return .Some(.Zone(vana.clock.Zone.parse(parts.after)?)) }
+    if parts.before == "PROFILE" {
+        let pair = std.text.split_once(parts.after, " ") catch { std.NotFound { .. } => return .None }
+        let ftp = std.num.parse_u16(pair.before) ?? 0
+        let lthr = std.num.parse_u16(pair.after) ?? 0
+        return .Some(.Profile(vana.workout.Profile.new(ftp, lthr)?))
+    }
+    if parts.before == "PRESSURE" {
+        let pair = std.text.split_once(parts.after, " ") catch { std.NotFound { .. } => return .None }
+        let centi_pa = std.num.parse_u32(pair.before) ?? 0
+        let temp = std.num.parse_i16(pair.after) ?? std.i16.MIN
+        let pressure = vana.sensors.Pressure.new(centi_pa, temp)?
+        return .Some(.Sensor(.Pressure(.Some(pressure))))
+    }
+    if parts.before == "IDLE" {
+        let pair = std.text.split_once(parts.after, " ") ?? return .None
+        let seconds = std.num.parse_u16(pair.before) ?? return .None
+        let level = std.num.parse_u8(pair.after) ?? return .None
+        if !valid_idle(seconds, level) { return .None }
+        return .Some(.Idle { seconds, level })
+    }
+    if parts.before == "DOWN" {
+        let pair = std.text.split_once(parts.after, " ") catch { std.NotFound { .. } => return .None }
+        let x = std.num.parse_u32(pair.before) ?? 240
+        let y = std.num.parse_u32(pair.after) ?? 320
+        if x >= 240 || y >= 320 { return .None }
+        return .Some(.Contact(.Down { x: x.to_u16(), y: y.to_u16() }))
+    }
+    let value = std.num.parse_u64(parts.after) catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None
+    }
+    match parts.before {
+        "GPS" if value <= 100000 => .Some(.Speed(.Measured(.Gps, value.to_u32()))),
+        "WHEEL" if value <= 100000 => .Some(.Speed(.Measured(.Wheel, value.to_u32()))),
+        "WHEEL_MM" if vana.preferences.wheel_size(value) => .Some(.WheelSize(value.to_u16())),
+        "HR" if value <= 255 => .Some(.Heart(value.to_u16())),
+        "CADENCE" if value <= 255 => .Some(.Cadence(value.to_u16())),
+        "POWER" if value <= 65534 => .Some(.Power(value.to_u16())),
+        "BATTERY" if value <= 100 => .Some(.Battery(.Level { percent: value.to_u8(), millivolts: .None })),
+        "AMBIENT" if value <= 65535 => .Some(.Sensor(.Ambient(.Some(value.to_u16())))),
+        "BRIGHTNESS" if value >= MIN_BRIGHTNESS.to_u64() && value <= MAX_BRIGHTNESS.to_u64() => .Some(.Brightness(value.to_u8())),
+        "DIM" if value <= MAX_DIM_SECS.to_u64() => .Some(.Dim(value.to_u16())),
+        "UTC" => .Some(.Clock(value)),
+        _ => .None,
+    }
+}
+
+pub fn page_name(page: Page) -> str {
+    match page {
+        .Main => "main", .Detail => "detail", .Climb => "climb",
+        .Map => "map", .Workout => "workout",
+    }
+}
+
+pub fn phase_name(phase: vana.ride.Phase) -> str {
+    match phase {
+        .Home => "home", .Recording => "recording", .Paused => "paused",
+        .AutoPaused => "auto_paused", .Confirm => "confirm", .Done => "done",
+    }
+}
+
+pub fn motion_name(motion: vana.ride.Motion) -> str {
+    match motion {
+        .Lost => "lost",
+        .Measured(.Gps, _) => "gps",
+        .Measured(.Wheel, _) => "wheel",
+        .Unknown(.Gps) => "gps_unknown",
+        .Unknown(.Wheel) => "wheel_unknown",
+    }
+}
+
+priv fn notification(text: str) -> Option<Event> {
+    let (characteristic, at): (u16, u64) = if text.starts_with("BLE HR ") {
+        (0x2a37, 7)
+    } else if text.starts_with("BLE CSC ") {
+        (0x2a5b, 8)
+    } else { return .None }
+    let mtu = std.bytes.parse_u64(text, 10, mut at) ?? 0
+    if mtu > 65535 || at >= text.len() || text.byte(at) != 32 { return .None }
+    at += 1
+    let size = text.len() - at
+    if size % 2 != 0 { return .None }
+    let n = vana.ble.Notification.new(mtu.to_u16(), size / 2)?
+    let bytes: [u8; 60] = [0; 60]
+    let length = std.enc.hex_decode(text[at..text.len()], mut bytes) ?? 0
+    n.append(bytes[..length])
+    .Some(.Notification(n.finish(characteristic)?))
+}

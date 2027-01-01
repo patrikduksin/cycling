@@ -1,0 +1,97 @@
+namespace vana.ride
+
+@budget(max_heap_allocs: 0)
+priv fn run_short_trace() -> (PowerBars, bool) {
+    let trace = PowerTrace.new()
+    trace.add(5_000, .Some(100))
+    trace.add(5_000, .Some(200))
+    trace.add(2_000, .Some(300))
+    (trace.bars(), trace.powered())
+}
+
+test "rust short ride shows a bar per bucket and its open stretch" {
+    let (bars, powered) = run_short_trace()
+    assert powered
+    assert bars.len == 3
+    let v = bars.values()
+    assert v[0] == 100 && v[1] == 200 && v[2] == 300
+}
+
+test "rust long ride keeps its mean power in 18 bars" {
+    let trace = PowerTrace.new()
+    for second in 0u64..(3 * 3600) {
+        let watts: u16 = if second < 3 * 1800 { 150 } else { 250 }
+        trace.add(1_000, .Some(watts))
+    }
+    let bars = trace.bars()
+    assert bars.len == POWER_BARS
+    assert bars.watts[0] == 150
+    assert bars.watts[POWER_BARS - 1] == 250
+    assert trace.powered()
+}
+
+test "rust time without power counts as zero watts and unpowered" {
+    let trace = PowerTrace.new()
+    trace.add(5_000, .None)
+    let bars = trace.bars()
+    assert bars.len == 1 && bars.watts[0] == 0
+    assert !trace.powered()
+}
+
+test "bulk elapsed_ms matches second-by-second stepping without linear work" {
+    let bulk = PowerTrace.new()
+    bulk.add(5_400_000, .Some(150))
+    bulk.add(5_400_000, .Some(250))
+
+    let stepped = PowerTrace.new()
+    for second in 0u64..(3 * 3600) {
+        let watts: u16 = if second < 3 * 1800 { 150 } else { 250 }
+        stepped.add(1_000, .Some(watts))
+    }
+    assert bulk == stepped
+    assert bulk.bars() == stepped.bars()
+}
+
+test "huge single elapsed_ms stays bounded and preserves constant power" {
+    let trace = PowerTrace.new()
+    trace.add(86_400_000_000, .Some(220))
+    let bars = trace.bars()
+    assert trace.powered() && bars.len == POWER_BARS
+    for i in 0u64..POWER_BARS {
+        assert bars.watts[i] == 220
+    }
+    trace.add(std.u64.MAX, .Some(220))
+    assert trace.bars().len == POWER_BARS
+}
+
+test "halving boundary preserves open stretch and exact parity with Rust" {
+    let trace = PowerTrace.new()
+    for i in 0u64..36 {
+        trace.add(5_000, .Some((100 + i * 10).to_u16()))
+    }
+    assert trace.len == POWER_BUCKETS && trace.span_ms == 5_000 && trace.open_ms == 0
+    let before = trace.bars()
+    assert before.len == POWER_BARS
+    for i in 0u64..POWER_BARS {
+        assert before.watts[i] == (105 + i * 20).to_u16()
+    }
+    trace.add(5_000, .Some(500))
+    assert trace.len == POWER_BARS && trace.span_ms == 10_000 && trace.open_ms == 5_000
+    let after = trace.bars()
+    assert after.len == POWER_BARS
+    assert after.watts[0] == 105
+    // Last bar groups bucket 17 (10s @ 445W) + open bucket (5s @ 500W) => (4450 + 2500)/15 = 463W.
+    assert after.watts[POWER_BARS - 1] == 463
+}
+
+test "zero elapsed with watts marks powered with empty bars and reset clears all state" {
+    let trace = PowerTrace.new()
+    trace.add(0, .Some(180))
+    assert trace.powered() && trace.bars().len == 0
+
+    trace.add(300_000, .Some(240))
+    assert trace.bars().len == POWER_BARS
+    trace.reset()
+    assert trace == PowerTrace.new()
+    assert !trace.powered() && trace.bars().len == 0
+}

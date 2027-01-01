@@ -1,0 +1,64 @@
+namespace vana.radar
+
+priv const GLIDE_MS: u64 = 120
+priv const EXTRAPOLATE_MS: u64 = 300
+
+/// Only the marker moves. The wire report still owns its warning and color.
+pub struct Motion {
+    priv seen: Snapshot = Snapshot {},
+    priv received: [u64; 2] = [0; 2],
+    priv started: [u64; 2] = [0; 2],
+    priv from_mm: [u32; 8] = [0; 8],
+}
+
+pub fn Motion.new() -> Motion { Motion {} }
+
+priv fn closed(target: Target, received: u64, now: u64) -> u32 {
+    let elapsed = std.num.min(now.saturating_sub(received), EXTRAPOLATE_MS)
+    target.closing_speed_cm_s.to_u32() * elapsed.to_u32() / 100
+}
+
+priv fn range_mm(m: Motion, index: u64, target: Target, now: u64) -> u32 {
+    let half = index / 4
+    let elapsed = now.saturating_sub(m.started[half])
+    let range = target.range_mm
+    if elapsed < GLIDE_MS {
+        // Match the shell's quadratic ease-out and its eight fractional bits.
+        let left = (GLIDE_MS - elapsed).to_i64()
+        let whole = (GLIDE_MS * GLIDE_MS).to_i64()
+        let from = m.from_mm[index].to_i64() * 256
+        let fixed = from + (range.to_i64() * 256 - from) * (whole - left * left) / whole
+        range = ((fixed + 128) / 256).to_u32()
+    }
+    range.saturating_sub(closed(target, m.received[half], now))
+}
+
+pub fn Motion.take(mut m: Motion, radar: Radar, now: u64) {
+    let snapshot = radar.snapshot(now)
+    for half in 0..2 {
+        let received = radar.pages[half].at
+        if m.received[half] == received && m.seen.pages[half] == snapshot.pages[half] { continue }
+        for i in (half * 4)..(half * 4 + 4) {
+            let .Some(target) = snapshot.target(i) else { continue }
+            let from = target.range_mm
+            if m.seen.target(i) is .Some(previous) {
+                let drawn = range_mm(m, i, previous, now)
+                if (drawn.to_i32() - target.range_mm.to_i32()).abs() < 25000 {
+                    from = drawn + closed(target, received, now)
+                }
+            }
+            m.from_mm[i] = from
+        }
+        m.received[half] = received
+        m.started[half] = now
+    }
+    m.seen = snapshot
+}
+
+pub fn Motion.marker_mm(m: Motion, index: u64, now: u64) -> Option<u32> {
+    let target = m.seen.target(index)?
+    let range = range_mm(m, index, target, now)
+    if target.closing_speed_cm_s == 0 { return .Some(range) }
+    let edge = close_edge(target)
+    .Some(if target.close() { std.num.min(range, edge) } else { std.num.max(range, edge + 1) })
+}

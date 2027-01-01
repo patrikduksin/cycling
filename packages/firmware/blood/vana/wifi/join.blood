@@ -1,0 +1,51 @@
+namespace vana.wifi
+
+pub const JOIN_BODY_MAX: u64 = 768
+
+@derive(Copy, Eq, Show)
+pub enum JoinError { TooLarge, Json, Ssid, Password }
+
+@derive(Copy)
+priv enum FieldKind { Ssid, Password, Other }
+
+priv fn store_field(value: [u8], mut out: [u8]) -> u64 {
+    std.slice.fill(mut out, 0)
+    if value.len() > out.len() { return 0 }
+    std.slice.copy_bytes(mut out, value)
+}
+
+pub fn parse_join(bytes: [u8]) -> Network fails { JoinError } {
+    if bytes.len() > JOIN_BODY_MAX { fail .TooLarge }
+    let scratch = std.bytes.Bytes.new()
+    let ssid: [u8; 32] = [0; 32]
+    let password: [u8; 63] = [0; 63]
+    defer std.slice.fill(mut scratch.slice_mut(0, scratch.len()), 0)
+    defer std.slice.fill(mut ssid, 0)
+    defer std.slice.fill(mut password, 0)
+    let ssid_len: u64 = 0
+    let pass_len: u64 = 0
+    let pull = std.json.Pull.with_surrogates(bytes, .Reject)
+    pull.enter_object() catch { _ => fail .Json }
+    while true {
+        let field: FieldKind = {
+            let key = pull.next_field_key() catch { _ => fail .Json }
+            let .Some(raw_key) = key else { break }
+            if std.json.key_eq(raw_key, "ssid") {
+                FieldKind.Ssid
+            } else if std.json.key_eq(raw_key, "password") {
+                FieldKind.Password
+            } else {
+                FieldKind.Other
+            }
+        }
+        let value = pull.read_str_bytes(mut scratch) catch { _ => fail .Json }
+        match field {
+            .Ssid => ssid_len = store_field(value, mut ssid),
+            .Password => pass_len = store_field(value, mut password),
+            .Other => {},
+        }
+    }
+    if !pull.at_end() { fail .Json }
+    if ssid_len == 0 || std.slice.any(ssid[..ssid_len], { b => b == 0 }) { fail .Ssid }
+    Network.new(ssid[..ssid_len], password[..pass_len], false) ?? fail .Password
+}

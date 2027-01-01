@@ -1,0 +1,55 @@
+namespace vana.radar
+
+@derive(Copy, Eq)
+pub enum Beep { Appeared, Near, Close, Passing }
+
+@derive(Copy, Eq, Ord)
+priv enum Proximity { Clear, Far, Near, Close, Passing }
+
+priv fn proximity(t: Target) -> Proximity {
+    let speed = t.closing_speed_cm_s.to_u32() * 10
+    if speed == 0 { return .Far }
+    if t.range_mm < 15000 || t.range_mm < speed * 2 { return .Passing }
+    if t.range_mm < 30000 || t.range_mm < speed * 4 { return .Close }
+    if t.range_mm < 60000 || t.range_mm < speed * 7 { return .Near }
+    .Far
+}
+
+priv fn repeat(level: Proximity) -> Option<(Beep, u64)> {
+    match level {
+        .Passing => .Some((.Passing, 500)),
+        .Close => .Some((.Close, 1000)),
+        .Near => .Some((.Near, 1500)),
+        .Clear | .Far => .None,
+    }
+}
+
+pub struct Warning {
+    priv level: Proximity = .Clear,
+    priv last: u64 = 0,
+}
+
+pub fn Warning.new() -> Warning { Warning {} }
+
+pub fn Warning.update(mut w: Warning, snapshot: Snapshot, now: u64) -> Option<Beep> {
+    let before = w.level
+    w.level = .Clear
+    for i in 0..8 {
+        if snapshot.target(i) is .Some(t) { w.level = std.num.max(w.level, proximity(t)) }
+    }
+    if w.level == .Clear { return .None }
+    let beep: Beep = .Appeared
+    if before != .Clear {
+        let (note, every) = repeat(w.level)?
+        let since = now.saturating_sub(w.last)
+        if since < 500 || (w.level <= before && since < every) { return .None }
+        beep = note
+    }
+    w.last = now
+    .Some(beep)
+}
+
+pub fn Warning.due_ms(w: Warning) -> Option<u64> {
+    let (_, every) = repeat(w.level)?
+    .Some(w.last.saturating_add(every))
+}

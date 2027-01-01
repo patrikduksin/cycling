@@ -1,0 +1,242 @@
+namespace vana.phone
+
+@derive(Copy, Eq)
+priv enum End { Saved, Recovered, Full }
+
+@derive(Copy, Eq)
+priv struct RideInfo {
+    start_utc_ms: Option<u64> = .None,
+    active_ms: u64 = 0,
+    previous_active_ms: u64 = 0,
+    distance_mm: Option<u64> = .None,
+    samples: u32 = 0,
+    gps: bool = false,
+    power: bool = false,
+    heart: bool = false,
+    end: End = .Saved,
+}
+
+@derive(std.Json)
+priv struct ListedActivity {
+    id: str,
+    ride: u32,
+    medium: str,
+    start: Option<u64>,
+    duration_s: u64,
+    distance_m: Option<u64>,
+    samples: u32,
+    gps: bool,
+    power: bool,
+    heart: bool,
+    end: str,
+    unsaved: bool,
+}
+
+priv fn medium_name(medium: Medium) -> str {
+    if medium == .Internal { "internal" } else { "bulk" }
+}
+
+priv fn end_name(end: End) -> str {
+    match end {
+        .Saved => "saved",
+        .Recovered => "recovered",
+        .Full => "full",
+    }
+}
+
+priv struct Row {
+    activity: vana.fit.Activity,
+    info: RideInfo,
+}
+
+priv struct Index {
+    offer: Offer,
+    bulk: Rides,
+    internal: Rides,
+    card_head: Option<Row> = .None,
+    internal_head: Option<Row> = .None,
+    current: Option<(Medium, vana.fit.Activity)> = .None,
+    unsaved: bool,
+    busy: bool,
+    scanner: vana.record.Scanner,
+    next: u32 = 0,
+    info: RideInfo = .{},
+    rows: str = "",
+}
+
+priv fn indexer(s: Session) -> Index {
+    let index = Index {
+        offer: s.offer, bulk: rides(.Direct, 0), internal: rides(.Direct, 0),
+        unsaved: s.unsaved(), busy: busy(s), scanner: vana.record.Scanner.new(),
+    }
+    match s.offer {
+        .Library(lib) => {
+            index.bulk = library_rides(lib, .Bulk)
+            index.internal = library_rides(lib, .Internal)
+        },
+        .Recent(activity) => {
+            index.bulk = earlier_card_rides(activity)
+            index.current = .Some((.Bulk, activity))
+        },
+        .Ride(activity) => index.current = .Some((s.medium, activity)),
+        .Empty | .Busy => {},
+    }
+    index
+}
+
+priv fn RideInfo.add(mut info: RideInfo, sample: vana.record.Sample) {
+    if info.start_utc_ms.is_none() && sample.utc_ms is .Some(utc) && utc >= sample.active_ms {
+        info.start_utc_ms = .Some(utc - sample.active_ms)
+    }
+    let elapsed = sample.active_ms.saturating_sub(info.previous_active_ms)
+    info.previous_active_ms = sample.active_ms
+    if sample.speed_mm_s is .Some(speed) {
+        let step = vana.ride.distance_mm(speed, elapsed)
+        info.distance_mm = .Some((info.distance_mm ?? 0).saturating_add(step))
+    }
+    info.samples = info.samples.saturating_add(1)
+    if sample.location_e7.is_some() { info.gps = true }
+    if sample.power_watts.is_some() { info.power = true }
+    if sample.heart_bpm.is_some() { info.heart = true }
+}
+
+priv fn scan(mut index: Index, activity: vana.fit.Activity, budget: u32) -> bool
+    needs { vana.fit.Source } fails { vana.fit.Error } {
+    let count = activity.slots()
+    if count < 2 { fail .BadEntry }
+    let stop = std.num.min(count, index.next.saturating_add(budget))
+    while index.next < stop {
+        let slot = index.next
+        index.next += 1
+        let entry = activity.read(slot) catch {
+            vana.fit.Error.Torn => continue,
+            other => fail other,
+        }
+        if !index.scanner.accept_entry(entry) { fail .BadEntry }
+        index.info.active_ms = std.num.max(index.info.active_ms, entry.active_ms)
+        match entry.kind {
+            .Samples => {
+                for j in 0..entry.count.to_u64() { index.info.add(entry.samples[j]) }
+            },
+            .Start | .Resume => index.info.previous_active_ms = entry.active_ms,
+            .Pause => {},
+            .Finish => index.info.end = .Saved,
+            .Recovered => index.info.end = .Recovered,
+            .Full => index.info.end = .Full,
+        }
+    }
+    if index.next < count { return false }
+    if index.scanner.open().is_some() { fail .BadEntry }
+    true
+}
+
+priv fn listed(row: Row, medium: Medium, unsaved: bool) -> ListedActivity {
+    let info = row.info
+    let activity = row.activity
+    let start: Option<u64> = if info.start_utc_ms is .Some(ms) { .Some(ms / 1000) } else { .None }
+    let distance_m: Option<u64> = if info.distance_mm is .Some(mm) { .Some(mm / 1000) } else { .None }
+    ListedActivity {
+        id: activity_id(medium, activity),
+        ride: activity.ride_id(),
+        medium: medium_name(medium),
+        start,
+        duration_s: info.active_ms / 1000,
+        distance_m,
+        samples: info.samples,
+        gps: info.gps,
+        power: info.power,
+        heart: info.heart,
+        end: end_name(info.end),
+        unsaved,
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Front { Need, Ready(u64), End }
+
+priv fn front(rides: Rides, row: Option<Row>) -> Front {
+    if row is .Some(item) { return .Ready(item.info.start_utc_ms ?? 0) }
+    if exhausted(rides) { .End } else { .Need }
+}
+
+@derive(Copy)
+priv enum Merge { Read(Medium), Emit(Medium), Done }
+
+// Compare the next two rides before rounding to wire seconds. Keep each
+// journal in reverse recording order even if its clock went backwards.
+priv fn merge(internal: Front, bulk: Front) -> Merge {
+    match (internal, bulk) {
+        (_, .Need) => .Read(.Bulk),
+        (.Need, _) => .Read(.Internal),
+        (.End, .End) => .Done,
+        (.Ready(i), .Ready(b)) if i > b => .Emit(.Internal),
+        (_, .Ready(_)) => .Emit(.Bulk),
+        (.Ready(_), .End) => .Emit(.Internal),
+    }
+}
+
+priv fn listing_json(index: Index, indexing: bool) -> str {
+    "{\"indexing\":$indexing,\"activities\":[${index.rows}]}"
+}
+
+// Drop the cursor on completion or error. The companion forgets missing
+// rides only when indexing is false.
+priv fn list_step(mut pending: Option<std.Box<Index>>, session: Session, budget: u32, due: bool)
+    -> Option<str> needs { vana.fit.Source } fails { vana.fit.Error } {
+    let cursor = pending.take() ?? std.Box.new(indexer(session))
+    let index = cursor.view_of_mut()
+    // A RAM ride may have received its receipt between list requests.
+    index[0].unsaved = session.unsaved()
+    let result = step_index(mut index[0], budget)?
+    if result.is_some() { return result }
+    if due { result = .Some(listing_json(index[0], true)) }
+    pending = .Some(move cursor)
+    result
+}
+
+priv fn step_index(mut index: Index, budget: u32) -> Option<str>
+    needs { vana.fit.Source } fails { vana.fit.Error } {
+    if index.busy { fail .BadEntry }
+    let scanned = index.current.is_some()
+    if index.current is .Some((medium, activity)) {
+        let origin = if medium == .Internal { index.internal.origin } else { index.bulk.origin }
+        let done = provide { Relative(origin) } { scan(mut index, activity, budget)? }
+        if !done { return .None }
+        let row = Row { activity, info: index.info }
+        if medium == .Internal { index.internal_head = .Some(row) } else { index.card_head = .Some(row) }
+        index.current = .None
+        index.scanner = vana.record.Scanner.new()
+        index.next = 0
+        index.info = RideInfo {}
+    }
+    loop {
+        let internal = front(index.internal, index.internal_head)
+        let bulk = front(index.bulk, index.card_head)
+        match merge(internal, bulk) {
+            .Read(medium) => {
+                if scanned { return .None }
+                let next = match medium {
+                    .Internal => previous_ride(mut index.internal, budget)?,
+                    .Bulk => previous_ride(mut index.bulk, budget)?,
+                }
+                if next is .Some(activity) { index.current = .Some((medium, activity)) }
+                return .None
+            },
+            .Emit(medium) => {
+                let row = if medium == .Internal { index.internal_head.take() } else { index.card_head.take() }
+                let .Some(item) = row else { fail .BadEntry }
+                if index.rows.len() > 0 { index.rows.push(",") }
+                index.rows.push(std.json.encode(listed(item, medium, index.unsaved)))
+            },
+            .Done => return .Some(listing_json(index, false)),
+        }
+    }
+}
+
+/// Return the GET /api/activities payload. Callers check authorization first.
+pub fn Session.activities(s: Session) -> str needs { vana.fit.Source } fails { vana.fit.Error } {
+    let index = indexer(s)
+    loop {
+        if step_index(mut index, std.u32.MAX)? is .Some(json) { return json }
+    }
+}

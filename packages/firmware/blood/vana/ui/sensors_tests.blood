@@ -1,0 +1,272 @@
+namespace vana.ui
+
+priv fn sensor_labels(v: SensorView) -> Vec<TextHit> {
+    let hits = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    let pixels: [u16; 1920] = [0; 1920]
+    provide { CaptureText(hits) } {
+        for i in 0u32..40 { paint_sensors(v, false, i * 8, mut pixels[..]) }
+    }
+    unwrap_hits(move hits)
+}
+
+priv fn sensor_gallery(view: SensorView, dark: u64, light: u64) {
+    for day in [false, true] {
+        let local = gallery_home(day).local
+        let frame = provide { Text.Silent } {
+            paint_bands(8, { y, mut pixels => paint_sensors(view, day, y, mut pixels, local) })
+        }
+        assert gallery_hash(frame) == if day { light } else { dark }
+    }
+}
+
+test "Sensors matches the Rust C606 gallery and a saved roster in both looks" {
+    sensor_gallery(.{}, 0x68987598377a5a90, 0x019f7206dbd56efe)
+    let view = SensorView { count: 4 }
+    view.rows[0] = .{ kind: .Power, state: .Live, reading: .Some(249), battery: .Some(.{ status: .Good, volts_tenths: .Some(29) }) }
+    view.rows[1] = .{ kind: .Heart, state: .Live, reading: .Some(141), battery: .Some(.{ status: .Critical }) }
+    view.rows[2] = .{ kind: .Radar, state: .Searching }
+    view.rows[3] = .{ kind: .Combined, state: .WaitingForData }
+    sensor_gallery(view, 0x4e3f5457595d3109, 0x9614f1cfae6dca46)
+
+    view.count = 6
+    view.focus = 6
+    view.rows[0] = view.rows[2]
+    view.rows[1] = view.rows[3]
+    view.rows[2] = .{ kind: .Speed, state: .Live, reading: .Some(40000) }
+    view.rows[3] = .{ kind: .Cadence, state: .Live, reading: .Some(9999) }
+    sensor_gallery(view, 0xa044145b29672139, 0x67feebfc28c5efee)
+}
+
+test "Nearby matches Rust for failed and empty scans, signal strengths and a folded live meter" {
+    sensor_gallery(.{ page: .Failed }, 0xc8453669572b691d, 0xd94ab2c739277088)
+    sensor_gallery(.{ page: .Ready }, 0x3b365714a9561a18, 0x53a6eb1301a1d450)
+    let view = SensorView { page: .Searching, count: 4 }
+    view.rows[0] = .{ kind: .Power, number: 7, bars: 4 }
+    view.rows[1] = .{ kind: .Heart, number: 12, bars: 3 }
+    view.rows[2] = .{ kind: .Radar, number: 11, bars: 2 }
+    view.rows[3] = .{ kind: .Speed, number: 300, bars: 1 }
+    sensor_gallery(view, 0x4254612786cc1456, 0x3930126351b0405d)
+    view.page = .Ready
+    view.added = 1
+    view.focus = 1
+    view.rows[0].state = .Live
+    sensor_gallery(view, 0xe68f18a74bb277f1, 0x6dae9ec8ca63725f)
+}
+
+test "the saved list scrolls five rows through Add and the C606 key cues act on the focus" {
+    let v = SensorView {}
+    assert has_text(sensor_labels(v), "Add sensor")
+    assert sensor_hit(v, 120, 30) == .Some(.Back)
+    assert sensor_hit(v, 120, 31) == .None
+    assert sensor_hit(v, 0, 32) == .Some(.Select(0))
+    assert sensor_hit(v, 239, 77) == .Some(.Select(0))
+    assert sensor_hit(v, 120, 78) == .None
+    v.count = 10
+    v.focus = 10
+    assert has_text(sensor_labels(v), "Add sensor")
+    assert sensor_hit(v, 120, 32) == .Some(.Select(6))
+    assert sensor_hit(v, 120, 215) == .Some(.Select(9))
+    assert sensor_hit(v, 120, 216) == .Some(.Select(10))
+    assert sensor_hit(v, 120, 262) == .None
+    assert sensor_hit(v, 22, 280) == .Some(.Move)
+    assert sensor_hit(v, 81, 319) == .Some(.Move)
+    assert sensor_hit(v, 82, 280) == .None
+    assert sensor_hit(v, 157, 280) == .Some(.Select(10))
+    assert sensor_hit(v, 216, 319) == .Some(.Select(10))
+    assert sensor_hit(v, 217, 280) == .None
+    assert sensor_hit(v, 240, 80) == .None
+    assert sensor_hit(v, 20, 320) == .None
+}
+
+test "discovery only selects visible candidates and cues take priority over the last row" {
+    let v = SensorView { page: .Searching }
+    assert has_text(sensor_labels(v), "SEARCHING")
+    assert sensor_hit(v, 120, 80) == .None
+    assert sensor_hit(v, 120, 40) == .None
+    v.focus = 5
+    v.count = 6
+    assert sensor_hit(v, 120, 52) == .Some(.Select(1))
+    v.page = .Ready
+    assert sensor_hit(v, 120, 281) == .Some(.Select(5))
+    assert sensor_hit(v, 120, 282) == .None
+    assert sensor_hit(v, 52, 280) == .Some(.Move)
+    assert sensor_hit(v, 120, 31) == .Some(.Retry)
+    assert sensor_hit(v, 120, 50) == .Some(.Retry)
+    assert sensor_hit(v, 120, 51) == .None
+    v = .{ page: .Failed }
+    assert sensor_hit(v, 120, 80) == .None
+    assert sensor_hit(v, 200, 290) == .Some(.Retry)
+    assert sensor_hit(v, 20, 290) == .None
+    v.restart = true
+    assert sensor_hit(v, 200, 290) == .None
+    assert sensor_hit(v, 120, 40) == .None
+}
+
+test "ANT+ IDs match the Rust C606 Nearby and detail text" {
+    let view = SensorView { page: .Ready, count: 2 }
+    view.rows[0] = .{ kind: .Power, number: 65535, transmission: .Some(255), bars: 4 }
+    view.rows[1] = .{ kind: .Power, number: 65535, transmission: .Some(1), bars: 3 }
+    sensor_gallery(view, 0x20cdce7ce9e51b02, 0xf4b3703cac929e9a)
+    let pixels: [u16; 3840] = [0; 3840]
+    provide { Text.Silent } {
+        // Rust sensor_facts rows 217..233, with odd and even text advances.
+        view.page = .Detail
+        paint_sensors(view, false, 217, mut pixels[..])
+        assert gallery_hash(pixels[..]) == 0xdc3e70b9dda58203
+        view.rows[0] = .{ kind: .Heart, number: 100 }
+        paint_sensors(view, false, 217, mut pixels[..])
+        assert gallery_hash(pixels[..]) == 0x634d3b765c9e0079
+    }
+}
+
+test "sensor numbers distinguish peers and survive forget confirmation" {
+    let v = SensorView { count: 2 }
+    v.rows[0] = SensorRow { kind: .Combined, number: 65535, transmission: .Some(255), twin: true, connected: true, state: .Live }
+    v.rows[1] = SensorRow { kind: .Combined, number: 65535, transmission: .Some(5), twin: true, active: true, state: .Searching }
+    let list = sensor_labels(v)
+    assert has_text(list, "Speed/cad 65535.255") && has_text(list, "Speed/cad 65535.5")
+    assert has_text(list, "Live") && has_text(list, "Searching")
+    assert_no_duplicate_hits(list)
+    v.page = .Detail
+    assert has_text(sensor_labels(v), "FORGET")
+    v.page = .Forget
+    let confirm = sensor_labels(v)
+    assert has_text(confirm, "65535.255 · ANT+") && !has_text(confirm, "65535.5 · ANT+")
+    assert has_text(confirm, "BACK") && has_text(confirm, "FORGET")
+    assert sensor_hit(v, 120, 80) == .None
+    assert sensor_hit(v, 60, 284) == .Some(.Select(0))
+    assert sensor_hit(v, 180, 284) == .Some(.Select(1))
+}
+
+test "the selected meter shows the whole signed offset and no stale value on confirmation" {
+    let view = SensorView { page: .Detail, zero: .Done(std.i16.MIN) }
+    view.rows[0] = .{ kind: .Power, active: true, connected: true, number: 1234 }
+    let detail = sensor_labels(view)
+    assert has_text(detail, "ZERO") && has_text(detail, "Zeroed, offset -32768")
+    assert_no_duplicate_hits(detail)
+    view.page = .Forget
+    assert !has_text(sensor_labels(view), "Zeroed, offset -32768")
+}
+
+test "radar sensors show Radar label and share list, detail and forget hit behavior" {
+    let v = SensorView { count: 2 }
+    v.rows[0] = SensorRow { kind: .Radar, number: 4040, transmission: .Some(5), connected: true, state: .Live }
+    v.rows[1] = SensorRow { kind: .Heart, number: 1234, active: true }
+    let list = sensor_labels(v)
+    assert has_text(list, "Radar") && has_text(list, "Live")
+    assert_no_duplicate_hits(list)
+    assert sensor_hit(v, 120, 60) == .Some(.Select(0))
+    assert sensor_hit(v, 120, 100) == .Some(.Select(1))
+    assert sensor_hit(v, 120, 150) == .Some(.Select(2))
+    v.page = .Detail
+    let detail = sensor_labels(v)
+    assert has_text(detail, "Radar") && has_text(detail, "ID 4040.5 · ANT+") && has_text(detail, "FORGET")
+    assert !has_text(detail, "ZERO")
+    assert sensor_hit(v, 120, 190) == .None
+    assert sensor_hit(v, 180, 284) == .Some(.Select(1))
+    v.page = .Forget
+    let forget = sensor_labels(v)
+    assert has_text(forget, "Forget radar?") && has_text(forget, "BACK") && has_text(forget, "FORGET")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint_sensor_bands(v: SensorView, light: bool, mut pixels: [u16]) {
+    provide { Text.Silent } {
+        for i in 0u32..40 { paint_sensors(v, light, i * 8, mut pixels) }
+    }
+}
+
+test "sensor views fit the panel budget in either theme" {
+    assert std.mem.size_of<SensorView>() <= 128
+    let pixels: [u16; 1920] = [0; 1920]
+    let pages: [SensorPage; 7] = [.Saved, .Searching, .Ready, .Failed, .RetryFailed, .Detail, .Forget]
+    for page in pages {
+        let v = SensorView { page, count: 5 }
+        v.rows[0] = SensorRow {
+            kind: .Combined, number: 65535, transmission: .Some(255),
+            active: true, connected: true,
+            battery: .Some(.{ status: .Critical, volts_tenths: .Some(21) }),
+        }
+        paint_sensor_bands(v, false, mut pixels[..])
+        paint_sensor_bands(v, true, mut pixels[..])
+    }
+}
+
+test "saved sensor battery labels distinguish healthy, low, critical and offline states" {
+    // Check widest text fits every allocated box without clipping.
+    let kinds: [str; 7] = ["Heart rate", "Power", "Speed", "Cadence", "Speed / cadence", "Radar", "Other sensor"]
+    for kind in kinds { assert measure_str(.Label, kind) <= 132 }
+    for status in ["Waiting for data", "Type unsupported", "Radio unavailable", "RETRY IN 30s", "BATTERY CRITICAL"] {
+        assert measure_str(.Tag, status) <= 179
+    }
+    assert measure_str(.Tag, "65535.255") <= 69
+    for top_right in ["14.9V", "NEW", "GOOD", "OK"] { assert measure_str(.Tag, top_right) <= 42 }
+    // List view: connected healthy with voltage, connected low with voltage, connected critical without voltage, offline preferred.
+    let v = SensorView { count: 4 }
+    v.rows[0] = SensorRow {
+        kind: .Power, number: 1001, active: true, connected: true, state: .Live,
+        battery: .Some(SensorBattery.from_battery(.{ status: .Good, millivolts: .Some(2949) })),
+    }
+    v.rows[1] = SensorRow {
+        kind: .Heart, number: 1002, active: true, connected: true, state: .Live,
+        battery: .Some(SensorBattery.from_battery(.{ status: .Low, millivolts: .Some(2449) })),
+    }
+    v.rows[2] = SensorRow {
+        kind: .Radar, number: 1003, active: true, connected: true, state: .Live,
+        battery: .Some(SensorBattery.from_battery(.{ status: .Critical, millivolts: .None })),
+    }
+    v.rows[3] = SensorRow {
+        kind: .Speed, number: 1004, active: true, connected: false, state: .Searching,
+        battery: .Some(.{ status: .Good, volts_tenths: .Some(30) }),
+    }
+    let list = sensor_labels(v)
+    assert has_text(list, "Live · 2.9 V")
+    assert has_text(list, "Battery Low") && has_text(list, "Battery Critical")
+    assert has_text(list, "Searching") && !has_text(list, "Searching · 3.0 V")
+    assert_no_duplicate_hits(list)
+}
+
+test "sensor battery glyph renders identically in bands in light and dark themes" {
+    for light in [true, false] {
+        for page in [SensorPage.Detail, .Saved, .Ready, .Forget] {
+            let v = SensorView { page, count: 2 }
+            v.rows[0] = SensorRow {
+                kind: .Power, number: 7, active: true, connected: true, state: .Live, reading: .Some(249),
+                battery: .Some(.{ status: .Low, volts_tenths: .Some(25) }),
+            }
+            if page == .Ready {
+                v.added = 1
+                v.focus = 1
+                v.rows[1] = .{ kind: .Heart, number: 8, bars: 3 }
+            }
+            let full = Vec.filled<u16>(WIDTH.to_u64() * HEIGHT.to_u64(), 0)
+            provide { Text.Silent } { paint_sensors(v, light, 0, mut full) }
+            let bands = Vec.filled<u16>(WIDTH.to_u64() * HEIGHT.to_u64(), 0)
+            provide { Text.Silent } {
+                for i in 0..40 {
+                    paint_sensors(v, light, i.to_u32() * 8, mut bands.items.slice_mut(i * 1920, (i + 1) * 1920))
+                }
+            }
+            assert full == bands
+        }
+    }
+}
+
+test "nearby short rows never select a saved sensor and a full roster explains the limit" {
+    let v = SensorView { page: .Ready, added: 2, focus: 2, count: 4, full: true }
+    v.rows[0] = .{ kind: .Heart, number: 65535, transmission: .Some(255), twin: true, state: .WaitingForData }
+    v.rows[1] = .{ kind: .Power, number: 12345, state: .Live }
+    v.rows[2] = .{ kind: .Speed, number: 3, bars: 4 }
+    v.rows[3] = .{ kind: .Radar, number: 4, bars: 1 }
+    let labels = sensor_labels(v)
+    assert has_text(labels, "2 ADDED") && has_text(labels, "FULL - FORGET ONE")
+    assert has_text(labels, "BACK, THEN FORGET ONE")
+    assert has_text(labels, "Waiting for data") && has_text(labels, "ID 3 · ANT+")
+    assert sensor_hit(v, 120, 70).is_none() && sensor_hit(v, 120, 105).is_none()
+    assert sensor_hit(v, 120, 111).is_none()
+    assert sensor_hit(v, 120, 112) == .Some(.Select(2))
+    assert sensor_hit(v, 120, 158) == .Some(.Select(3))
+    assert sensor_hit(v, 120, 245).is_none()
+    v.not_saved = true
+    assert has_text(sensor_labels(v), "NOT SAVED")
+}

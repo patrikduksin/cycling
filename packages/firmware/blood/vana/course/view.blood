@@ -1,0 +1,129 @@
+namespace vana.course
+
+/// North up. Coordinates span 192 by 120 units with equal scale on both axes.
+@derive(Copy, Eq)
+pub struct Dot { pub x: u8 = 0, pub y: u8 = 0 }
+
+@derive(Eq)
+pub struct View {
+    pub status: Status = .Empty,
+    pub cue: Cue = .Straight,
+    pub target_m: u32 = 0,
+    pub progress_m: u32 = 0,
+    pub total_m: u32 = 0,
+    pub rider: Option<Dot> = .None,
+    pub target: Dot = .{},
+    priv points: [Dot; 256] = [Dot {}; 256],
+    priv count: u64 = 0,
+}
+
+pub fn View.line(v: View) -> [Dot] { v.points[..v.count] }
+
+@derive(Copy)
+priv struct Bounds { priv low: Point = .{}, priv high: Point = .{} }
+
+priv fn include(mut bounds: Bounds, p: Point) {
+    bounds.low.x = bounds.low.x.min(p.x)
+    bounds.low.y = bounds.low.y.min(p.y)
+    bounds.high.x = bounds.high.x.max(p.x)
+    bounds.high.y = bounds.high.y.max(p.y)
+}
+
+priv fn plot(centre: Point, scale: f32, p: Point) -> Dot {
+    Dot {
+        x: (96.5 + (p.x - centre.x) * scale).clamp(0.0, 192.0).to_u8(),
+        y: (60.5 - (p.y - centre.y) * scale).clamp(0.0, 120.0).to_u8(),
+    }
+}
+
+priv fn scaled_chord_error(a: Dot, b: Dot, p: Dot) -> i64 {
+    let dx = b.x.to_i64() - a.x.to_i64()
+    let dy = b.y.to_i64() - a.y.to_i64()
+    let x = p.x.to_i64() - a.x.to_i64()
+    let y = p.y.to_i64() - a.y.to_i64()
+    let squared = dx * dx + dy * dy
+    let along = x * dx + y * dy
+    if along <= 0 { return (x * x + y * y) * std.num.max(squared, 1) }
+    if along >= squared {
+        x -= dx
+        y -= dy
+        return (x * x + y * y) * squared
+    }
+    let cross = x * dy - y * dx
+    cross * cross
+}
+
+pub fn Course.view(course: Course) -> View {
+    if !course.loaded() { return View {} }
+    let finish = course.line[course.line.len() - 1]
+    let progress = course.matched.along
+    let view = View {
+        progress_m: progress.to_u32_sat(), total_m: finish.along.to_u32_sat(),
+    }
+    let bounds = Bounds {}
+    for v in course.line { include(mut bounds, v.at) }
+    if course.here is .Some(p) { include(mut bounds, p) }
+    let size = delta(bounds.low, bounds.high)
+    let centre = Point { x: bounds.low.x + size.x / 2.0, y: bounds.low.y + size.y / 2.0 }
+    let scale = (192.0 / size.x.max(1.0)).min(120.0 / size.y.max(1.0))
+    let line = course.line.view_of()
+    view.count = std.num.min(line.len(), view.points.len())
+    view.points[0] = plot(centre, scale, line[0].at)
+    let next = plot(centre, scale, line[1].at)
+    let start: u64 = 1
+    for i in 1..(view.count - 1) {
+        let end = 1 + i * (line.len() - 2) / (view.count - 2)
+        let best = next
+        next = plot(centre, scale, line[end].at)
+        if end > start + 1 {
+            let a = view.points[i - 1]
+            let largest = scaled_chord_error(a, next, best)
+            for v in line[start + 1..end] {
+                let p = plot(centre, scale, v.at)
+                let error = scaled_chord_error(a, next, p)
+                if error > largest {
+                    best = p
+                    largest = error
+                }
+            }
+        }
+        view.points[i] = best
+        start = end
+    }
+    view.points[view.count - 1] = next
+    let .Some(here) = course.here else {
+        view.status = if course.directions.view().matcher.phase is .Stopped { .Stopped } else { .Waiting }
+        return view
+    }
+    view.rider = .Some(plot(centre, scale, here))
+    let d = course.directions.view()
+    if d.nav.arrived_ms.is_some() {
+        view.status = .Arrived
+        view.cue = .Finish
+        view.target = next
+        return view
+    }
+    let assert .Some(guide) = nav_guidance(d.nav, d.turns.list, course.last_ms, line)
+    if guide.junction is .Some(spot) {
+        view.status = .OffCourse
+        view.target = plot(centre, scale, spot.at)
+        view.target_m = distance(spot.at, here).to_u32_sat()
+        return view
+    }
+    view.status = .Following
+    let (at, along, cue) = match guide.turn {
+        .Some((spot, glyph)) => (spot.at, spot.along_mm.to_f32() / 1000.0, glyph),
+        .None => (finish.at, finish.along, Glyph.Finish),
+    }
+    view.target = plot(centre, scale, at)
+    view.target_m = (along - progress).to_u32_sat()
+    if view.target_m <= 300 {
+        view.cue = match cue {
+            .Left | .SharpLeft => .Left,
+            .Right | .SharpRight => .Right,
+            .UTurn => .UTurn,
+            .Finish => .Finish,
+        }
+    }
+    view
+}

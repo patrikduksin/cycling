@@ -1,0 +1,102 @@
+namespace vana.transfer
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Event { Pump, Replay, Send, Expire, Wake }
+
+@derive(Copy, Eq, Hash)
+priv struct History {
+    priv events: [Event; 4] = [.Pump; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy, Eq)
+priv enum ScanKind { Read, Resume, Store, Pull }
+
+@derive(Copy)
+priv struct ScanModel { priv kind: ScanKind, priv lose_reset: bool = false }
+
+impl verify.Named<Event> for ScanModel {
+    fn action_name(_m: Self, event: Event) -> str { "$event" }
+}
+
+impl verify.Model<History, Event> for ScanModel {
+    fn init(_m: Self, mut out: Vec<History>) { out.push(.{}) }
+    fn actions(_m: Self, h: History, mut out: Vec<Event>) {
+        if h.count == h.events.len() { return }
+        for event in [Event.Pump, .Replay, .Send, .Expire, .Wake] { out.push(event) }
+    }
+    fn step(_m: Self, h: History, event: Event) -> Option<History> {
+        let next = h
+        next.events[h.count] = event
+        next.count += 1
+        .Some(next)
+    }
+    fn check(m: Self, h: History, mut broken: Vec<verify.FailureId>) {
+        let ok = if m.kind == .Pull {
+            provide { StoreDisk(.Gap), NoWrites } { check_history(h, m) }
+        } else if m.kind == .Store {
+            provide { StoreDisk(.Ready), NoWrites } { check_history(h, m) }
+        } else {
+            let fault = if m.kind == .Resume { Fault.Writing } else { Fault.None }
+            provide { PackDisk(fault), NoWrites } { check_history(h, m) }
+        }
+        if !ok { broken.push(verify.FailureId.invariant("scan", .Custom("unexpected reads or reply"))) }
+    }
+}
+
+priv fn check_history(h: History, model: ScanModel) -> bool needs { vana.card.Blocks, vana.card.Write, Reads } {
+    let (s, frame, size, total, word): (Session, Vec<u8>, u64, u32, u32) = match model.kind {
+        .Read => (selected(), request(16, 0, 9), 40, 9, 0xbf0efce6),
+        .Resume => (resumed(), request(14, 0, 9, [230u8, 252, 14, 191]), 41, 9, 0xbf0efce6),
+        .Store => (open(), request(30, 0, 0), 76, 16, 9),
+        .Pull => (open(), request(32, 0, 16, b"traces/a"), 522, 17, 0x271a0d00),
+    }
+    feed(mut s, frame)
+    let live = true
+    let reads: u32 = 0
+    let sent: u64 = 0
+    for event in h.events[..h.count] {
+        match event {
+            .Pump => {
+                if live { reads = std.num.min(total, reads + 8) }
+                s.pump(2)
+            },
+            .Replay => feed(mut s, frame),
+            .Send => {
+                if live && reads == total && sent < size {
+                    let n = if sent == 0 { 20 } else { size - sent }
+                    s.sent(n)
+                    sent += n
+                }
+            },
+            .Expire => {
+                let saved = s.operation.clone()
+                let store = s.store.clone()
+                s.expire(5002)
+                if model.lose_reset { s.operation = move saved; s.store = move store }
+                live = false
+            },
+            .Wake => {
+                for _ in 0..257 { s.push(3, 35) }
+                s.push(3, 10)
+                live = false
+            },
+        }
+    }
+    if Reads.data() != reads || s.active() != live { return false }
+    if !live || reads < total || sent == size { return s.pending().len() == 0 }
+    s.pending().len() == size - sent && std.bytes.load_u32_le(s.pending(), 36 - sent) == word
+        && (model.kind != .Resume || s.pending()[40 - sent] == 1)
+}
+
+test "only a complete, live request can publish its scan result once" {
+    for kind in [ScanKind.Read, .Resume, .Store, .Pull] {
+        let graph = verify.spec<ScanModel, History, Event>(ScanModel { kind }).try_explore(.{})
+        graph.verdict.assert_proved()
+        assert graph.space.is_exhausted() && graph.space.states_len() == 781
+        let mutant = ScanModel { kind, lose_reset: true }
+        let bad = verify.spec<ScanModel, History, Event>(mutant).try_explore(.{})
+        let assert .Violated { witness: .Trace { steps, .. }, .. } = bad.verdict
+        assert steps == [Event.Expire, .Pump]
+    }
+}

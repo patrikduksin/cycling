@@ -291,6 +291,38 @@ pub fn load_rules(budgets: &Path) -> Result<Vec<Rule>, String> {
         .collect())
 }
 
+pub fn check_blood(disassembly: &str, top: usize) -> Result<(), String> {
+    const RUN_DEVICE: &str = "blood$c606_c606.run_device$";
+    let header = disassembly.trim_start().lines().next().unwrap_or_default();
+    if !header.ends_with("file format elf32-xtensa-le") {
+        return Err("expected a native C606 Blood ELF (elf32-xtensa-le)".into());
+    }
+    let sizes = parse(disassembly)?;
+    for entry in ["app_main", "vana_run"] {
+        if !sizes.contains_key(entry) {
+            return Err(format!("missing C606 Blood entry frame {entry}"));
+        }
+    }
+    if !sizes.keys().any(|name| name.starts_with(RUN_DEVICE)) {
+        return Err(format!("missing C606 Blood entry frame {RUN_DEVICE}*"));
+    }
+
+    let rules = [
+        (format!("{RUN_DEVICE}*"), 9376 + MIN_MARGIN),
+        (CATCH_ALL.into(), 5520),
+    ]
+    .map(|(pattern, budget)| Rule { pattern, budget });
+    let frames = assess(&sizes, &rules);
+    let notes = warnings(&frames, &rules, "C606 Blood");
+    print!("{}", report(&frames, &rules, top, &notes));
+    let errors = failures(&frames, &rules, "C606 Blood");
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,6 +382,42 @@ Disassembly of section .flash.text:
   40008e:\tsub\ta8, a1, a8
   400091:\tmovsp\ta1, a8
 ";
+
+    const BLOOD: &str = "
+c606-firmware.elf:     file format elf32-xtensa-le
+420098d4 <app_main>:
+420098d4: entry a1, 64
+4208ec28 <vana_run>:
+4208ec28: entry a1, 160
+420a9dc0 <blood$c606_c606.run_device$abc>:
+420a9dc0: entry a1, 10400
+420a4e80 <blood$c606_c606.drive_abc$def>:
+420a4e80: entry a1, 96
+42110580 <blood$vana_vana.phone.serve_def$abc>:
+42110580: entry a1, 5520
+";
+
+    #[test]
+    fn blood_requires_native_entry_frames() {
+        for missing in ["elf32-xtensa-le", "app_main", "vana_run", "run_device"] {
+            let error = check_blood(&BLOOD.replace(missing, "other"), 1).unwrap_err();
+            assert!(error.contains(missing), "{error}");
+        }
+    }
+
+    #[test]
+    fn blood_checks_even_frames_outside_the_report() {
+        check_blood(BLOOD, 1).unwrap();
+        for (limit, over, expected) in [
+            ("10400", "10416", "10,416 B, budget 10,400 B"),
+            ("96", "5536", "drive_abc$def is 5,536 B, budget 5,520 B"),
+            ("5520", "5536", "serve_def$abc is 5,536 B, budget 5,520 B"),
+            ("160", "5536", "vana_run is 5,536 B, budget 5,520 B"),
+        ] {
+            let error = check_blood(&BLOOD.replace(limit, over), 1).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
 
     fn rule(pattern: &str, budget: u64) -> Rule {
         Rule {

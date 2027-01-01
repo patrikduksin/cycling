@@ -1,0 +1,140 @@
+namespace vana.phone
+
+@derive(Copy, Eq)
+pub enum PlanFile { Course, Workout }
+
+pub enum Replacement {
+    Course(Vec<u8>, Option<vana.course.Turns>),
+    Workout(std.bytes.Bytes),
+}
+
+/// Only complete requests reach these operations. The transport determines
+/// who is connected. The application determines which files it can change.
+pub service Plans {
+    fn get(file: PlanFile) -> (u16, str)
+    fn put(move plan: Replacement) -> (u16, str)
+    fn remove(file: PlanFile) -> (u16, str)
+}
+
+pub service Changed {
+    fn file() -> Option<PlanFile>
+}
+
+pub layer FromCard(writable: bool): Plans, Changed needs { vana.card.Blocks, vana.card.Write } {
+    let last: std.cell.Cell<Option<PlanFile>> = std.cell.Cell.new(.None)
+    fn file() -> Option<PlanFile> { last.get() }
+    fn get(file: PlanFile) -> (u16, str) {
+        match file { .Course => read_course(), .Workout => read_workout() }
+    }
+    fn put(move plan: Replacement) -> (u16, str) {
+        if !writable { return (503, r#"{"error":"unavailable"}"#) }
+        let (file, (status, body)) = match move plan {
+            .Course(bytes, turns) => (PlanFile.Course, put_course(bytes, move turns)),
+            .Workout(data) => (PlanFile.Workout, put_workout(data.view_of())),
+        }
+        if status == 200 { last.set(.Some(file)) }
+        (status, move body)
+    }
+    fn remove(file: PlanFile) -> (u16, str) {
+        if !writable { return (503, r#"{"error":"unavailable"}"#) }
+        let (status, body) = match file { .Course => delete_course(), .Workout => delete_workout() }
+        if status == 204 { last.set(.Some(file)) }
+        (status, move body)
+    }
+}
+
+pub layer NoPlans: Plans {
+    fn get(file: PlanFile) -> (u16, str) {
+        match file {
+            .Course => (200, empty_course("unavailable")),
+            .Workout => workouts_reply("no-volume"),
+        }
+    }
+    fn put(move _plan: Replacement) -> (u16, str) { (503, r#"{"error":"unavailable"}"#) }
+    fn remove(_file: PlanFile) -> (u16, str) { (503, r#"{"error":"unavailable"}"#) }
+}
+
+@inline(never)
+priv fn write_plan_file(name: [u8], bytes: [u8])
+    needs { vana.card.Blocks, vana.card.Write } fails { vana.card.FileError } {
+    let writer = vana.card.file_begin(name, bytes.len().to_u32())?
+    writer.write(bytes)?
+    let _ = vana.card.FileWriter.commit(move writer, std.hash.crc32(bytes))?
+}
+
+priv fn plan_file(path: str) -> Option<PlanFile> {
+    match path {
+        "/api/workouts" => .Some(.Workout),
+        "/api/course" => .Some(.Course),
+        _ => .None,
+    }
+}
+
+priv fn plan_request(method: Method, file: PlanFile) -> Work needs { Plans } {
+    let (status, body) = match method {
+        .Get => Plans.get(file),
+        .Delete => Plans.remove(file),
+        .Post | .Put => (400u16, r#"{"error":"empty"}"#),
+        _ => (405u16, ""),
+    }
+    .Text(status, move body)
+}
+
+// Consume a refused upload through its declared length so the next request
+// starts on a frame boundary. No operation can commit a prefix.
+priv enum Upload {
+    Workout(std.bytes.Bytes),
+    Course(vana.course.Gpx),
+    Join(std.bytes.Bytes),
+    Refused(u16, str),
+}
+
+@inline(never)
+priv fn begin_upload(method: Method, path: str, length: u32, denied: bool, busy: bool) -> Upload {
+    if denied { return .Refused(401, "") }
+    if busy { return .Refused(503, r#"{"error":"ride"}"#) }
+    if wifi_path(path) { return wifi_upload(method, path, length) }
+    match plan_file(path) {
+        .Some(.Workout) if length.to_u64() > vana.workout.ENCODED_MAX =>
+            .Refused(413, r#"{"error":"too_large"}"#),
+        .Some(.Workout) => .Workout(std.bytes.Bytes.with_capacity(length.to_u64())),
+        .Some(.Course) => .Course(vana.course.Gpx.with_turns()),
+        .None => .Refused(404, ""),
+    }
+}
+
+priv fn invalid_track(error: vana.course.Refusal) -> str {
+    match error {
+        .Coordinates => r#"{"error":"coordinates","detail":"a point of the track has no real latitude and longitude"}"#,
+        .Empty => r#"{"error":"no_route","detail":"the file has no track or route of two points or more"}"#,
+    }
+}
+
+@inline(never)
+priv fn append_upload(move pending: Upload, bytes: [u8]) -> Upload {
+    match move pending {
+        .Join(data) => { data.push_bytes(bytes); .Join(move data) },
+        .Workout(data) => { data.push_bytes(bytes); .Workout(move data) },
+        .Course(track) => {
+            track.feed(bytes) catch { error => return .Refused(422, invalid_track(error)) }
+            .Course(move track)
+        },
+        .Refused(status, body) => .Refused(status, move body),
+    }
+}
+
+@inline(never)
+priv fn finish_upload(move pending: Upload) -> Work needs { Plans } {
+    let (status, body) = match move pending {
+        .Join(data) => return .Control(.Network(.Join(move data))),
+        .Workout(data) => Plans.put(.Workout(move data)),
+        .Course(track) => {
+            let (bytes, turns) = vana.course.Gpx.finish_with_turns(move track) catch { error =>
+                return .Text(422, invalid_track(error))
+            }
+            Plans.put(.Course(move bytes, move turns))
+        },
+        .Refused(code, text) => (code, move text),
+    }
+    .Text(status, move body)
+}

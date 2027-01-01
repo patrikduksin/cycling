@@ -1,0 +1,77 @@
+namespace vana.course
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Approach { OutsideBeep, Threshold, Corner, Reverse, Lost }
+
+@derive(Copy, Eq, Hash)
+priv struct NavHistory {
+    priv fixes: [Approach; 4] = [.Lost; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct OncePerTurn { priv reset_on_loss: bool = false }
+
+impl verify.Named<Approach> for OncePerTurn {
+    fn action_name(_m: Self, fix: Approach) -> str { "$fix" }
+}
+
+impl verify.Model<NavHistory, Approach> for OncePerTurn {
+    fn init(_m: Self, mut out: Vec<NavHistory>) { out.push(.{}) }
+
+    fn actions(_m: Self, h: NavHistory, mut out: Vec<Approach>) {
+        if h.count == h.fixes.len() { return }
+        let choices: [Approach; 5] = [.OutsideBeep, .Threshold, .Corner, .Reverse, .Lost]
+        for choice in choices { out.push(choice) }
+    }
+
+    fn step(_m: Self, h: NavHistory, fix: Approach) -> Option<NavHistory> {
+        let next = h
+        next.fixes[h.count] = fix
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: NavHistory, mut broken: Vec<verify.FailureId>) {
+        let n = Navigator {}
+        let announced = false
+        let beeped = false
+        for i in 0..h.count {
+            let input = h.fixes[i]
+            let observed: Observed = match input {
+                .OutsideBeep => .Fix(nav_fix(469_999)),
+                .Threshold => .Fix(nav_fix(470_000)),
+                .Corner => .Fix(nav_fix(499_999)),
+                .Reverse => {
+                    let reverse = nav_fix(470_000)
+                    reverse.forward = false
+                    .Fix(reverse)
+                }
+                .Lost => .Lost,
+            }
+            if m.reset_on_loss && input == .Lost { n = Navigator {} }
+            let event = nav_step(mut n, observed, NAV_RIGHT, NAV_LINE)
+            let expected: Option<NavEvent> = match input {
+                .OutsideBeep if !announced => .Some(.TurnSoon),
+                .Threshold | .Corner if !beeped => .Some(.TurnNow),
+                _ => .None,
+            }
+            if event != expected {
+                broken.push(verify.FailureId.invariant("turn", .Custom("wrong cue")))
+                return
+            }
+            announced = announced || event.is_some()
+            beeped = beeped || event == .Some(.TurnNow)
+        }
+    }
+}
+
+test "all four-fix approaches sound each cue once across jitter, reversals and losses" {
+    let graph = verify.spec<OncePerTurn, NavHistory, Approach>(OncePerTurn {}).try_explore(.{ deadlock: false })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 781
+    let broken = OncePerTurn { reset_on_loss: true }
+    let bad = verify.spec<OncePerTurn, NavHistory, Approach>(broken).try_explore(.{ deadlock: false })
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = bad.verdict
+    assert steps.len() == 3 && steps[1] == .Lost
+}

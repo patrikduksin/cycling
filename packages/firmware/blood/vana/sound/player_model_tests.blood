@@ -1,0 +1,102 @@
+namespace vana.sound
+
+@derive(Copy, Eq, Hash)
+priv enum Input { Play, Stop, Write, Short, Stall }
+
+@derive(Copy, Eq, Hash)
+priv struct History {
+    priv steps: [Input; 5] = [.Stall; 5],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Model { priv hide_short: bool }
+
+impl verify.Model<History, Input> for Model {
+    fn init(_m: Self, mut out: Vec<History>) { out.push(History {}) }
+
+    fn actions(_m: Self, h: History, mut out: Vec<Input>) {
+        if h.count == h.steps.len() { return }
+        out.push(.Play)
+        out.push(.Stop)
+        out.push(.Write)
+        out.push(.Short)
+        out.push(.Stall)
+    }
+
+    fn step(_m: Self, h: History, input: Input) -> Option<History> {
+        if h.count == h.steps.len() { return .None }
+        let next = h
+        next.steps[h.count] = input
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: History, mut broken: Vec<verify.FailureId>) {
+        if !agrees(h, m.hide_short) {
+            broken.push(verify.FailureId.invariant("buzzer", .Custom("unsafe submission")))
+        }
+    }
+}
+
+priv fn agrees(h: History, hide_short: bool) -> bool {
+    let link = vana.companion.Link.new(0)
+    let _ = link.poll(0)
+    link.submitted(0, true)
+    let _ = link.poll(3000)
+    link.submitted(3000, true)
+    let pending: Option<u8> = .None
+    let blocked = false
+    let until: u64 = 0
+    let stopping = false
+    let now: u64 = 3000
+    for i in 0..h.count {
+        if pending == .Some(22) && now >= until {
+            pending = .None
+            blocked = true
+        }
+        let input = h.steps[i]
+        match input {
+            .Play => {
+                let allowed = !blocked && pending.is_none() && now >= until
+                if link.sound.play(22, now) != allowed { return false }
+                if allowed {
+                    pending = .Some(22)
+                    stopping = false
+                    until = now + 1000
+                }
+            },
+            .Stop => {
+                let allowed = pending != .Some(19) && !(stopping && now < until)
+                if link.sound.stop(now) != allowed { return false }
+                if allowed { pending = .Some(19) }
+            },
+            .Write | .Short => {
+                let frame = link.poll(now)
+                if frame.is_some() != pending.is_some() { return false }
+                if frame is .Some(bytes) {
+                    if pending != .Some(bytes[8]) { return false }
+                    pending = .None
+                    let short = input is .Short
+                    link.submitted(now, !short || hide_short)
+                    blocked = short
+                    stopping = !short && bytes[8] == 19
+                    until = now + (if stopping { 100 } else { 700 })
+                    if (link.sound.snapshot().state is .Failed) != short { return false }
+                }
+            },
+            .Stall => now += 950,
+        }
+        now += 50
+    }
+    true
+}
+
+test "all five-step UART histories respect guards and stop recovery, hiding short writes breaks it" {
+    let sound = verify.spec<Model, History, Input>(Model { hide_short: false }).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.is_exhausted() && sound.space.states_len() == 3906
+    let broken = verify.spec<Model, History, Input>(Model { hide_short: true }).try_explore(.{})
+    verify.breaks("short write reported as complete", broken.verdict,
+        op: .Some("buzzer"), kind: .Some(.Custom("unsafe submission"))).assert_caught()
+}

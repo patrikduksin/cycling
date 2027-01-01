@@ -1,0 +1,107 @@
+namespace vana.ui
+
+priv fn sensor_actions(view: SensorView) -> ActionBar {
+    if view.page == .Forget { .Forget } else if view.rows[0].kind == .Power { .PowerMeter } else { .Sensor }
+}
+
+priv fn sensor_detail_hit(view: SensorView, x: u32, y: u32) -> Option<SensorHit> {
+    if view.page == .Detail && y < SENSOR_HEADER { return .Some(.Back) }
+    let bar = sensor_actions(view)
+    let right = action_right(x, y, bar)?
+    let forget = if bar == .PowerMeter { !right } else { right }
+    .Some(.Select(if forget { 1 } else { 0 }))
+}
+
+priv fn sensor_title_icon(kind: SensorKind) -> (str, str) {
+    match kind {
+        .Heart => ("Heart rate", "d"),
+        .Power => ("Power meter", "e"),
+        .Speed => ("Speed sensor", "i"),
+        .Cadence => ("Cadence sensor", "a"),
+        .Combined => ("Speed/cadence", "j"),
+        .Radar => ("Radar", "f"),
+        .Other => ("Sensor", "b"),
+    }
+}
+
+priv fn draw_sensor_detail(view: SensorView, local: Option<vana.clock.Local>, theme: Theme,
+                           light: bool, band: Band, mut pixels: [u16]) needs { Text } {
+    let row = view.rows[0]
+    let (title, icon) = sensor_title_icon(row.kind)
+    if view.page == .Forget {
+        draw_forget_sensor(row, title, theme, band, mut pixels)
+    } else {
+        sensor_nav(title, false, local, theme, band, mut pixels)
+        let (state, tone) = connection(row, theme)
+        fill_disc(band, mut pixels, 120 * 4, 94 * 4, 34 * 4, tone)
+        fill_disc(band, mut pixels, 120 * 4, 94 * 4, 31 * 4, theme.raised)
+        let g = lookup_glyph(.Symbol, icon.byte(0))
+        paint_glyphs(band, mut pixels, .Symbol, (WIDTH - g.w) / 2, (94 * 2 - g.h) / 2,
+                     glance_kind_tone(row.kind, theme), icon)
+        draw_sensor_reading(row, theme, band, mut pixels)
+        let (words, ink) = if row.kind == .Power && view.zero != .Idle {
+            let ink = match view.zero {
+                .Done(_) => theme.good,
+                .Requested | .Waiting => theme.info,
+                _ => theme.warn,
+            }
+            (buf_to_str(zero_label(view.zero)), ink)
+        } else { (state, tone) }
+        draw_sensor_chips(row.battery, words, ink, theme, band, mut pixels)
+        draw_buf(band, mut pixels, .Note, 0, 217, WIDTH - 1, .Center, theme.sub, sensor_id(row))
+    }
+    action_bar(sensor_actions(view), theme, light, band, mut pixels)
+}
+
+priv fn draw_sensor_reading(row: SensorRow, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    if band.y >= 168 || band_end(band) <= 138 { return }
+    let (value, unit, ink) = sensor_value(row, theme)
+    let digits = measure_str(.Digits34, buf_to_str(value))
+    let label = measure_str(.Label, unit)
+    let gap: u32 = if label > 0 { 4 } else { 0 }
+    let left = WIDTH / 2 - (digits + gap + label) / 2
+    draw_buf(band, mut pixels, .Digits34, left, 138, digits, .Left, ink, value)
+    draw_text_raw(band, mut pixels, .Label, left + digits + gap, 149, label, .Left, theme.sub, unit)
+}
+
+priv fn draw_sensor_chips(battery: Option<SensorBattery>, words: str, ink: u16,
+                          theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    if band.y >= 207 || band_end(band) <= 177 { return }
+    let width = measure_str(.Note, words)
+    let pad: u32 = 8
+    let gap: u32 = 6
+    let dot: u32 = 8
+    let state_width = 2 * pad + dot + gap + width
+    let extra: u32 = if battery.is_some() { 35 + gap } else { 0 }
+    let left = WIDTH / 2 - (state_width + extra) / 2
+    if battery is .Some(bat) {
+        fill_rounded(band, mut pixels, left, 177, left + 35, 207, 15, theme.raised)
+        draw_sensor_battery(band, mut pixels, theme, theme.raised, left + 35 - pad, 192, bat.status)
+        left += extra
+    }
+    fill_rounded(band, mut pixels, left, 177, left + state_width, 207, 15, theme.raised)
+    fill_disc(band, mut pixels, (left + pad + dot / 2).to_i32() * 4, 192 * 4, 16, ink)
+    draw_text_raw(band, mut pixels, .Note, left + pad + dot + gap, 184, width, .Left, ink, words)
+}
+
+priv fn draw_forget_sensor(row: SensorRow, title: str, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    fill_disc(band, mut pixels, 120 * 4, 47 * 4, 23 * 4, theme.bad)
+    symbol("X", 111, 47, theme.on_tone, band, mut pixels)
+    let question = fmt_empty()
+    push_literal(mut question, "Forget ")
+    push_byte(mut question, title.byte(0) + ('a' - 'A'))
+    push_literal(mut question, title[1..])
+    push_byte(mut question, '?')
+    draw_buf(band, mut pixels, .Heading, 0, 76, WIDTH - 1, .Center, theme.text, question)
+    draw_text_raw(band, mut pixels, .Note, 0, 101, WIDTH - 1, .Center, theme.sub, "It stops reconnecting")
+    fill_rounded(band, mut pixels, 6, 127, 234, 187, 12, theme.raised)
+    fill_rect(band, mut pixels, 16, 157, 234, 158, theme.rule)
+    let maker = vana.sensors.maker(row.manufacturer)
+    let name = if maker.is_empty() { "ANT+ sensor" } else { maker }
+    let id = sensor_number(row)
+    push_literal(mut id, " · ANT+")
+    draw_text_raw(band, mut pixels, .Note, 16, 134, 208, .Left, theme.sub, "Sensor")
+    draw_text_raw(band, mut pixels, .Label, 16, 133, 208, .Right, theme.text, name)
+    draw_text_raw(band, mut pixels, .Note, 16, 164, 208, .Left, theme.sub, "ID")
+    draw_buf(band, mut pixels, .Label, 16, 163, 208, .Right, theme.text, id)
+}

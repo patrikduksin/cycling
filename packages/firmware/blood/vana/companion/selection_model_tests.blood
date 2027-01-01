@@ -1,0 +1,94 @@
+namespace vana.companion
+
+@derive(Copy, Eq, Hash)
+priv enum Handoff { Poll, Closed, WrongClose, Opened, Loss }
+
+@derive(Copy, Eq, Hash)
+priv struct HandoffTrace {
+    priv steps: [Handoff; 4] = [.Poll; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct HandoffModel { priv truncate: bool }
+
+impl verify.Model<HandoffTrace, Handoff> for HandoffModel {
+    fn init(_m: Self, mut out: Vec<HandoffTrace>) { out.push(HandoffTrace {}) }
+
+    fn actions(_m: Self, s: HandoffTrace, mut out: Vec<Handoff>) {
+        if s.count == 4 { return }
+        out.push(.Poll)
+        out.push(.Closed)
+        out.push(.WrongClose)
+        out.push(.Opened)
+        out.push(.Loss)
+    }
+
+    fn step(_m: Self, s: HandoffTrace, a: Handoff) -> Option<HandoffTrace> {
+        let next = s
+        next.steps[s.count] = a
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: HandoffTrace, mut broken: Vec<verify.FailureId>) {
+        if !handoff_agrees(s, m.truncate) {
+            broken.push(verify.FailureId.invariant("selection", .Custom("wrong radio owner")))
+        }
+    }
+}
+
+priv fn handoff_agrees(trace: HandoffTrace, truncate: bool) -> bool {
+    let link = ride_link(two_hearts())
+    let _ = transmit(mut link, 3000)
+    let _ = feed(mut link, 3001, frame(1, OPENED))
+    assert link.connected(HEART) && link.prefer(OTHER_HEART, 3002)
+    assert transmit(mut link, 3002)[11] == 1
+    let released = false
+    let sent = false
+    let live = false
+    for i in 0..trace.count {
+        let now = 3003 + i
+        match trace.steps[i] {
+            .Poll => {
+                let packet = link.poll(now)
+                if packet is .Some(bytes) {
+                    if !released || bytes[7..12] != [120, 0x34, 0x13, 5, 0] { return false }
+                    link.submitted(now, true)
+                    sent = true
+                }
+            },
+            .Closed => {
+                let _ = feed(mut link, now, frame(1, [0x17, 120, 0x34, 0x12, 5, 4, 0, 0]))
+                released = true
+            },
+            .WrongClose => {
+                let high: u8 = if truncate { 0 } else { 0x13 }
+                let _ = feed(mut link, now, frame(1, [0x17, 120, 0x34, high, 5, 4, 0, 0]))
+                sent = false
+                live = false
+            },
+            .Opened => {
+                let _ = feed(mut link, now, frame(1, OPENED))
+                live = sent
+            },
+            .Loss => {
+                link.loss(now)
+                sent = false
+                live = false
+            },
+        }
+        let page = feed(mut link, now, frame(120, [0, 0, 0, 0, 0, 0, 0, 88]))
+        if link.connected(HEART) || link.connected(OTHER_HEART) != live || page.is_some() != live { return false }
+    }
+    true
+}
+
+test "a profile page requires the old close, new command and matching acknowledgement" {
+    let sound = verify.spec<HandoffModel, HandoffTrace, Handoff>(HandoffModel { truncate: false }).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.states_len() == 781
+    let broken = verify.spec<HandoffModel, HandoffTrace, Handoff>(HandoffModel { truncate: true }).try_explore(.{})
+    verify.breaks("truncated foreign close", broken.verdict,
+        op: .Some("selection"), kind: .Some(.Custom("wrong radio owner"))).assert_caught()
+}

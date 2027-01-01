@@ -1,0 +1,43 @@
+namespace vana.app
+
+priv fn accepted(seq: Option<u32>, saved: bool) -> (u16, str) {
+    if seq is .Some(n) { return (202, "{\"seq\":$n}") }
+    if saved { return (503, r#"{"error":"radio","saved":true}"#) }
+    (503, r#"{"error":"radio"}"#)
+}
+
+priv fn invalid_join(error: vana.wifi.JoinError) -> (u16, str) {
+    match error {
+        .TooLarge => (413, r#"{"error":"too_large"}"#),
+        .Json => (400, r#"{"error":"json"}"#),
+        .Ssid => (400, r#"{"error":"ssid"}"#),
+        .Password => (400, r#"{"error":"password"}"#),
+    }
+}
+
+/// Persist only this request's credential edit. A storage failure leaves
+/// the current association and any unrelated unsaved rider edits alone.
+@inline(never)
+pub fn phone_wifi(mut wifi: vana.wifi.Client, mut journal: vana.preferences.Journal, now: u64,
+                  writable: bool, mut saved: Option<vana.preferences.Save>, op: vana.phone.Wifi) -> (u16, str)
+    needs { vana.wifi.Radio, vana.wifi.Access, vana.preferences.Reader, vana.preferences.Writer } {
+    let request: Option<vana.wifi.Network> = match op {
+        .Read => return (200, wifi.phone_status()),
+        .Join(bytes) => {
+            let config = vana.wifi.parse_join(bytes.view_of()) catch { error => return invalid_join(error) }
+            .Some(move config)
+        },
+        .Scan | .Forget => .None,
+    }
+    if wifi.busy() { return (409, r#"{"error":"busy"}"#) }
+    if op is .Scan { return accepted(wifi.phone_scan(now), false) }
+    if !writable { return (503, r#"{"error":"storage"}"#) }
+    let edit: vana.preferences.WifiEdit = match request {
+        .Some(network) => .Set(network.clone()),
+        .None => .Clear,
+    }
+    let result = journal.save(.{}, .None, edit)
+    saved = .Some(result)
+    if result != .Saved && result != .Unchanged { return (503, r#"{"error":"storage"}"#) }
+    accepted(wifi.phone_configure(now, move request), true)
+}

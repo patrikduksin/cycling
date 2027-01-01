@@ -1,0 +1,126 @@
+namespace vana.companion
+
+@derive(Copy)
+pub enum Event {
+    Button { id: u8, code: u16 },
+    Battery { percent: u8, millivolts: u16 },
+    PowerStatus { status: u8 },
+    Sensor(vana.sensors.Report),
+    Heart { bpm: u8 },
+    Radar([u8; 8]),
+    Power { watts: u16, cadence_rpm: Option<u8> },
+    Cadence(vana.sensors.Crank),
+    /// Wheel ticks are in 1/1024 s. Only ANT type 121 also carries a crank.
+    Wheel { count: u16, ticks: u16, crank: Option<vana.sensors.Crank> },
+}
+
+priv fn crank(bytes: [u8]) -> vana.sensors.Crank {
+    .{ ticks: std.bytes.load_u16_le(bytes, 0), count: std.bytes.load_u16_le(bytes, 2) }
+}
+
+priv fn report(mut rx: Receiver, group: u8, p: [u8], now: u64) -> Option<Event> {
+    let local = group == 16
+    let page = if local && p.len() >= 2 && p[0] == 0xf1 { p[1] } else { 0 }
+    let startup = page >= 1 && page <= 3
+    let scan = local && p.len() >= 2 && p[0] == 0xf3 && p[1] == 3
+    let channel = group == 1 && p.len() >= 1 && p[0] == 0x17
+    let radio = !local && group != 0 && group != 1
+    if startup || scan || channel || radio { rx.startup.activity = true }
+    if p.len() != 8 {
+        if channel { fault(mut rx, .InvalidReport, now) }
+        else if startup || scan || radio { rx.status.fault = .Some(.InvalidReport) }
+        if startup { rx.startup.latest[page.to_u64() - 1] = 0 }
+        if page == 3 { return .Some(.Sensor(.Pressure(.None))) }
+        if page == 4 { return .Some(.Sensor(.Ambient(.None))) }
+        return .None
+    }
+    if channel {
+        if index_of(p[1]) is .Some(i) {
+            let before = rx.channels[i].owns(p[1])
+            rx.channels[i].control(now, p)
+            if before != rx.channels[i].owns(p[1]) { channel_changed(mut rx, now) }
+        }
+        return .None
+    }
+    if radio {
+        let i = index_of(group)?
+        if !rx.channels[i].owns(group) { return .None }
+        heard(mut rx.channels[i], now)
+        if vana.sensors.manufacturer(group, p) is .Some(id)
+            && rx.channels[i].peer is .Some(peer) && slot_of(rx.saved, peer) is .Some(slot) {
+            rx.makers[slot] = id
+        }
+        if vana.sensors.Battery.decode_ant(group, p) is .Some(bat) {
+            note_battery(mut rx.channels[i], bat)
+        }
+    }
+    if page == 4 {
+        return .Some(.Sensor(.Ambient(.Some(std.bytes.load_u16_le(p, 6)))))
+    } else if page == 3 {
+        let value = vana.sensors.Pressure.new(std.bytes.load_u32_le(p, 4), std.bytes.load_i16_le(p, 2))
+        if value.is_some() { sample(mut rx, 2, now) }
+        else {
+            rx.startup.latest[2] = 0
+            rx.status.fault = .Some(.InvalidReport)
+        }
+        return .Some(.Sensor(.Pressure(value)))
+    } else if startup {
+        sample(mut rx, page.to_u64() - 1, now)
+    } else if scan {
+        discovery(mut rx, p, now)
+    } else if local {
+        if p[0] == 0x49 && p[1] <= 2 {
+            let raw = std.bytes.load_u16_le(p, 6)
+            if raw > 0x8000 { return .Some(.Button { id: p[1], code: raw - 0x8000 }) }
+            return .None
+        }
+        if p[0] == 0xf0 && p[1] == 2 {
+            rx.startup.power_at = .Some(now)
+            rx.startup.power_value = p[2]
+            return .Some(.PowerStatus { status: p[2] })
+        }
+        if p[0] == 0xe2 && p[1] == 2 && p[2] == 0 && p[3] == 0 && p[4] == 0xff
+            && p[5] >= 4 && p[5] <= 6 && p[6] == 0 && p[7] == 0xff {
+            reason(mut rx, p[5], now)
+        }
+    } else if group == 0 && p[0] == 0x52 {
+        let mv = std.bytes.load_u16_le(p, 4)
+        if battery(p[6], mv) is .Some(event) {
+            rx.startup.battery_at = .Some(now)
+            return .Some(event)
+        }
+        rx.status.fault = .Some(.InvalidReport)
+    } else if group == 11 && p[0] == 1 {
+        zero_answer(mut rx.zero, p, now)
+    } else if radio {
+        return ant_page(group, p)
+    }
+    .None
+}
+
+pub fn battery(percent: u8, millivolts: u16) -> Option<Event> {
+    if percent > 100 || millivolts < 2000 || millivolts > 5000 { return .None }
+    .Some(.Battery { percent, millivolts })
+}
+
+/// Decode data after channel selection. Control replies belong to the live receiver.
+pub fn ant_page(group: u8, p: [u8]) -> Option<Event> {
+    if p.len() != 8 { return .None }
+    if group == 40 {
+        return .Some(.Radar([p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]]))
+    } else if group == 120 && (p[0] & 0x7f) != 0x52 {
+        return .Some(.Heart { bpm: p[7] })
+    } else if group == 11 && p[0] == 0x10 {
+        let cadence_rpm: Option<u8> = if p[3] == 255 { .None } else { .Some(p[3]) }
+        return .Some(.Power { watts: std.bytes.load_u16_le(p, 6), cadence_rpm })
+    } else if group == 122 {
+        return .Some(.Cadence(crank(p[4..8])))
+    } else if group == 121 || group == 123 {
+        return .Some(.Wheel {
+            count: std.bytes.load_u16_le(p, 6),
+            ticks: std.bytes.load_u16_le(p, 4),
+            crank: if group == 121 { .Some(crank(p)) } else { .None },
+        })
+    }
+    .None
+}

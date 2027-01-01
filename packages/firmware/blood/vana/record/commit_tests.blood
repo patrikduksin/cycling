@@ -1,0 +1,121 @@
+namespace vana.record
+
+@derive(Copy, Eq, Hash)
+priv struct Prefix {
+    priv count: u32 = 0,
+    priv gap: bool = false,
+    priv broken: bool = false,
+}
+
+@derive(Copy, Eq, Show)
+priv enum Write { Body, PartialCommit, Corrupt, WrongSequence, WrongRide, Complete }
+
+@derive(Copy)
+priv struct Journal { priv premature_commit: bool = false }
+
+priv fn fixture(sequence: u32) -> Entry {
+    let entry = Entry { kind: .Start, ride_id: 7, sequence, active_ms: 0 }
+    match sequence {
+        0 => {},
+        1 | 4 => {
+            entry.kind = .Samples
+            entry.active_ms = if sequence == 1 { 1000 } else { 2000 }
+            entry.count = 1
+            entry.samples[0] = Sample {
+                active_ms: entry.active_ms, speed_mm_s: .Some(2000),
+                utc_ms: .Some(if sequence == 1 { 11000 } else { 17000 }),
+                lap: .Some(if sequence == 1 { .Ride } else { .Manual }),
+            }
+        },
+        2 | 3 => {
+            entry.kind = if sequence == 2 { .Pause } else { .Resume }
+            entry.active_ms = 1000
+        },
+        _ => {
+            entry.kind = .Finish
+            entry.active_ms = 2000
+        },
+    }
+    entry
+}
+
+priv fn expected(prefix: Prefix) -> Option<Recovery> {
+    let n = prefix.count
+    if n == 0 || n == 6 { return .None }
+    let at: u64 = if n == 1 { 0 } else if n < 5 { 1000 } else { 2000 }
+    .Some(.{
+        ride_id: 7, next_sequence: n, gap: prefix.gap, sampled: n >= 2,
+        summary: .{
+            phase: if n == 3 { .Paused } else { .Recording },
+            active_ms: at, distance_mm: at * 2,
+            paused_ms: if n == 5 { 5000 } else { 0 },
+            laps: if n == 5 { 1 } else { 0 },
+        },
+    })
+}
+
+impl verify.Named<Write> for Journal {
+    fn action_name(_m: Self, action: Write) -> str { "$action" }
+}
+
+impl verify.Model<Prefix, Write> for Journal {
+    fn init(_m: Self, mut out: Vec<Prefix>) { out.push(.{}) }
+
+    fn actions(_m: Self, state: Prefix, mut out: Vec<Write>) {
+        out.push(.Complete)
+        if state.count == 6 { return }
+        out.push(.Body)
+        out.push(.PartialCommit)
+        out.push(.Corrupt)
+        if state.count > 0 {
+            out.push(.WrongSequence)
+            out.push(.WrongRide)
+        }
+    }
+
+    fn step(m: Self, state: Prefix, action: Write) -> Option<Prefix> {
+        if state.count == 6 { return .Some(state) }
+        let scan = Scanner.new()
+        let bad = Prefix { broken: true }
+        for i in 0..state.count {
+            if !append(mut scan, fixture(i)) { return .Some(bad) }
+        }
+        let slot: [u8; 256] = [0; 256]
+        if state.gap && scan.accept(slot) { return .Some(bad) }
+        let entry = fixture(state.count)
+        if action == .WrongRide { entry.ride_id += 1 }
+        if action == .WrongSequence { entry.sequence += 1 }
+        if !encode(entry, mut slot) { return .Some(bad) }
+        if action != .Body || m.premature_commit {
+            if !commit(mut slot) { return .Some(bad) }
+        }
+        if action == .PartialCommit { slot[255] = 255 }
+        if action == .Corrupt { slot[16] ^= 1 }
+        let written = action == .Complete
+        let after = state
+        if written { after.count += 1 }
+        else if state.count > 0 { after.gap = true }
+        if after.count == 6 { after.gap = false }
+        after.broken = scan.accept(slot) != written || scan.open() != expected(after)
+        .Some(after)
+    }
+
+    fn check(_m: Self, state: Prefix, mut broken: Vec<verify.FailureId>) {
+        if state.broken {
+            broken.push(verify.FailureId.invariant("journal", .Custom("changed committed prefix")))
+        }
+    }
+}
+
+test "all six writes preserve recovery across cuts, damage, stale slots and retries" {
+    let graph = verify.spec<Journal, Prefix, Write>(Journal {}).try_explore(.{ deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 12
+}
+
+test "publishing before commit has a one-write counterexample" {
+    let model = Journal { premature_commit: true }
+    let graph = verify.spec<Journal, Prefix, Write>(model).try_explore(.{ deadlock: true })
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert steps.len() == 1 && steps[0] == .Body
+}

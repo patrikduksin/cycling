@@ -1,0 +1,54 @@
+namespace vana.ride
+
+@derive(Copy)
+priv struct Rules {
+    priv pause_below: u32,
+    priv resume_at: u32,
+    priv hold_ms: u64,
+    priv lost_ms: u64,
+}
+
+priv fn rules_for(source: Source) -> Rules {
+    match source {
+        .Wheel => .{ pause_below: 833, resume_at: 1250, hold_ms: 1000, lost_ms: 3000 },
+        .Gps => .{ pause_below: 1000, resume_at: 2000, hold_ms: 2000, lost_ms: 10000 },
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Hold {
+    priv source: Option<Source>,
+    priv since_ms: u64,
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Automation {
+    priv measured_by: Source = .Wheel,
+    priv hold: Option<Hold> = .None,
+}
+
+priv fn auto_ready(mut auto: Automation, now: u64, phase: Phase, motion: Motion) -> bool {
+    let source: Option<Source> = .None
+    let delay = match motion {
+        .Measured(by, speed) => {
+            auto.measured_by = by
+            source = .Some(by)
+            let rules = rules_for(by)
+            if (phase == .Recording && speed < rules.pause_below)
+                || (phase == .AutoPaused && speed >= rules.resume_at) {
+                rules.hold_ms
+            } else { 0 }
+        },
+        .Lost if phase == .AutoPaused => rules_for(auto.measured_by).lost_ms,
+        .Lost | .Unknown(_) => 0,
+    }
+    if delay == 0 {
+        auto.hold = .None
+        return false
+    }
+    if auto.hold is .Some(held) && held.source == source {
+        return now - held.since_ms >= delay
+    }
+    auto.hold = .Some(.{ source, since_ms: now })
+    false
+}

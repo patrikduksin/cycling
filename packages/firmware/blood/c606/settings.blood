@@ -1,0 +1,47 @@
+namespace c606
+
+priv fn occupied(device: Device) -> bool {
+    device.trace.saving() || device.transfer.active() || sharing(device) || device.ble.scanning() || device.wifi.holds_settings()
+        || device.link.view().gnss_status().active()
+}
+
+@inline(never)
+priv fn settle_power(mut device: Device, now: u64, writable: bool) needs { vana.preferences.Reader, vana.preferences.Writer } {
+    let access: vana.app.PowerAccess = if occupied(device) { .Busy } else if writable { .Writable } else { .ReadOnly }
+    let link = device.link.view_of_mut()
+    if device.app.settle_power(mut device.settings, mut link[0], now, access) is .Some(result) {
+        if result == .Saved { device.settings_from = .Current }
+        device.last_save = .Some(result)
+    }
+}
+
+priv fn save_settings(mut device: Device) -> vana.console.Reply
+    needs { Board, vana.preferences.Reader, vana.preferences.Writer } {
+    if device.app.intent() != .Clear { return .{ status: "READONLY", data: "unsettled erase intent" } }
+    if Board.flash_writable() != 1 { return .{ status: "READONLY", data: "unverified flash layout" } }
+    if occupied(device) || !device.app.can_save() { return .{ status: "BUSY", data: "settings locked" } }
+    let result = device.app.save(mut device.settings, device.link.view())
+    device.last_save = .Some(result)
+    if result == .Saved { device.settings_from = .Current }
+    let status = match result {
+        .Saved | .Unchanged => "OK",
+        .Invalid => "INVALID",
+        .Refused => "READONLY",
+        .ReadError | .Uncertain => "ERROR",
+    }
+    .{ status, data: "save=$result edited=${device.app.edited()}" }
+}
+
+priv fn power_command(mut device: Device, now: u64, text: str) -> vana.console.Reply {
+    let busy = occupied(device) || device.trace.busy() || (device.ports & 3) != 3
+    let link = device.link.view_of_mut()
+    device.app.power_command(mut link[0], text, now, busy)
+}
+
+priv fn wifi_command(mut device: Device, now: u64, text: str) -> vana.console.Reply
+    needs { vana.wifi.Radio, vana.wifi.Access } {
+    if !device.app.radio_ready(text, sharing(device), device.wifi, device.ble) {
+        return .{ status: "BUSY", data: "radio unavailable" }
+    }
+    device.wifi.command(text, now)
+}

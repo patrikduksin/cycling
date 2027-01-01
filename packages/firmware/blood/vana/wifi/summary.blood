@@ -1,0 +1,52 @@
+namespace vana.wifi
+
+@derive(Copy, Eq)
+pub struct Summary {
+    pub valid: u32 = 0,
+    pub open: u32 = 0,
+    pub wpa2: u32 = 0,
+    pub wpa3: u32 = 0,
+    pub other_auth: u32 = 0,
+    pub strong: u32 = 0,
+    pub medium: u32 = 0,
+    pub weak: u32 = 0,
+    pub ch1: u32 = 0,
+    pub ch6: u32 = 0,
+    pub ch11: u32 = 0,
+    pub ch_other: u32 = 0,
+}
+
+@derive(Copy, Eq)
+pub enum Auth { Open, Wpa2, Wpa3, Other }
+
+@derive(Copy)
+pub struct Observation {
+    pub channel: u8,
+    pub rssi: i32,
+    pub auth: Auth,
+}
+
+priv fn observe(mut a: Summary, ap: Observation) -> bool {
+    if ap.channel < 1 || ap.channel > 14 || ap.rssi < -127 || ap.rssi > 20 { return false }
+    a.valid += 1
+    match ap.auth {
+        .Open => { a.open += 1 },
+        .Wpa2 => { a.wpa2 += 1 },
+        .Wpa3 => { a.wpa3 += 1 },
+        .Other => { a.other_auth += 1 },
+    }
+    if ap.rssi >= -60 {
+        a.strong += 1
+    } else if ap.rssi >= -75 {
+        a.medium += 1
+    } else {
+        a.weak += 1
+    }
+    match ap.channel {
+        1 => { a.ch1 += 1 },
+        6 => { a.ch6 += 1 },
+        11 => { a.ch11 += 1 },
+        _ => { a.ch_other += 1 },
+    }
+    true
+}

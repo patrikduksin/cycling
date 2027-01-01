@@ -1,0 +1,112 @@
+namespace vana.ui
+
+pub struct Today {
+    pub focus: Start,
+    pub name: vana.workout.Name,
+    pub minutes: Option<u32>,
+    strip: [HomeBar; 24] = [HomeBar {}; 24],
+}
+
+@derive(Copy)
+priv struct HomeBar {
+    left: u8 = 0,
+    right: u8 = 0,
+    top: u8 = 0,
+    zone: u8 = 0,
+}
+
+priv const STRIP: CellRect = .{ left: 25, top: 223, right: 215, bottom: 243 }
+
+// Home draws the plan against the default profile, independent of the
+// rider's thresholds. Heart zones use the same FTP equivalents as Rust.
+priv fn home_intensity(target: vana.workout.Target) -> u32 {
+    let heart: [u32; 5] = [50, 65, 83, 98, 113]
+    let ftp = vana.workout.Profile {}.ftp_watts.to_u32()
+    let pct = match target {
+        .Free | .Cadence { .. } => 0u32,
+        .Ftp { low, high } => (low.to_u32() + high.to_u32()) / 2,
+        .Watts { low, high } => (low / 2 + high / 2).to_u32() * 100 / ftp,
+        .HeartZone(zone) => heart[std.num.clamp(zone.to_u64(), 1, 5) - 1],
+        .Lthr { low, high } => {
+            let percent = vana.workout.Profile { lthr_bpm: 100 }
+            let zone = percent.heart_zone((low / 2 + high / 2).to_u16())
+            heart[zone.to_u64() - 1]
+        },
+        .Ramp { start, .. } => start.to_u32() * 100 / ftp,
+        .FtpRamp { start, .. } => start.to_u32(),
+    }
+    min_u32(255, pct)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Today.prepare(w: vana.workout.Workout, focus: Start) -> Today {
+    let secs = w.planned_secs()
+    let today = Today {
+        focus, name: w.view().name,
+        minutes: if secs > 0 { .Some((secs + 59) / 60) } else { .None },
+    }
+    let pieces: [(u32, u32); 24] = [(0, 0); 24]
+    let (total, hardest): (u32, u32) = (0, 1)
+    for i in 0u64..24 {
+        let .Some(played) = w.played_at(i) else { break }
+        let length = match played.step.length {
+            .Time(s) => s.to_u32(),
+            .Distance(m) => min_u32(m / 7, 65535),
+            .Open => 300,
+        }
+        let pct = home_intensity(played.step.target)
+        pieces[i] = (length, pct)
+        total += length
+        hardest = max_u32(hardest, pct)
+    }
+    let percent = vana.workout.Profile { ftp_watts: 100 }
+    let width = STRIP.right - STRIP.left
+    let elapsed: u32 = 0
+    for i in 0u64..24 {
+        let (length, pct) = pieces[i]
+        if length == 0 { continue }
+        let left = STRIP.left + elapsed * width / total
+        elapsed += length
+        let right = STRIP.left + elapsed * width / total
+        let height = (STRIP.bottom - STRIP.top) * max_u32(4, pct * 14 / hardest) / 15
+        today.strip[i] = HomeBar {
+            left: left.to_u8(), right: max_u32(left + 1, right - 1).to_u8(),
+            top: (STRIP.bottom - height).to_u8(), zone: percent.power_zone(pct.to_u16()),
+        }
+    }
+    today
+}
+
+priv fn paint_today(today: Today, focused: bool, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+    if band_end(band) <= HOME_TODAY.top - 5 || band.y >= HOME_TODAY.bottom + 5 { return }
+    let fill = workout_zone(4, theme)
+    let ink = theme.on_fill
+    home_panel(HOME_TODAY, 18, focused, fill, theme, band, mut pixels)
+    home_play(35, 193, 30, ink, fill, band, mut pixels)
+    let name = today.name.as_str()
+    if band.y < 193 {
+        let width: u32 = 2 // Rust's Line::fit reserves two columns for glyph spill.
+        let end: u64 = 0
+        while end < name.len() {
+            width += lookup_glyph(.Label, name.byte(end)).advance
+            if width > 160 { break }
+            end += 1
+        }
+        draw_text_raw(band, mut pixels, .Label, 60, 174, 160, .Left, ink, name[0..end])
+    }
+    let note = "Today's workout"
+    let sub = mix565(ink, fill, 11)
+    draw_text_raw(band, mut pixels, .Note, 60, 194, 160, .Left, sub, note)
+    if today.minutes is .Some(minutes) {
+        let space = measure_str(.Note, " ")
+        let dot = 60 + measure_str(.Note, note) + space + 1
+        fill_disc(band, mut pixels, 4 * dot.to_i32(), 4 * 202, 6, sub)
+        draw_buf(band, mut pixels, .Note, dot + 2 + space, 194, 160, .Left, sub, fmt_hours_minutes(minutes / 60, minutes % 60))
+    }
+    fill_rounded(band, mut pixels, 20, 220, 220, 246, 7, ink)
+    if band_end(band) <= STRIP.top || band.y >= STRIP.bottom { return }
+    for bar in today.strip {
+        if bar.zone == 0 { continue }
+        fill_rect(band, mut pixels, bar.left.to_u32(), bar.top.to_u32(), bar.right.to_u32(), STRIP.bottom, workout_zone(bar.zone, theme))
+    }
+}

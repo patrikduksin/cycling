@@ -1,0 +1,97 @@
+namespace vana.radar
+
+test "the eight wire slots preserve side, threat, millimetres and centimetres per second" {
+    let r = Radar.new()
+    r.receive([0x30, 0x99, 0xe4, 0x81, 0xf0, 0xfd, 0x21, 0xfe], 100)
+    let s = r.snapshot(100)
+    assert s.status == .Ready && s.occupied()
+    let ranges: [u32; 4] = [3125, 6250, 96875, 196875]
+    let speeds: [u16; 4] = [304, 608, 4256, 4560]
+    let sides: [Side; 4] = [.Behind, .Right, .Left, .Reserved]
+    for i in 0..4 {
+        let assert .Some(t) = s.target(i)
+        assert t.range_mm == ranges[i] && t.closing_speed_cm_s == speeds[i]
+        assert t.side == sides[i] && t.threat == (if i % 2 == 0 { .Approach } else { .FastApproach })
+        assert s.target(i + 4).is_none()
+    }
+    assert s.target(std.u64.MAX).is_none()
+}
+
+test "unknown pages and future reports cannot extend the life of either half" {
+    let r = Radar.new()
+    r.receive([0x31, 1, 0, 1, 0, 0, 1, 0], 100)
+    r.receive([0x30, 1, 0, 2, 0, 0, 1, 0], 1000)
+    assert r.snapshot(99).status == .Unavailable
+    assert r.snapshot(2099).target(4).is_some()
+    let s = r.snapshot(2100)
+    assert s.status == .Ready && s.target(0).is_some() && s.target(4).is_none()
+    r.receive([0x50, 0, 0, 0, 0, 0, 0, 0], 2999)
+    assert r.snapshot(3000).status == .Unavailable
+}
+
+test "faults, shutdown and reserved threats cannot report an empty road" {
+    let r = Radar.new()
+    r.receive([0x30, 0, 255, 255, 255, 255, 255, 255], 0)
+    assert r.snapshot(0).status == .Ready && !r.snapshot(0).occupied()
+    r.receive([0x31, 192, 0, 0, 0, 0, 0, 0], 1)
+    assert r.snapshot(1).status == .ReservedThreat && !r.snapshot(1).occupied()
+    r.receive([0x30, 1, 0, 0, 0, 0, 1, 0], 2)
+    assert r.snapshot(2).status == .ReservedThreat && r.snapshot(2).occupied()
+    r.receive([0x57, 0, 0, 0, 0, 0, 0, 0], 3)
+    r.receive([0x01, 1, 0, 0, 0, 0, 0, 0], 4)
+    assert r.snapshot(10000).status == .Error && !r.snapshot(10000).occupied()
+    for i in 0..2 {
+        r.receive([0x30, 1, 0, 0, 0, 0, 1, 0], 10001)
+        r.receive([1, 2, 0, 0, 0, 0, 0, 255], 10001)
+        assert r.snapshot(10001).status == .Ready && r.snapshot(10001).occupied()
+        if i == 0 { r.receive([1, 1, 0, 0, 0, 0, 0, 255], 10001) }
+        else { r.receive([1, 0, 0, 0, 0, 0, 0, 254], 10001) }
+        assert r.snapshot(10001).status == .Unavailable
+    }
+}
+
+priv fn car(mm: u32, speed: u16) -> Target {
+    .{ threat: .Approach, side: .Behind, range_mm: mm, closing_speed_cm_s: speed }
+}
+
+test "proximity uses strict distance and time bands while the display includes six seconds" {
+    assert proximity(car(100000, 900)) == .Far
+    assert proximity(car(100000, 1500)) == .Near
+    assert proximity(car(100000, 2500)) == .Near
+    assert proximity(car(100000, 3000)) == .Close
+    assert proximity(car(100000, 5100)) == .Passing
+    assert proximity(car(15000, 100)) == .Close
+    assert proximity(car(30000, 100)) == .Near
+    assert proximity(car(60000, 100)) == .Far
+    assert car(40000, 100).close() && !car(40001, 100).close()
+    assert car(60000, 1000).close() && !car(60001, 1000).close()
+    assert !car(1, 0).close()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn approach() {
+    let r = Radar.new()
+    let w = Warning.new()
+    r.receive([0x30, 1, 0, 1, 0, 0, 0, 0], 0)
+    assert w.update(r.snapshot(0), 0) == .Some(.Appeared)
+    assert w.update(r.snapshot(1500), 1500).is_none() && w.due_ms().is_none()
+    r.receive([0x31, 64, 0, 0, 0, 64, 0, 16], 1500)
+    assert w.update(r.snapshot(1500), 1500) == .Some(.Near)
+    assert w.due_ms() == .Some(3000)
+    r.receive([0x31, 1, 0, 8, 0, 0, 1, 0], 1900)
+    assert w.update(r.snapshot(1900), 1900).is_none()
+    assert w.update(r.snapshot(2000), 2000).is_none()
+    assert w.update(r.snapshot(2500), 2500) == .Some(.Close)
+    r.receive([0x31, 1, 0, 4, 0, 0, 1, 0], 3000)
+    assert w.update(r.snapshot(3000), 3000) == .Some(.Passing)
+    assert w.update(r.snapshot(3500), 3500) == .Some(.Passing)
+    r.receive([0x31, 1, 0, 14, 0, 0, 1, 0], 3600)
+    assert w.update(r.snapshot(3600), 3600).is_none() && w.due_ms() == .Some(5000)
+    assert w.update(r.snapshot(4999), 4999).is_none()
+    assert w.update(r.snapshot(5000), 5000) == .Some(.Near)
+    assert w.update(r.snapshot(5600), 5600).is_none() && w.due_ms().is_none()
+    r.receive([0x30, 1, 0, 1, 0, 0, 0, 0], 5601)
+    assert w.update(r.snapshot(5601), 5601) == .Some(.Appeared)
+}
+
+test "most urgent target controls repeats until clear re-arms appearance" { approach() }

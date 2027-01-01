@@ -1,4 +1,4 @@
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, IsTerminal as _, Read as _, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
@@ -244,8 +244,9 @@ fn receive(listener: &TcpListener, token: &str, into: &Path) -> Result<Returned>
             .set_read_timeout(Some(Duration::from_secs(60)))
             .and_then(|()| stream.write_all(b"ok\n"))
             .map_err(|error| error.to_string())?;
+        // Drain the sender's final record padding before closing the pipe.
         let mut tar = Command::new("tar")
-            .args(["-xf", "-", "-C"])
+            .args(["--ignore-zeros", "-xf", "-", "-C"])
             .arg(into)
             .arg(".local")
             .stdin(Stdio::piped())
@@ -278,6 +279,19 @@ struct Plan<'a> {
 }
 
 impl Plan<'_> {
+    fn has_snapshot(&self, options: &[String]) -> Result<bool> {
+        let (checkout, sha) = (self.checkout, self.sha);
+        let probe = format!("cd ~/{checkout} && git cat-file -e {sha}^{{commit}} 2>/dev/null");
+        let code = status(
+            Command::new("ssh")
+                .arg("-n")
+                .args(options)
+                .arg(self.host)
+                .arg(probe),
+        )?;
+        Ok(code == 0)
+    }
+
     fn script(&self, marker: &str, back: &FileReturn) -> String {
         let settings: Vec<String> = std::env::vars()
             .filter(|(name, _)| {
@@ -306,6 +320,11 @@ impl Plan<'_> {
             excluded.join(" ")
         );
         let returned = back.host_script(&new_files, &format!("~/{checkout}/{worktree}/.local"));
+        let shell = if self.task == "backtrace" {
+            "."
+        } else {
+            ".#device"
+        };
         format!(
             "cd ~/{checkout} || exit 1\n\
              git cat-file -e {sha}^{{commit}} 2>/dev/null || {{ printf '%s\\n' {marker}-missing; exit 1; }}\n\
@@ -313,7 +332,7 @@ impl Plan<'_> {
              else git worktree add -q -f --detach {worktree} {sha} || exit 1; fi\n\
              cd {worktree} && rm -rf .local/remote-output && mkdir -p .local/remote-output && : > .local/.remote-stamp-{marker} || exit 1\n\
              {receive}\
-             nix develop --command env {} {}{}\n\
+             nix develop {shell} --command env {} {}{}\n\
              code=$?\n\
              {returned}\
              rm -f .local/.remote-stamp-{marker}\n\
@@ -363,6 +382,8 @@ impl Plan<'_> {
             {
                 if line.strip_suffix(b"\n") == Some(missing.as_bytes()) {
                     lacks_snapshot = true;
+                    line.clear();
+                    continue;
                 }
                 let _ = match std::str::from_utf8(&line) {
                     Ok(text) => out.write_all(
@@ -554,9 +575,14 @@ fn takes_value(flag: &str) -> bool {
     matches!(
         flag,
         "--tag"
+            | "--device"
+            | "--port"
+            | "--timeout"
+            | "--elf"
             | "--scenario"
             | "--output"
             | "--export"
+            | "--vana"
             | "--press"
             | "--setup"
             | "--scale"
@@ -566,6 +592,15 @@ fn takes_value(flag: &str) -> bool {
             | "--settle-ms"
             | "--start-utc-ms"
     )
+}
+
+fn reads_stdin(task: &str, args: &[String]) -> bool {
+    match task {
+        "ble-http" => args.iter().any(|arg| arg == "--companion"),
+        "terminal" | "backtrace" => positional(args).is_empty(),
+        "stock" => !args.iter().any(|arg| arg == "--confirm-restore"),
+        _ => false,
+    }
 }
 
 pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
@@ -594,6 +629,11 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
             return Err("the firmware build failed".into());
         }
         task = "flash-image".into();
+    }
+    if task == "screenshot" {
+        crate::ops::vana_commands(&mut crate::Args {
+            words: args.clone(),
+        })?;
     }
     let tailnet = tailnet_address()?;
     let inputs = input_files(&task, &mut args)?;
@@ -654,11 +694,9 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
     } else {
         None
     };
-    // SAFETY: isatty only inspects the descriptor.
-    let tty = unsafe { libc::isatty(0) } == 1;
-    let interactive = tty
-        && ((task == "terminal" && args.iter().all(|arg| arg.starts_with("--")))
-            || (task == "stock" && !args.iter().any(|arg| arg == "--confirm-restore")));
+    let input = reads_stdin(&task, &args);
+    let interactive =
+        input && matches!(task.as_str(), "terminal" | "stock") && std::io::stdin().is_terminal();
     let sha = snapshot(root)?;
     let me = hostname();
     let digest = hex(&Sha256::digest(
@@ -694,14 +732,8 @@ pub fn run(paths: &Paths, task: &str, args: &[String]) -> Result<ExitCode> {
         }
         Ok(())
     };
-    // An interactive run's output goes to the tty, unread here: check for the snapshot first.
-    if interactive {
-        let has = status(Command::new("ssh").args(&options).arg(&host).arg(format!(
-            "cd ~/{checkout} && git cat-file -e {sha}^{{commit}}"
-        )))?;
-        if has != 0 {
-            push()?;
-        }
+    if input && !plan.has_snapshot(&options)? {
+        push()?;
     }
     let code = match plan.run(root, &options)? {
         Some(code) => code,
@@ -729,6 +761,28 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("{name}-{}", crate::nanos()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_terminal_pipe_needs_the_snapshot_before_ssh_reads_stdin() {
+        assert!(reads_stdin("terminal", &[]));
+        let flags = ["--device", "desk", "--timeout", "4"].map(str::to_owned);
+        assert!(reads_stdin("terminal", &flags));
+        assert!(!reads_stdin("terminal", &["INFO".into()]));
+        assert!(reads_stdin("backtrace", &["--elf=dev.elf".into()]));
+        assert!(!reads_stdin("backtrace", &["one.log".into()]));
+        assert!(reads_stdin("stock", &[]));
+        assert!(!reads_stdin("stock", &["--confirm-restore".into()]));
+    }
+
+    #[test]
+    fn only_a_companion_pipe_needs_the_ble_snapshot_before_ssh_reads_stdin() {
+        let args = ["--usb-pair", "--companion", "--mtu", "23"].map(str::to_owned);
+        assert!(reads_stdin("ble-http", &args));
+        assert!(!reads_stdin(
+            "ble-http",
+            &["--usb-pair".into(), "GET".into(), "/".into()]
+        ));
     }
 
     #[test]
@@ -809,6 +863,7 @@ mod tests {
             .unwrap();
         let sent = Command::new("bash")
             .current_dir(&host)
+            .env("TAR_OPTIONS", "--blocking-factor=4096")
             .arg("-c")
             .arg(format!(
                 "code=0\n{}exit $code",
@@ -864,6 +919,27 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(args[0], ".local/x.png");
+    }
+
+    #[test]
+    fn screenshot_events_are_never_return_paths() {
+        let root = Path::new("/work/cycling");
+        let mut args = vec![
+            "--vana=ACT".to_owned(),
+            "--vana".into(),
+            "NMEA $GNRMC,...".into(),
+        ];
+        let events = args.clone();
+        assert!(
+            output_files(root, "screenshot", &mut args)
+                .unwrap()
+                .is_empty()
+        );
+        args.push("/elsewhere/frame.png".into());
+        let outputs = output_files(root, "screenshot", &mut args).unwrap();
+        assert_eq!(args[..3], events);
+        assert_eq!(outputs[0].asked, Path::new("/elsewhere/frame.png"));
+        assert_eq!(args[3], outputs[0].written);
     }
 
     #[test]

@@ -1,0 +1,376 @@
+namespace vana.course
+
+pub fn Course.step(mut course: Course, now: u64, pos: Option<vana.sensors.Position>) {
+    let fix: Option<Reading> = pos.map { move p => Reading { taken_ms: now, position: p } }
+    course.observe(now, fix, .Preview)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn follow_demo(mut course: Course) {
+    assert course.view().status == .Waiting
+    course.step(10, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
+    let route = course.view()
+    assert route.status == .Following
+    assert route.cue == .Right && route.target_m == 99
+    assert route.total_m == 700 && route.progress_m == 100
+    assert route.line().len() == 4
+    course.step(20, .Some(.{ lat_e7: 18000, lon_e7: 9000 }))
+    let second = course.view()
+    assert second.cue == .Left && second.target_m == 199
+    assert second.progress_m == 300
+    course.step(30, .Some(.{ lat_e7: 27000, lon_e7: 27000 }))
+    assert course.view().cue == .Finish
+    course.step(40, .Some(.{ lat_e7: 34000, lon_e7: 27000 }))
+    assert course.view().status == .Arrived
+    course.step(50, .None)
+    assert course.view().progress_m == 700 && course.view().status == .Arrived
+}
+
+test "course and snapshot stay below 2 KiB and guiding needs no heap" {
+    assert std.mem.size_of<Course>() + std.mem.size_of<View>() < 2048
+    let course = Course.demo()
+    follow_demo(mut course)
+}
+
+priv const VCRS: [u8; 62] = [
+    86, 67, 82, 83, 2, 34, 8, 6, 3, 0, 84, 69, 83, 84, 45, 49,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 186, 60, 220, 240, 170, 73, 107, 0, 186, 60, 220, 16, 85, 182, 148,
+    80, 0, 61, 220, 16, 85, 182, 148, 5, 196, 113, 102,
+]
+
+test "Rust VCRS v2 keeps its 311 metre length and takes the short way across the dateline" {
+    let course = Course.new()
+    assert course.view().status == .Empty
+    assert course.load(VCRS)
+    course.step(0, .Some(.{ lat_e7: -600000000, lon_e7: 1800000000 }))
+    let route = course.view()
+    assert route.total_m == 311 && route.progress_m == 55
+    assert route.cue == .Left && route.target_m == 55
+    assert course.load(VCRS) && course.view().status == .Waiting
+}
+
+test "bad CRC, truncation, foreign version, invalid name or coordinates leave guidance intact" {
+    let course = Course.demo()
+    course.step(0, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
+    let before = course.view()
+    for i in 0..VCRS.len() { assert !course.load(VCRS[..i]) }
+    for i in 0..VCRS.len() {
+        let bytes = VCRS
+        bytes[i] ^= 1
+        assert !course.load(bytes)
+    }
+    let offsets: [u64; 6] = [4, 7, 8, 10, 37, 41]
+    for i in offsets {
+        let bytes = VCRS
+        bytes[i] = if i == 37 || i == 41 { 127 } else { 255 }
+        let crc = std.hash.crc32(bytes[..58])
+        std.bytes.store_u32_le_slice(mut bytes, 58, crc)
+        assert !course.load(bytes)
+    }
+    assert course.view() == before
+}
+
+test "the first departure fixes the rejoin point and progress until return" {
+    let course = Course.demo()
+    course.step(0, .Some(.{ lat_e7: 9000, lon_e7: -5400 }))
+    course.step(5000, .Some(.{ lat_e7: 0, lon_e7: -5400 }))
+    let off = course.view()
+    assert off.status == .OffCourse && off.progress_m == 100 && off.target_m == 116
+    course.step(6000, .None)
+    assert course.view().status == .Waiting && course.view().rider.is_none()
+    course.step(7000, .Some(.{ lat_e7: 0, lon_e7: -2700 }))
+    assert course.view().status == .OffCourse
+    course.step(8000, .Some(.{ lat_e7: 0, lon_e7: -1800 }))
+    assert course.view().status == .OffCourse
+    course.step(9000, .Some(.{ lat_e7: 900, lon_e7: -1800 }))
+    assert course.view().status == .Following && course.view().progress_m == 10
+}
+
+test "Rust nav departure sequence resets on the intervening 39 m fix" {
+    let offsets: [f32; 10] = [41.0, 60.0, 80.0, 39.0, 60.0, 80.0, 90.0, 99.0, 99.0, 99.0]
+    let n = Navigator {}
+    for i in 0..offsets.len() {
+        let event = nav_step(mut n, .Fix(nav_fix(100000, i * 1000, offsets[i])), [], NAV_LINE)
+        assert (event == .Some(.OffCourse)) == (i == 9)
+    }
+}
+
+test "the turn window excludes distant and gentle bends and includes reversals" {
+    let course = start(.{ lat_e7: 0, lon_e7: 0 })
+    append(mut course, .{ lat_e7: 18000, lon_e7: 0 })
+    append(mut course, .{ lat_e7: 36000, lon_e7: 900 })
+    append(mut course, .{ lat_e7: 0, lon_e7: 0 })
+    course.step(0, .Some(.{ lat_e7: 0, lon_e7: 0 }))
+    assert course.view().cue == .Straight && course.view().target_m == 402
+    assert course.announcement(0) == .Chip(.UTurn, Distance.from_mm(400_000))
+    course.step(1000, .Some(.{ lat_e7: 18000, lon_e7: 0 }))
+    assert course.view().cue == .UTurn
+}
+
+test "live sensor expiry hides stale directions" {
+    let course = Course.demo()
+    let sensors = vana.sensors.Sensors.new()
+    sensors.feed(0, "$$GNRMC,123519.00,A,0000.054,N,00000.000,E,022.4,084.4,230394,,,A*4F\r")
+    course.step(2000, sensors.position(2000))
+    assert course.view().progress_m == 100 && course.view().cue == .Right
+    course.step(2001, sensors.position(2001))
+    assert course.view().status == .Waiting && course.view().progress_m == 100
+}
+
+priv fn course_file(count: u64, step: u32) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.with_capacity(38 + count * 8)
+    bytes.push_bytes(VCRS[..34])
+    bytes.put_u16_le(8, count.to_u16())
+    for i in 0..count {
+        let north = std.num.min(i, 1500)
+        bytes.push_u32_le(north.to_u32() * step)
+        bytes.push_u32_le((i - north).to_u32() * step)
+    }
+    let crc = std.hash.crc32(bytes)
+    bytes.push_u32_le(crc)
+    bytes
+}
+
+@budget(max_heap_allocs: 0)
+priv fn follow_long_course(mut course: Course) {
+    for i in 0u64..50 { course.step(i * 10, .None) }
+    course.step(500, .Some(.{ lat_e7: 1341000, lon_e7: 0 }))
+    let route = course.view()
+    assert route.status == .Following && route.cue == .Right && route.target_m == 100
+    assert route.progress_m == 14911 && route.total_m == 20485
+    let line = route.line()
+    assert line[0] == Dot { x: 74, y: 120 }
+    assert line[line.len() - 1] == Dot { x: 118, y: 0 }
+    assert route.target == Dot { x: 74, y: 0 }
+    assert std.slice.any(line, { p => p == route.target })
+    for i in 1i32..=10 {
+        course.step(500 + i.to_u64() * 1000, .Some(.{ lat_e7: 1341000 + i * 900, lon_e7: 0 }))
+    }
+    for i in 1i32..=537 {
+        course.step(10500 + i.to_u64() * 1000, .Some(.{ lat_e7: 1350000, lon_e7: i * 900 }))
+    }
+    assert course.view().cue == .Finish && course.view().target_m == 100
+    course.step(557500, .Some(.{ lat_e7: 1350000, lon_e7: 492300 }))
+    let arrived = course.view()
+    assert arrived.status == .Arrived && arrived.progress_m == arrived.total_m
+    assert arrived.target == line[line.len() - 1]
+}
+
+test "2048 points guide through a late turn and to the finish without heap traffic" {
+    let course = Course.new()
+    let bytes = course_file(2048, 900)
+    let before = std.perf.heap_bytes()
+    assert course.load(bytes)
+    assert std.perf.heap_bytes() - before <= 24 * 1024 + 8
+    follow_long_course(mut course)
+    assert course.load(bytes) && course.view().status == .Waiting
+    follow_long_course(mut course)
+    assert course.load(VCRS) && course.view().total_m == 311
+}
+
+test "straight preview groups keep their first dot on the 2048 point course" {
+    let course = start(.{ lat_e7: 0, lon_e7: 0 })
+    for i in 1i32..2048 {
+        let north = std.num.min(std.num.min(i, 700), 2100 - i)
+        let east = std.num.clamp(i - 700, 0, 700)
+        append(mut course, .{ lat_e7: north * 900, lon_e7: east * 900 })
+    }
+    let route = course.view()
+    let line = route.line()
+    assert line.len() == 256
+    assert line[0] == Dot { x: 36, y: 120 }
+    assert line[1] == Dot { x: 36, y: 120 }
+    assert line[2] == Dot { x: 36, y: 118 }
+    assert std.slice.any(line, { p => p == Dot { x: 36, y: 0 } })
+    assert std.slice.any(line, { p => p == Dot { x: 156, y: 0 } })
+    assert line[255] == Dot { x: 156, y: 111 }
+}
+
+test "the preview keeps a short reversal and a one-point detour" {
+    let course = start(.{ lat_e7: 0, lon_e7: 0 })
+    for i in 1i32..510 {
+        let north = if i == 2 { 100 } else { i }
+        let east = if i == 4 { 85 } else { 0 }
+        append(mut course, .{ lat_e7: north * 900, lon_e7: east * 900 })
+    }
+    let route = course.view()
+    assert route.line()[1] == Dot { x: 86, y: 96 }
+    assert route.line()[2] == Dot { x: 106, y: 119 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn reject(mut course: Course, bytes: [u8]) {
+    assert !course.load(bytes)
+}
+
+test "invalid replacements keep a live course without allocating" {
+    let course = Course.new()
+    let bytes = course_file(2048, 900)
+    assert course.load(bytes)
+    course.step(0, .Some(.{ lat_e7: 1341000, lon_e7: 0 }))
+    let before = course.view()
+    reject(mut course, course_file(2049, 900))
+    reject(mut course, course_file(2048, 0))
+    reject(mut course, course_file(1, 900))
+    let end = bytes.len() - 4
+    reject(mut course, bytes.view_of()[..end + 3])
+    bytes.put_u32_le(end - 4, 1800000001)
+    reject(mut course, bytes)
+    let crc = std.hash.crc32(bytes.view_of()[..end])
+    bytes.put_u32_le(end, crc)
+    reject(mut course, bytes)
+    assert course.view() == before
+}
+
+test "repeated positions keep the last distinct leg" {
+    let course = Course.new()
+    let bytes = course_file(2048, 0)
+    let end = bytes.len() - 4
+    bytes.put_u32_le(end - 4, 9000)
+    let crc = std.hash.crc32(bytes.view_of()[..end])
+    bytes.put_u32_le(end, crc)
+    let before = std.perf.heap_bytes()
+    assert course.load(bytes)
+    assert std.perf.heap_bytes() - before <= 32
+    assert course.view().line().len() == 2 && course.view().total_m == 100
+    course.step(0, .Some(.{ lat_e7: 0, lon_e7: 9000 }))
+    assert course.view().status == .Arrived
+}
+
+test "distances above the Rust u32 metre limit saturate" {
+    let course = Course.new()
+    let bytes = course_file(2048, 0)
+    for i in 0..1024 { bytes.put_u32_le(46 + i * 16, 1800000000) }
+    let end = bytes.len() - 4
+    let crc = std.hash.crc32(bytes.view_of()[..end])
+    bytes.put_u32_le(end, crc)
+    assert course.load(bytes) && course.view().total_m == std.u32.MAX
+}
+
+priv const BESIDE_START: vana.sensors.Position = .{ lat_e7: 0, lon_e7: 500 }
+
+priv fn square() -> Course {
+    let origin = vana.sensors.Position { lat_e7: 0, lon_e7: 0 }
+    let course = start(origin)
+    append(mut course, .{ lat_e7: 18000, lon_e7: 0 })
+    append(mut course, .{ lat_e7: 18000, lon_e7: 18000 })
+    append(mut course, .{ lat_e7: 0, lon_e7: 18000 })
+    append(mut course, origin)
+    course
+}
+
+test "the same fix beside a loop start means departure and later arrival" {
+    let course = square()
+    course.step(0, .Some(BESIDE_START))
+    let preview = course.view()
+    assert preview.status == .Following && preview.progress_m == 0 && preview.cue == .Right
+    course.step(1000, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
+    assert course.view().progress_m == 100
+    course.step(2000, .None)
+    course.step(9000, .Some(.{ lat_e7: 9000, lon_e7: 18000 }))
+    course.step(10000, .Some(.{ lat_e7: 0, lon_e7: 9000 }))
+    assert course.view().progress_m == 700
+    course.step(11000, .None)
+    course.step(20000, .Some(BESIDE_START))
+    let finish = course.view()
+    assert finish.status == .Arrived && finish.progress_m == 800
+}
+
+test "a close parallel return road cannot take over the outward leg" {
+    let course = start(.{ lat_e7: 0, lon_e7: 0 })
+    append(mut course, .{ lat_e7: 225000, lon_e7: 0 })
+    append(mut course, .{ lat_e7: 225000, lon_e7: 400 })
+    append(mut course, .{ lat_e7: 0, lon_e7: 400 })
+    course.step(0, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
+    course.step(1000, .Some(.{ lat_e7: 9500, lon_e7: 400 }))
+    assert course.view().progress_m == 105
+}
+
+test "reversing at the end of a shared road follows its return pass" {
+    let course = start(.{ lat_e7: 0, lon_e7: 0 })
+    append(mut course, .{ lat_e7: 18000, lon_e7: 0 })
+    append(mut course, .{ lat_e7: 0, lon_e7: 0 })
+    course.step(0, .Some(.{ lat_e7: 0, lon_e7: 0 }))
+    assert course.view().cue == .UTurn
+    course.step(1000, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
+    assert course.view().progress_m == 100
+    course.step(2000, .Some(.{ lat_e7: 18000, lon_e7: 0 }))
+    for i in 1i32..=5 {
+        course.step(2000 + i.to_u64() * 200, .Some(.{ lat_e7: 18000 - 1800 * i, lon_e7: 0 }))
+    }
+    assert course.view().progress_m == 300 && course.view().cue == .Finish
+    course.step(4000, .Some(.{ lat_e7: 0, lon_e7: 0 }))
+    assert course.view().status == .Arrived
+}
+
+test "riding against the route delays rejoining" {
+    let course = Course.demo()
+    course.step(0, .Some(.{ lat_e7: 9000, lon_e7: -4500 }))
+    course.step(5000, .Some(.{ lat_e7: 9000, lon_e7: -4500 }))
+    course.step(6000, .Some(.{ lat_e7: 8000, lon_e7: -1800 }))
+    course.step(6100, .Some(.{ lat_e7: 8000, lon_e7: -1800 }))
+    assert course.view().status == .OffCourse
+    course.step(7000, .Some(.{ lat_e7: 9000, lon_e7: -1800 }))
+    assert course.view().status == .Following
+}
+
+test "ride signs follow confirmed departure, fix loss, rejoin and a minute of arrival" {
+    let course = Course.demo()
+    assert course.announcement(0) == .None
+    let away = vana.sensors.Position { lat_e7: 9000, lon_e7: -5400 }
+    course.step(0, .Some(away))
+    course.step(4999, .Some(away))
+    assert course.announcement(4999) == .Chip(.Right, Distance.from_mm(190_000))
+    course.step(5000, .Some(away))
+    assert course.announcement(5000) == .OffCourse(Distance.from_mm(60_000))
+    course.step(6000, .None)
+    assert course.announcement(6000) == .None
+    course.step(6900, .Some(.{ lat_e7: 8100, lon_e7: 0 }))
+    course.step(7000, .Some(.{ lat_e7: 9000, lon_e7: 0 }))
+    assert course.announcement(7000) == .Turn(.Right, Distance.from_mm(90_000))
+    course.step(7500, .Some(.{ lat_e7: 18000, lon_e7: 27000 }))
+    course.step(8000, .Some(.{ lat_e7: 36000, lon_e7: 27000 }))
+    course.step(9000, .None)
+    assert course.announcement(67999) == .Arrived
+    assert course.announcement(68000) == .None
+    assert course.view().status == .Arrived
+}
+
+test "map vertices use the ride frame without changing course guidance" {
+    let route = Course.demo()
+    let place = route.place((18000, 27000), M_PER_E7)
+    assert route.vertex(place, 2) == .Some((0.0, 0.0))
+    let assert .Some((x, y)) = route.vertex(place, 0)
+    assert x < -300.0 && x > -301.0 && y < -200.0 && y > -201.0
+    assert route.vertex(place, 4).is_none()
+    follow_demo(mut route)
+}
+
+test "a course crossing the dateline stays near the rider" {
+    let route = start(.{ lat_e7: 0, lon_e7: 1799999000 })
+    append(mut route, .{ lat_e7: 0, lon_e7: -1799999000 })
+    let place = route.place((0, -1800000000), M_PER_E7)
+    let assert .Some((west, _)) = route.vertex(place, 0)
+    let assert .Some((east, _)) = route.vertex(place, 1)
+    assert west < -11.0 && west > -12.0 && east > 11.0 && east < 12.0
+}
+
+test "letting go clears pending directions and keeps the course for a new ride" {
+    let course = Course.demo()
+    assert !course.stop_following()
+    let fix = vana.sensors.Position { lat_e7: 9000, lon_e7: 0 }
+    course.step(10, .Some(fix))
+    let turns = course.turns()
+    assert course.announcement(10) != .None && course.stop_following()
+    assert !course.stop_following() && course.take_event().is_none()
+    for event in [NavEvent.Following, .TurnSoon, .TurnNow, .OffCourse, .StillOff, .OnCourse, .Arrived] {
+        assert !course.still_due(event, 10)
+    }
+    course.step(20, .Some(.{ lat_e7: 11000, lon_e7: 0 }))
+    assert course.view().status == .Stopped && course.view().line().len() == 4 && course.turns() == turns
+    assert course.announcement(20) == .None && course.take_event().is_none()
+    course.restart()
+    course.step(30, .Some(fix))
+    assert course.following() && course.announcement(30) != .None
+}

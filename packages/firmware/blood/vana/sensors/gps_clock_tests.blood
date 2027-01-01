@@ -1,0 +1,38 @@
+namespace vana.sensors
+
+test "RMC clock years are 2026 through 2079 and the fix is independent of the date" {
+    for date in ["311225", "060180", "230394", "311299"] {
+        let s = Sensors.new()
+        sentence(mut s, 0, "GNRMC,000000,A,0000.000,N,00000.000,E,1,,$date")
+        assert s.position(0) == .Some(Position { lat_e7: 0, lon_e7: 0 })
+        assert s.utc().is_none()
+    }
+    let s = Sensors.new()
+    sentence(mut s, 0, "GNRMC,000000,A,0000.000,N,00000.000,E,1,,010126")
+    assert s.utc() == .Some((0, 1767225600000))
+    sentence(mut s, 1, "GNRMC,235959.999,A,0000.000,N,00000.000,E,1,,311279")
+    assert s.utc() == .Some((1, 3471292799999))
+}
+
+test "a receiver advances immediately but needs three confirmations even for exactly one second behind" {
+    let s = Sensors.new()
+    sentence(mut s, 0, "GNRMC,000000,A,0000.000,N,00000.000,E,1,,010127")
+    sentence(mut s, 1000, "GNRMC,000001.500,A,0000.000,N,00000.000,E,1,,010127")
+    assert s.utc() == .Some((1000, 1798761601500))
+    sentence(mut s, 2000, "GNRMC,000001.500,A,0000.000,N,00000.000,E,1,,010127")
+    sentence(mut s, 2500, "GNRMC,000002.000,A,0000.000,N,00000.000,E,1,,010127")
+    assert s.utc() == .Some((2500, 1798761603000))
+    sentence(mut s, 3000, "GNRMC,000002.500,A,0000.000,N,00000.000,E,1,,010127")
+    assert s.utc() == .Some((3000, 1798761602500))
+}
+
+test "no-fix sentences clear position without discarding the receiver clock" {
+    let s = Sensors.new()
+    sentence(mut s, 0, "GNRMC,000020,A,0000.000,N,00000.000,E,1,,010127")
+    sentence(mut s, 100, "GNRMC,000021,V,,,,,,,010127,,,N")
+    assert s.position(100).is_none() && s.utc() == .Some((0, 1798761620000))
+    sentence(mut s, 200, "GNGGA,000022,,,,,0,00,,,M,,M,,")
+    assert s.position(200).is_none() && s.utc() == .Some((0, 1798761620000))
+    sentence(mut s, 300, "GNRMC,000010,A,0000.000,N,00000.000,E,1,,010127")
+    assert s.utc() == .Some((300, 1798761620300))
+}

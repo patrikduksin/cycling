@@ -1,0 +1,136 @@
+namespace vana.card
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Error { Io, Foreign, Corrupt, Range }
+
+/// A successful read fills exactly one 512-byte sector of the owned region.
+pub service Blocks {
+    fn sectors() -> u32;
+    fn read(sector: u32, mut out: [u8]) fails { Error };
+}
+
+@derive(Copy, Eq)
+priv struct Extent {
+    priv start: u32,
+    priv sectors: u32,
+}
+
+priv fn sealed(b: [u8]) -> bool {
+    std.bytes.load_u32_le(b, 508) == std.hash.crc32(b[0..508])
+}
+
+priv fn zero(b: [u8]) -> bool { std.slice.all(b, { byte => byte == 0 }) }
+
+@derive(Copy)
+pub struct Volume {
+    pub name: [u8; 8] = [0; 8],
+    pub start: u32 = 0,
+    pub sectors: u32 = 0,
+}
+
+pub struct Table {
+    pub generation: u64,
+    pub planned: u64,
+    pub unallocated: u64,
+    pub count: u64,
+    pub entries: [Volume; 8] = [Volume {}; 8],
+    priv rides: Option<Extent> = .None,
+    priv files: Option<Extent> = .None,
+    priv store: Option<Extent> = .None,
+    priv terrain: Option<Extent> = .None,
+}
+
+priv fn table(b: [u8], size_in_sectors: u64) -> Option<Table> fails { Error } {
+    if b[0..15] != b"CYCLING-VOLUMES" || b[15] != 0 || !sealed(b) { return .None }
+    let count = std.bytes.load_u16_le(b, 18).to_u64()
+    if std.bytes.load_u16_le(b, 16) != 2 || std.bytes.load_u32_le(b, 20) != 512
+        || count > 8 || !zero(b[40..64]) || !zero(b[64 + count * 32..508]) { fail .Foreign }
+
+    let result = Table {
+        generation: std.bytes.load_u64_le(b, 24), planned: std.bytes.load_u64_le(b, 32),
+        count, unallocated: size_in_sectors - 2,
+    }
+    let end: u64 = 2
+    for i in 0..count {
+        let at = 64 + i * 32
+        let name = b[at..at + 8]
+        let start = std.bytes.load_u64_le(b, at + 16)
+        let size = std.bytes.load_u64_le(b, at + 24)
+        if name[0] == 0 || !zero(b[at + 8..at + 16]) || start < end
+            || start >= size_in_sectors || size == 0 || size > size_in_sectors - start { fail .Foreign }
+        for j in 0..i {
+            if name == b[64 + j * 32..72 + j * 32] { fail .Foreign }
+        }
+        end = start + size
+        result.unallocated = size_in_sectors - end
+        let _ = std.slice.copy_bytes(mut result.entries[i].name, name)
+        result.entries[i].start = start.to_u32()
+        result.entries[i].sectors = size.to_u32()
+        let extent = Extent { start: start.to_u32(), sectors: size.to_u32() }
+        if name[0..5] == b"RIDES" && zero(name[5..8]) {
+            result.rides = .Some(extent)
+        } else if name[0..5] == b"FILES" && zero(name[5..8]) {
+            result.files = .Some(extent)
+        } else if name[0..5] == b"STORE" && zero(name[5..8]) {
+            result.store = .Some(extent)
+        } else if name[0..7] == b"TERRAIN" && name[7] == 0 {
+            result.terrain = .Some(extent)
+        }
+    }
+    .Some(result)
+}
+
+// Rust inspection prefers A on a tie. Mounts still reject split replicas.
+priv fn selected_table(mode: Option<MountMode>)
+    -> Option<Table> needs { Blocks } fails { Error } {
+    let size_in_sectors = Blocks.sectors().to_u64()
+    if size_in_sectors < 2 { fail .Range }
+    let a: [u8; 512] = [0; 512]
+    let b: [u8; 512] = [0; 512]
+    Blocks.read(0, mut a)?
+    Blocks.read(1, mut b)?
+    let first = table(a, size_in_sectors)?
+    let second = table(b, size_in_sectors)?
+    if mode == .Some(.Append) && (a != b || std.bytes.load_u64_le(a, 24) == 0
+        || std.bytes.load_u64_le(a, 32) != size_in_sectors) { fail .Corrupt }
+    match (first, second) {
+        (.Some(x), .Some(y)) => {
+            if mode.is_some() && x.generation == y.generation && a != b { fail .Corrupt }
+            if y.generation > x.generation { .Some(move y) } else { .Some(move x) }
+        },
+        (.None, other) => other,
+        (other, .None) => other,
+    }
+}
+
+priv fn volumes(mode: MountMode) -> Table needs { Blocks } fails { Error } {
+    let .Some(layout) = selected_table(.Some(mode))? else { fail .Corrupt }
+    layout
+}
+
+pub enum Layout { Blank, Lost, Foreign, Volumes(Table) }
+
+pub fn layout() -> Layout needs { Blocks } fails { Error } {
+    let selected = selected_table(.None) catch {
+        Error.Foreign => return .Foreign,
+        e => fail e,
+    }
+    let size = Blocks.sectors().to_u64()
+    let .Some(t) = selected else {
+        let b: [u8; 512] = [0; 512]
+        // Rust plans RIDES at the 1 MiB boundary if all three fixed volumes fit.
+        let first: u32 = if size >= 2048 * (1 + 1024 + 256 + 1280) { 2048 } else { 2 }
+        for sector in first.to_u64()..std.num.min(size, first.to_u64() + 2) {
+            Blocks.read(sector.to_u32(), mut b)?
+            if b[..4] == b"SLOG" && b[4] == 1 && sealed(b) { return .Lost }
+        }
+        return .Blank
+    }
+    .Volumes(t)
+}
+
+priv fn volume(mode: MountMode) -> Extent needs { Blocks } fails { Error } {
+    let .Some(rides) = volumes(mode)?.rides else { fail .Foreign }
+    if rides.sectors <= DATA { fail .Foreign }
+    rides
+}

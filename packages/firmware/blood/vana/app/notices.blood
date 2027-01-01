@@ -1,0 +1,130 @@
+namespace vana.app
+
+priv const AUTO_RESUME_MS: u64 = 3000
+priv const TOAST_MS: u64 = 2000
+priv const NO_SPEED_NOTE_MS: u64 = 8000
+priv const LOW_STORAGE_S: u32 = 60 * 60
+
+@derive(Eq)
+priv struct NoticeStep {
+    before: vana.ride.Summary,
+    after: vana.ride.Summary,
+    mark: Option<vana.ride.Mark>,
+    action: vana.ride.Action,
+    power_w: Option<u16>,
+    workout_lap: bool,
+}
+
+@derive(Eq)
+priv struct Notices {
+    announcement: Announcement = .Quiet,
+    lap_start_ms: u64 = 0,
+    lap_energy_mj: u64 = 0,
+    lap_power_ms: u64 = 0,
+    lap_at_ms: u64 = 0,
+    lap_time_secs: u32 = 0,
+    lap_number: u16 = 0,
+    lap_power_w: u16 = 0,
+    lap_has_power: bool = false,
+    minutes_left: Option<u8> = .None,
+}
+
+@derive(Copy, Eq)
+priv enum Announcement { Boot, Quiet, AutoResume(u64), Shown(u64, vana.ui.Transition) }
+
+priv fn boot_announcement(app: App, now: u64) -> Announcement {
+    if app.notices.announcement != .Boot || app.reveal != .Done { return app.notices.announcement }
+    let recovered = app.summary().phase == .Paused
+        || (app.startup() is .Some(card) && card.recovered.is_some())
+        || (app.internal() is .Some(flash) && flash.recovered.is_some())
+    if recovered { .Shown(now, .Recovered) } else { .Quiet }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn update_notices(mut n: Notices, now: u64, step: NoticeStep, journal: Journal) needs { Storage } {
+    match step.mark {
+        .Some(.Start) => n = Notices { announcement: .Shown(now, .Recording) },
+        .Some(.Resume) => n.announcement = if step.action == .Tick { .AutoResume(now) } else { .Shown(now, .Resumed) },
+        .Some(.Finish) => n = Notices {},
+        _ if step.before.phase != step.after.phase => n.announcement = .Quiet,
+        _ => {},
+    }
+    if step.after.phase == .Home || step.after.phase == .Done { return }
+    if step.mark.is_some() {
+        let free = Storage.capacity(journal).saturating_sub(journal.used())
+        let left = journal.writer.remaining_secs(free)
+        n.minutes_left = if left < LOW_STORAGE_S { .Some((left / 60).to_u8()) } else { .None }
+    }
+    if step.before.phase == .Recording {
+        let delta_ms = step.after.active_ms.saturating_sub(step.before.active_ms)
+        if delta_ms > 0 && step.power_w is .Some(watts) {
+            n.lap_energy_mj = n.lap_energy_mj.saturating_add(watts.to_u64() * delta_ms)
+            n.lap_power_ms = n.lap_power_ms.saturating_add(delta_ms)
+        }
+    }
+    if step.after.laps > step.before.laps {
+        let time_ms = step.after.active_ms.saturating_sub(n.lap_start_ms)
+        let time_secs = std.num.min(time_ms / 1000, std.u32.MAX.to_u64()).to_u32()
+        let has_power = n.lap_power_ms != 0
+        let avg_power = if has_power {
+            std.num.min((n.lap_energy_mj + n.lap_power_ms / 2) / n.lap_power_ms, std.u16.MAX.to_u64()).to_u16()
+        } else { 0u16 }
+        n.lap_start_ms = step.after.active_ms
+        n.lap_energy_mj = 0
+        n.lap_power_ms = 0
+        if !step.workout_lap {
+            n.lap_number = std.num.min(step.after.laps, std.u16.MAX.to_u32()).to_u16()
+            n.lap_time_secs = time_secs
+            n.lap_power_w = avg_power
+            n.lap_has_power = has_power
+            n.lap_at_ms = now
+        }
+    }
+    if step.after.phase == .Confirm {
+        n.lap_number = 0
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn current_notice(n: Notices, now: u64, phase: vana.ride.Phase) -> Option<vana.ui.Notice> {
+    if n.lap_number != 0 && now.saturating_sub(n.lap_at_ms) < TOAST_MS
+        && (phase == .Recording || phase == .Paused || phase == .AutoPaused) {
+        return .Some(.Lap(vana.ui.LapNotice {
+            number: n.lap_number,
+            time_secs: n.lap_time_secs,
+            avg_power: if n.lap_has_power { .Some(n.lap_power_w) } else { .None },
+        }))
+    }
+    if n.announcement is .AutoResume(at) && now.saturating_sub(at) <= AUTO_RESUME_MS {
+        return .Some(.AutoResume)
+    }
+    .None
+}
+
+pub fn App.notice(app: App) -> Option<vana.ui.Notice> {
+    if current_notice(app.notices, app.last_ms, app.summary().phase) is .Some(notice) {
+        return .Some(notice)
+    }
+    if app.controls.feedback is .Some((at, notice)) {
+        let duration = if notice is .FollowingCourse | .WheelSet(_) { 2 * TOAST_MS } else { TOAST_MS }
+        if app.last_ms.saturating_sub(at) < duration { return .Some(notice) }
+    }
+    if app.alert().is_some() || app.battery_status(app.last_ms).news.is_some() { return .None }
+    if boot_announcement(app, app.last_ms) is .Shown(at, change) && app.last_ms.saturating_sub(at) < TOAST_MS
+        && (app.error().is_none() || change == .StorageNotReady) {
+        return .Some(.Transition(change))
+    }
+    let ride = app.summary()
+    if !ride_visible(app, ride.phase) { return .None }
+    if app.error() is .Some(error) {
+        return .Some(if error == .Full { .StorageFull } else { .StorageError })
+    }
+    if app.notices.minutes_left is .Some(minutes) { return .Some(.RecordingLeft(minutes)) }
+    if app.startup().is_some() && app.holds_unsynced() { return .Some(.NotSaved) }
+    if app.on_internal() && app.startup() is .Some(boot) && boot.fallback.is_some() {
+        return .Some(.Internal)
+    }
+    if ride.phase != .Recording { return .None }
+    if ride.active_ms < NO_SPEED_NOTE_MS && !(app.motion() is .Measured(_, _)) { return .Some(.NoSpeed) }
+    .None
+}

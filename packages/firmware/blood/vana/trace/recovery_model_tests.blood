@@ -1,0 +1,80 @@
+namespace vana.card
+
+@derive(Copy, Eq, Hash)
+priv enum RecoveryStage { Saving(u32), End, Unsafe }
+
+@derive(Copy)
+priv struct RecoveryCuts { priv assume_rollback: bool = false }
+
+// Reset after every sector, including the link that publishes an empty
+// chunk. A torn metadata copy may prevent STORE from reopening for writes.
+priv fn recovery_cut(m: RecoveryCuts, after: u32, cut: Cut) -> RecoveryStage
+    needs { Blocks, Write, PackDiskCtl, vana.trace.Memory, vana.trace.Retained, vana.trace.Sink, vana.trace.Spool }
+    fails { Error } {
+    let c = staged_trace(600)
+    let bytes = flight_bytes(600)
+    let r = vana.trace.Recovery.new(c)
+    let drain = vana.trace.Drain.new()
+    let start = PackDiskCtl.writes()
+    PackDiskCtl.interrupt(after, cut)
+    for _ in 0..500 {
+        let result = try r.step(mut drain)
+        let writes = PackDiskCtl.writes() - start
+        if writes <= after {
+            if result? { continue }
+            return .Unsafe
+        }
+        if writes != after + 1 || result.is_ok() != (cut == .Clean) { return .Unsafe }
+        if vana.trace.Retained.cursor() != c { return .Unsafe }
+        let .Some(saved) = trace_contents(NEW_TRACE)? else { return .Unsafe }
+        if saved.len() > bytes.len() || saved.view_of() != bytes[..saved.len()] { return .Unsafe }
+        if saved.len() != 35 && saved.len() != 521 && saved.len() != bytes.len() { return .Unsafe }
+        if m.assume_rollback && result.is_err() && saved.len() != 35 + r.salvaged() { return .Unsafe }
+        let before = PackDiskCtl.writes()
+        let retry = try recover_tail(c)
+        let .Some(final) = trace_contents(NEW_TRACE)? else { return .Unsafe }
+        if retry is .Ok(n) {
+            if final != bytes || n != bytes.len() - saved.len() { return .Unsafe }
+            if saved == bytes && PackDiskCtl.writes() != before { return .Unsafe }
+        } else if cut != .Torn || final != saved || PackDiskCtl.writes() != before { return .Unsafe }
+        if cut == .Clean && result is .Ok(true) { return .Saving(writes) }
+        return .End
+    }
+    .Unsafe
+}
+
+impl verify.Named<Cut> for RecoveryCuts {
+    fn action_name(_m: Self, cut: Cut) -> str { "$cut" }
+}
+
+impl verify.Model<RecoveryStage, Cut> for RecoveryCuts {
+    fn init(_m: Self, mut out: Vec<RecoveryStage>) { out.push(.Saving(0)) }
+
+    fn actions(_m: Self, stage: RecoveryStage, mut out: Vec<Cut>) {
+        if stage is .Saving(_) {
+            for cut in [Cut.Clean, .Cancel, .Torn, .LostReply, .BadReadback] { out.push(cut) }
+        }
+    }
+
+    fn step(m: Self, stage: RecoveryStage, cut: Cut) -> Option<RecoveryStage> {
+        let .Saving(after) = stage else { return .None }
+        provide { PackMem(trace_disk(false)), vana.trace.Buffer(0, false), vana.trace.Ram(8192), vana.trace.Spooling } {
+            .Some(recovery_cut(m, after, cut) ?? .Unsafe)
+        }
+    }
+
+    fn check(_m: Self, stage: RecoveryStage, mut broken: Vec<verify.FailureId>) {
+        if stage == .Unsafe {
+            broken.push(verify.FailureId.invariant("recovery", .Custom("changed committed prefix")))
+        }
+    }
+}
+
+test "reboot after each recovery write preserves the prefix and appends the remaining bytes once" {
+    let graph = verify.spec<RecoveryCuts, RecoveryStage, Cut>(RecoveryCuts {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 8
+    let broken = verify.spec<RecoveryCuts, RecoveryStage, Cut>(RecoveryCuts { assume_rollback: true }).try_explore(.{})
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = broken.verdict
+    assert id.op == "recovery" && steps[steps.len() - 1] == .LostReply
+}

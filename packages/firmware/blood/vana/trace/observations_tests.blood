@@ -1,0 +1,228 @@
+namespace vana.trace
+
+priv const RUST_HDR: [u8; 34] = [
+    28, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    4, 99, 54, 48, 54, 7, 0, 190, 134, 118, 69,
+]
+
+// Complete block from firmware_services::trace::Encoder, translated by
+// shell_simulator::trace::blood::translate.
+priv const RUST_OBS_BLOCK: [u8; 300] = [
+    38, 1, 0, 0, 1, 0, 0, 44, 2, 7, 1, 228, 7, 1, 7, 1, 10, 0, 239, 1, 191,
+    2, 7, 1, 3, 2, 0, 1, 7, 1, 3, 3, 0, 2, 7, 1, 6, 172, 2, 4, 3, 2, 1, 0,
+    16, 12, 1, 192, 170, 222, 217, 6, 250, 1, 0, 1, 0, 2, 8, 0, 16, 1, 1,
+    87, 228, 30, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 14, 1, 0, 1, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 2, 14, 1, 148, 184, 234, 4, 249, 1, 6,
+    0, 0, 0, 0, 0, 0, 13, 3, 4, 1, 164, 3, 2, 1, 10, 14, 120, 1, 1, 4, 1,
+    2, 3, 52, 18, 7, 148, 12, 1, 0, 10, 1, 49, 1, 2, 0, 1, 147, 249, 155,
+    190, 2, 1, 139, 245, 170, 160, 5, 0, 1, 51, 0, 1, 128, 220, 204, 20, 0,
+    1, 244, 135, 252, 136, 173, 52, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    0, 1, 6, 0, 228, 13, 2, 7, 0, 0, 0, 0, 0, 0, 1, 13, 3, 1, 0, 1, 10, 14,
+    120, 1, 1, 4, 1, 2, 3, 52, 18, 8, 152, 0, 2, 0, 10, 1, 44, 1, 2, 0, 1,
+    191, 247, 155, 190, 2, 1, 135, 243, 170, 160, 5, 0, 0, 1, 157, 48, 1,
+    232, 227, 204, 20, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1,
+    0, 0, 228, 10, 1, 26, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 255, 250, 255, 228,
+]
+
+priv const RUST_EDGE_CASES_BLOCK: [u8; 119] = [
+    113, 0, 0, 0, 1, 0, 0, 44, 2, 7, 1, 178, 7, 1, 7, 0, 9, 3, 0, 255, 255,
+    1, 0, 16, 7, 1, 0, 0, 0, 1, 0, 2, 0, 16, 15, 1, 239, 207, 154, 222,
+    244, 166, 226, 32, 231, 4, 0, 1, 0, 2, 8, 0, 15, 1, 1, 50, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 13, 2, 7, 0, 0, 0, 0, 0, 0, 0, 13, 3, 1, 0,
+    10, 1, 30, 1, 2, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 1, 0, 1, 9, 0, 66, 4, 154, 46,
+]
+
+priv layer ExpectExact(second: [u8]): Sink, Count {
+    let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+    fn blocks() -> u64 { count.with({ mut n => n }) }
+    fn block(mut _tape: std.bytes.Bytes, bytes: [u8], _final: bool) -> Offer {
+        count.with { mut n =>
+            match n {
+                0 => assert bytes == RUST_HDR,
+                1 => assert bytes == second,
+                _ => assert false,
+            }
+            n += 1
+        }
+        .Accepted
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn emit_all_observations(mut b: Block) needs { Sink } {
+    assert b.begin(7)
+    assert b.pass(100)
+    assert b.edge(1, 95, .Down(239, 319))
+    assert b.edge(2, 100, .Up)
+    assert b.edge(3, 100, .Cancel)
+    assert b.edge(300, 98, .Button(2, 1))
+    assert b.clock(1_798_804_800_250)
+    assert b.battery(96, .Level { percent: 87, millivolts: .Some(3940) })
+    assert b.battery(100, .Power(0))
+    assert b.sensor(97, .Pressure(.Some(.{ centi_pa: 10_132_500, temperature_centi_c: -125 })))
+    assert b.sensor(99, .Ambient(.Some(420)))
+    assert b.ant(94, 120, [0x04, 1, 2, 3, 0x34, 0x12, 7, 148], 1)
+    assert b.gps(97, .Fix {
+        position: .{ lat_e7: -333_676_106, lon_e7: -704_994_630 },
+        epoch_ms: 43_200_000,
+        good: false,
+        speed_mm_s: .None,
+        utc_ms: .Some(1_798_804_800_500),
+    })
+    assert b.pass(200)
+    assert b.sensor(200, .Loss)
+    assert b.ant(200, 120, [0x04, 1, 2, 3, 0x34, 0x12, 8, 152], 2)
+    assert b.gps(200, .Fix {
+        position: .{ lat_e7: -333_676_000, lon_e7: -704_994_500 },
+        epoch_ms: 43_201_000,
+        good: true,
+        speed_mm_s: .Some(6173),
+        utc_ms: .None,
+    })
+    assert b.pass(300)
+    assert b.gps(300, .Lost)
+    assert b.flush() && !b.failed()
+}
+
+test "all observation methods match Rust v10 bytes with zero heap allocations" {
+    provide { ExpectExact(RUST_OBS_BLOCK) } {
+        let b = Block.new()
+        emit_all_observations(mut b)
+        assert Count.blocks() == 2
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn emit_edge_cases(mut b: Block) needs { Sink } {
+    assert b.begin(7)
+    assert b.pass(50)
+    assert b.edge(0, 55, .Button(0, 32767))
+    assert b.clock(0)
+    assert b.clock(std.u64.MAX)
+    assert b.battery(50, .Level { percent: 50, millivolts: .None })
+    assert b.sensor(50, .Pressure(.None))
+    assert b.sensor(50, .Ambient(.None))
+    assert b.gps(55, .Fix {
+        position: .{ lat_e7: 0, lon_e7: 0 },
+        epoch_ms: 0,
+        good: true,
+        speed_mm_s: .None,
+        utc_ms: .None,
+    })
+    assert b.flush() && !b.failed()
+}
+
+test "edge cases for future timestamps, extreme clocks and absent readings match Rust v10 bytes" {
+    provide { ExpectExact(RUST_EDGE_CASES_BLOCK) } {
+        let b = Block.new()
+        emit_edge_cases(mut b)
+        assert Count.blocks() == 2
+    }
+}
+
+test "every observation fails cleanly before begin without touching the sink" {
+    provide { RefuseAfter(0) } {
+        let a = Block.new()
+        assert !a.edge(1, 0, .Up) && a.failed()
+        let b = Block.new()
+        assert !b.clock(1_798_804_800_000) && b.failed()
+        let c = Block.new()
+        assert !c.battery(0, .Power(0)) && c.failed()
+        let d = Block.new()
+        assert !d.sensor(0, .Loss) && d.failed()
+        let e = Block.new()
+        assert !e.ant(0, 120, [0; 8], 1) && e.failed()
+        let f = Block.new()
+        assert !f.gps(0, .Lost) && f.failed()
+        assert Count.blocks() == 0
+    }
+}
+
+priv layer RefuseAfter(limit: u64): Sink, Count {
+    let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+    fn blocks() -> u64 { count.with({ mut n => n }) }
+    fn block(mut _tape: std.bytes.Bytes, _bytes: [u8], _final: bool) -> Offer {
+        count.with { mut n =>
+            n += 1
+            if n <= limit { Offer.Accepted } else { Offer.Closed }
+        }
+    }
+}
+
+test "sink refusal on rollover stops sensor Loss mid-pair and blocks later observations" {
+    provide { RefuseAfter(1) } {
+        let b = Block.new()
+        assert b.begin(1) && b.pass(300) && b.event(3, 2, FILL)
+        // First data block is full; sensor(.Loss) must fail on rollover and never emit again.
+        assert !b.sensor(300, .Loss) && b.failed()
+        assert !b.edge(1, 300, .Cancel)
+        assert !b.clock(1_798_804_800_000)
+        assert !b.battery(300, .Power(7))
+        assert !b.ant(300, 11, [0x10, 0, 0, 90, 0, 0, 200, 0], 1)
+        assert !b.gps(300, .Lost)
+        assert !b.flush()
+        assert Count.blocks() == 2
+    }
+}
+
+priv const NEAR_FULL: [u8; 4062] = [0; 4062]
+
+test "sink refusal between sensor Loss records stops before the ambient record publishes" {
+    provide { RefuseAfter(1) } {
+        let b = Block.new()
+        assert b.begin(1) && b.pass(300) && b.event(3, 2, NEAR_FULL)
+        // 10 bytes left: pressure loss record fits (10 bytes), ambient loss (4 bytes) forces rollover.
+        assert !b.sensor(300, .Loss) && b.failed()
+        assert !b.flush()
+        assert Count.blocks() == 2
+    }
+}
+
+priv layer AcceptAll: Sink, Count {
+    let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+    fn blocks() -> u64 { count.with({ mut n => n }) }
+    fn block(mut _tape: std.bytes.Bytes, bytes: [u8], _final: bool) -> Offer {
+        let end = bytes.len() - 4
+        assert bytes.len() <= 4096 && std.bytes.load_u16_le(bytes, 0).to_u64() == end - 2
+        assert std.bytes.load_u32_le(bytes, end) == std.hash.crc32(bytes[2..end])
+        count.with({ mut n => n += 1 })
+        .Accepted
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn emit_extremes(mut b: Block) needs { Sink } {
+    assert b.begin(std.u32.MAX)
+    assert b.pass(std.u64.MAX)
+    assert b.edge(std.u32.MAX, 0, .Down(std.u16.MAX, std.u16.MAX))
+    assert b.edge(std.u32.MAX, std.u64.MAX, .Button(std.u8.MAX, std.u16.MAX))
+    assert b.clock(std.u64.MAX)
+    assert b.battery(0, .Level { percent: std.u8.MAX, millivolts: .Some(std.u16.MAX) })
+    assert b.battery(std.u64.MAX, .Power(std.u8.MAX))
+    assert b.sensor(0, .Pressure(.Some(.{ centi_pa: std.u32.MAX, temperature_centi_c: std.i16.MIN })))
+    assert b.sensor(std.u64.MAX, .Pressure(.Some(.{ centi_pa: 0, temperature_centi_c: std.i16.MAX })))
+    assert b.sensor(0, .Ambient(.Some(std.u16.MAX)))
+    let profiles: [u8; 6] = [11, 40, 120, 121, 122, 123]
+    for kind in profiles {
+        assert b.ant(0, kind, [0xff; 8], std.u32.MAX)
+    }
+    assert b.gps(0, .Fix {
+        position: .{ lat_e7: std.i32.MIN, lon_e7: std.i32.MAX },
+        epoch_ms: std.u32.MAX,
+        good: false,
+        speed_mm_s: .Some(std.u32.MAX),
+        utc_ms: .Some(std.u64.MAX),
+    })
+    assert b.gps(std.u64.MAX, .Lost)
+    assert b.flush() && !b.failed()
+}
+
+test "extreme numeric bounds fit in bounded frames with zero allocations and valid CRCs" {
+    provide { AcceptAll } {
+        let b = Block.new()
+        emit_extremes(mut b)
+        assert Count.blocks() == 2
+    }
+}

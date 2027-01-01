@@ -1,0 +1,35 @@
+namespace sim
+
+priv fn map_pixel(frame: Capture, x: u64, y: u64) -> u16 {
+    std.bytes.load_u16_le(frame.pixels, 2 * (y * 240 + x))
+}
+
+test "ride map replaces the turn with the missed junction even when the pose stays still" {
+    let trace = provide { std.sys.Host } { std.sys.Fs.read_text("scenarios/map-course.trace")? }
+    let white: u16 = 0xffff
+    let amber: u16 = 0xfce1
+    let blue: u16 = 0x0c3f
+    for stop in ["7500 SHOW", "12990 SHOW", "13010 SHOW", "15100 SHOW", "21100 SHOW"] {
+        provide { CardImage, vana.app.Ram(64), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+            let app = vana.app.App.empty()
+            let end = trace.find(stop)? + stop.len()
+            let frame = replay(mut app, trace[..end], true)?
+            assert app.page() == .Map
+            match stop {
+                "7500 SHOW" => {
+                    assert map_pixel(frame, 120, 258) != blue
+                    assert map_pixel(frame, 120, 186) == white && map_pixel(frame, 138, 179) == white
+                },
+                "12990 SHOW" => assert map_pixel(frame, 197, 179) == white,
+                "13010 SHOW" => {
+                    assert map_pixel(frame, 189, 179) == white && map_pixel(frame, 197, 179) == amber
+                    assert map_pixel(frame, 120, 220) == amber && map_pixel(frame, 154, 200) == amber
+                },
+                "15100 SHOW" => {
+                    assert map_pixel(frame, 138, 152) == white && map_pixel(frame, 120, 220) == blue
+                },
+                _ => assert map_pixel(frame, 138, 152) == blue && map_pixel(frame, 120, 223) == 0x8c72,
+            }
+        }
+    }
+}

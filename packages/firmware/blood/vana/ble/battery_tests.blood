@@ -1,0 +1,102 @@
+namespace vana.ble
+
+priv fn battery_service() -> Client needs { Central, Radio, Fixture } {
+    let c = strap()
+    assert deliver(mut c, .Subscribed) == .Some(.Link(true))
+    assert Fixture.take() == .Some((1, .FirstService(0x180f)))
+    assert c.battery().is_none() && c.battery_percent().is_none()
+    c
+}
+
+priv fn battery_read() -> Client needs { Central, Radio, Fixture } {
+    let c = battery_service()
+    assert deliver(mut c, .Service(25, 30)).is_none()
+    assert Fixture.take() == .Some((1, .FirstCharacteristic(25, 30, 0x2a19)))
+    assert deliver(mut c, .Characteristic(26, 27, 0x2a19, 0x12)).is_none()
+    assert Fixture.take() == .Some((1, .Read(27)))
+    c
+}
+
+priv fn heart_at(mut c: Client, now: u64) needs { Central, Radio, Fixture } {
+    assert deliver(mut c, .Notification(9, 23, 2), [0, 86], 1, now) == .Some(.Reading(.Heart(.{ bpm: 86 })))
+}
+
+priv fn next_minute(mut c: Client, start: u64) needs { Central, Radio, Fixture } {
+    for tick in 1..13 {
+        heart_at(mut c, start + tick * 5000)
+        if tick < 12 { assert Fixture.take().is_none() }
+    }
+}
+
+test "BAS follows the read clock through continuous measurements, bad replies and transient errors" {
+    provide { Bench, Sensor } {
+        let c = battery_read()
+        assert deliver(mut c, .Read(27, 1), [19], 1, 1500).is_none()
+        assert c.battery() == .Some(.{ status: .Low })
+        assert c.command("BLE SENSOR STATUS", 1500).data == "sensor=connected profile=HR attempts=1 dropped=0 battery_percent=19"
+        let now: u64 = 10
+        for event in [Event.Read(27, 2), .Read(27, 0), .Read(27, 61), .Read(28, 1), .OptionalFailed] {
+            next_minute(mut c, now)
+            now += 60000
+            assert Fixture.take() == .Some((1, .Read(27)))
+            assert deliver(mut c, event, [80, 0], 1, now).is_none()
+            assert c.battery_percent() == .Some(19)
+        }
+        next_minute(mut c, now)
+        now += 60000
+        assert Fixture.take() == .Some((1, .Read(27)))
+        assert deliver(mut c, .Read(27, 1), [101], 1, now).is_none()
+        assert c.battery_percent() == .Some(19)
+        next_minute(mut c, now)
+        now += 60000
+        assert Fixture.take() == .Some((1, .Read(27)))
+        assert deliver(mut c, .Read(27, 1), [21], 1, now).is_none()
+        assert c.battery_percent() == .Some(21) && c.battery() == .Some(.{ status: .Low })
+        assert c.command("BLE SENSOR DISCONNECT", now).status == "OK"
+        assert c.battery().is_none() && c.battery_percent().is_none()
+    }
+}
+
+test "missing, rejected or malformed BAS discovery never costs a subscription" {
+    provide { Bench, Sensor } {
+        for event in [Event.OptionalFailed, .Service(0, 1), .Service(4, 4), .Service(9, 5)] {
+            let c = battery_service()
+            assert deliver(mut c, event).is_none()
+            next_minute(mut c, 10)
+            assert Fixture.take().is_none() && c.battery().is_none()
+        }
+        for event in [Event.OptionalFailed, .Characteristic(25, 27, 0x2a19, 2), .Characteristic(26, 31, 0x2a19, 2),
+            .Characteristic(26, 26, 0x2a19, 2), .Characteristic(26, 27, 0x2a18, 2), .Characteristic(26, 27, 0x2a19, 16)] {
+            let c = battery_service()
+            assert deliver(mut c, .Service(25, 30)).is_none()
+            assert Fixture.take() == .Some((1, .FirstCharacteristic(25, 30, 0x2a19)))
+            assert deliver(mut c, event).is_none()
+            heart_at(mut c, 11)
+            assert Fixture.take().is_none() && c.battery().is_none()
+        }
+        let c = strap()
+        Fixture.respond(.Failed)
+        assert deliver(mut c, .Subscribed) == .Some(.Link(true))
+        assert Fixture.take() == .Some((1, .FirstService(0x180f)))
+        next_minute(mut c, 10)
+        assert Fixture.take().is_none() && c.battery().is_none()
+    }
+}
+
+test "BAS deadlines fence late replies without refreshing the measurement watchdog" {
+    provide { Bench, Sensor } {
+        let c = battery_service()
+        assert deliver(mut c, .Service(25, 30), b"", 1, 2010).is_none()
+        next_minute(mut c, 2010)
+        assert Fixture.take().is_none()
+        let timed = battery_read()
+        assert deliver(mut timed, .Read(27, 1), [0], 1, 2010).is_none()
+        next_minute(mut timed, 2010)
+        assert Fixture.take().is_none() && timed.battery().is_none()
+        let silent = battery_read()
+        assert deliver(mut silent, .Read(27, 1), [100], 1, 2009).is_none()
+        assert silent.battery_percent() == .Some(100)
+        assert silent.poll(10010) == .Some(.Link(false))
+        assert Fixture.take() == .Some((1, .Close)) && silent.battery().is_none()
+    }
+}

@@ -1,0 +1,36 @@
+namespace vana.ui
+
+test "only taps in the clear question's edge targets answer it" {
+    assert answer_at(0, 50) == .Some(.Back) && answer_at(39, 109) == .Some(.Back)
+    assert answer_at(40, 80).is_none() && answer_at(10, 49).is_none() && answer_at(10, 110).is_none()
+    assert answer_at(157, 280) == .Some(.Act) && answer_at(216, 319) == .Some(.Act)
+    assert answer_at(156, 315).is_none() && answer_at(217, 315).is_none()
+    assert answer_at(187, 279).is_none() && answer_at(187, 320).is_none()
+    assert answer_at(120, 160).is_none()
+}
+
+test "the clear question matches the C606 lose-rides gallery in both looks" {
+    provide { Text.Silent } {
+        for light in [false, true] {
+            let frame = paint_bands(8, { y, mut buf => paint_lose_rides(3, light, y, mut buf) })
+            assert gallery_hash(frame.view_of()) == if light { 0x5f414059f76e7ba6 } else { 0xd743bd6444b68945 }
+        }
+    }
+}
+
+test "the clear question counts unconfirmed rides and warns that the loss is permanent" {
+    let cases: [(u8, str, str, str); 2] = [
+        (1, "LOSE 1 UNSAVED", "RIDE?", "IT CANNOT COME BACK"),
+        (255, "LOSE 255 UNSAVED", "RIDES?", "THEY CANNOT COME BACK"),
+    ]
+    for (count, title, question, warning) in cases {
+        let hits = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+        let frame = provide { CaptureText(hits) } {
+            paint_bands(7, { y, mut buf => paint_lose_rides(count, false, y, mut buf) })
+        }
+        let labels = unwrap_hits(move hits)
+        assert labels.len() == 3 && labels[0].value == title
+        assert labels[1].value == question && labels[2].value == warning
+        assert frame[80 * 240] == DARK.sub && frame[319 * 240 + 187] == DARK.bad
+    }
+}

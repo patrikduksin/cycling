@@ -1,0 +1,337 @@
+namespace vana.app
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Interruption { Clean, Body, Commit, Lost, Read, ReadOnly, BadBody, BadCommit }
+
+priv service NorProbe {
+    fn interrupt(cut: Interruption);
+    fn writes() -> u32;
+    fn reads() -> u32;
+}
+
+priv layer Flash: Internal, NorProbe needs { Slots } {
+    let fault: std.cell.Cell<Interruption> = std.cell.Cell.new(Interruption.Clean)
+    let programs: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    let scanned: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    fn interrupt(cut: Interruption) { fault.set(cut) }
+    fn writes() -> u32 { programs.get() }
+    fn reads() -> u32 { scanned.get() }
+    fn capacity() -> u32 { Slots.capacity() }
+    fn read(index: u32, mut slot: [u8]) fails { MediaError } {
+        scanned.set(scanned.get() + 1)
+        if fault.get() == .Read && index + 1 == Slots.capacity() { fail .Read }
+        Slots.read(index, mut slot)?
+        if (fault.get() == .BadBody && programs.get() == 1) || (fault.get() == .BadCommit && programs.get() == 2) {
+            slot[0] ^= 1
+        }
+    }
+    fn program(index: u32, offset: u32, bytes: [u8]) fails { MediaError } {
+        assert (offset == 0 && bytes.len() == 252) || (offset == 252 && bytes.len() == 4)
+        programs.set(programs.get() + 1)
+        let cut = fault.get()
+        if (offset == 0 && cut == .Body) || (offset == 252 && cut == .Commit) {
+            Slots.program(index, offset, bytes[..2])?
+            fail .Write
+        }
+        Slots.program(index, offset, bytes)?
+        if offset == 252 && cut == .Lost { fail .Uncertain }
+    }
+}
+
+priv fn ride_disk() -> std.sync.Mutex<Vec<u8>> { std.sync.Mutex.new(fixtures.card()) }
+
+priv layer RideCard: vana.card.Blocks, vana.card.Write {
+    let disk: std.sync.Mutex<Vec<u8>> = ride_disk()
+    fn sectors() -> u32 { 100 }
+    fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
+        let i = sector.to_u64() * 512
+        disk.with({ mut data => for n in 0..512 { out[n] = data[i + n] } })
+    }
+    fn write(sector: u32, bytes: [u8]) fails { vana.card.Error } {
+        let i = sector.to_u64() * 512
+        disk.with({ mut data => for n in 0..512 { data[i + n] = bytes[n] } })
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn boot_internal(mut app: App, writable: bool = true) needs { Internal } fails { MediaError } {
+    app.prepare_internal(writable)?
+}
+
+priv fn boot(card: bool = false, writable: bool = true, intent: vana.intent.Status = .Clear) -> App
+    needs { vana.card.Blocks, vana.card.Write, Internal } fails { MediaError } {
+    let app = App.empty(vana.companion.C606_SWITCHES, intent)
+    app.prepare_ride(card, 0)?
+    boot_internal(mut app, writable)?
+    app
+}
+
+test "internal selection requires four slots and never redirects writes into RAM" {
+    for size in 0..5 {
+        provide { Ram(size.to_u32()), Flash } {
+            provide { Ram(8), RideCard, Backed } {
+                let app = boot()?
+                assert !app.on_card() && app.on_internal() == (size == 4)
+                assert app.internal() == .Some(InternalStatus { issue: if size < 4 { .Some(.Full) } else { .None } })
+                assert app.pass(0, .Button(.Act))? == .Some(.Start)
+                assert app.used() == 1
+                if size == 4 {
+                    assert app.internal() == .Some(InternalStatus { used: 1, open: true })
+                    assert app.capacity() == 4 && NorProbe.writes() == 2
+                    assert App.mount(1)?.used() == 0
+                } else {
+                    assert NorProbe.writes() == 0 && App.mount(1)?.summary().phase == .Paused
+                }
+            }
+        }
+    }
+}
+
+test "internal boot scans Data once and the RAM-only storage layer refuses an internal journal" {
+    provide { Ram(4096), Flash } {
+        provide { Ram(8), RideCard, Drives } {
+            let app = App.empty()
+            assert (try app.prepare_internal(true)) == .Err(.Busy)
+            app.prepare_ride(false)?
+            boot_internal(mut app)?
+            assert app.on_internal() && app.capacity() == 0
+            assert (try app.pass(0, .Button(.Act))) == .Err(.Full)
+            assert (try app.prepare_internal(true)) == .Err(.Busy)
+            assert NorProbe.reads() == 4096 && NorProbe.writes() == 0 && App.mount(0)?.used() == 0
+        }
+    }
+}
+
+test "internal recovery commits the Rust prefix's last active time even with a preferred card" {
+    provide { Ram(12), Flash, RideCard } {
+        let b: [u8; 512] = [0; 512]
+        for i in 0..6 {
+            fixtures.sector(18 + i.to_u32(), mut b)
+            Slots.program(i.to_u32(), 0, b[32..288])?
+        }
+        for intent in [vana.intent.Status.Pending(32), .Foreign, .ReadError] {
+            let held = boot(true, true, intent)?
+            assert !held.on_card() && !held.on_internal() && NorProbe.writes() == 0
+            assert held.internal() == .Some(InternalStatus { used: 6, rides: 1, open: true, issue: .Some(.ReadOnly) })
+        }
+        let app = boot(true)?
+        assert app.on_card() && !app.on_internal() && app.rides() == 2
+        assert app.internal() == .Some(InternalStatus { used: 7, rides: 2, recovered: .Some(2) })
+        assert recorded(6)? == vana.record.Entry { kind: .Recovered, ride_id: 2, sequence: 3, active_ms: 5000 }
+        let next = boot()?
+        assert next.on_internal() && next.internal() == .Some(InternalStatus { used: 7, rides: 2 })
+        assert NorProbe.writes() == 2
+    }
+}
+
+test "internal recovery can spend the final slot but never reuse it" {
+    for size in 1..3 {
+        provide { Ram(size.to_u32()), Flash, RideCard } {
+            program(0, .{ kind: .Start, ride_id: 1, sequence: 0, active_ms: 0 })?
+            let app = boot()?
+            assert !app.on_internal() && app.used() == 0
+            let assert .Some(status) = app.internal()
+            assert status.used == size.to_u32() && status.open == (size == 1) && status.issue == .Some(.Full)
+            assert status.recovered == (if size == 2 { .Some(1) } else { .None })
+            assert !boot()?.on_internal() && NorProbe.writes() == (if size == 2 { 2 } else { 0 })
+        }
+    }
+}
+
+test "a torn first internal START consumes a slot without consuming an id" {
+    provide { Ram(5), Flash, RideCard } {
+        provide { Ram(8), Backed } {
+            let app = boot()?
+            NorProbe.interrupt(.Body)
+            assert (try app.pass(0, .Button(.Act))) == .Err(.Write)
+            assert (try app.pass(1, .Button(.Act))) == .Err(.Uncertain)
+            NorProbe.interrupt(.Clean)
+            let next = boot()?
+            assert next.internal() == .Some(InternalStatus { used: 1, invalid: 1 })
+            assert next.pass(2, .Button(.Act))? == .Some(.Start) && next.used() == 2
+            assert App.mount(0)?.used() == 0
+        }
+        assert (try recorded(0)) == .Err(.Torn)
+        assert recorded(1)? == vana.record.Entry { kind: .Start, ride_id: 1, sequence: 0, active_ms: 0 }
+    }
+}
+
+test "internal recovery must verify both body and commit before it reports success" {
+    for cut in [Interruption.BadBody, .BadCommit] {
+        provide { Ram(8), Flash, RideCard } {
+            program(0, .{ kind: .Start, ride_id: 1, sequence: 0, active_ms: 0 })?
+            NorProbe.interrupt(cut)
+            let app = boot()?
+            let assert .Some(status) = app.internal()
+            assert status.open && status.recovered.is_none() && !app.on_internal()
+            assert status.issue == (if cut == .BadBody { .Some(.Write) } else { .Some(.Uncertain) })
+            assert NorProbe.writes() == (if cut == .BadBody { 1 } else { 2 })
+            NorProbe.interrupt(.Clean)
+            let next = boot()?
+            assert next.on_internal() && next.rides() == 1
+            assert next.used() == (if cut == .BadBody { 3 } else { 2 })
+        }
+    }
+}
+
+test "internal starts reserve a sample batch after an earlier ride too" {
+    provide { Ram(7), Flash, RideCard } {
+        provide { Ram(8), Backed } {
+            let app = boot()?
+            assert app.pass(0, .Button(.Act))? == .Some(.Start)
+            assert app.pass(1000, .Tick)? == .Some(.Sample)
+            assert app.pass(1100, .Button(.Act))? == .Some(.Pause)
+            let _ = app.pass(1200, .Button(.Back))?
+            assert app.pass(1300, .Button(.Act))? == .Some(.Finish)
+            let _ = app.pass(1400, .Button(.Act))?
+            assert app.internal() == .Some(InternalStatus { used: 4, rides: 1 })
+            assert (try app.pass(1500, .Button(.Act))) == .Err(.Full)
+            assert app.rides() == 1 && app.used() == 4 && App.mount(0)?.used() == 0
+        }
+        assert recorded(1)?.kind == .Samples && recorded(3)?.kind == .Finish
+        assert NorProbe.writes() == 8 && NorProbe.reads() == 7 + 4 * 3
+    }
+}
+
+test "internal foreign and malformed records block recovery and leave RAM usable" {
+    for damage in 0..5 {
+        provide { Ram(10), Flash, RideCard } {
+            program(0, .{ kind: .Start, ride_id: 1, sequence: 0, active_ms: 0 })?
+            let slot: [u8; 256] = [0; 256]
+            let kind: vana.record.Kind = if damage == 3 { .Start } else { .Pause }
+            let sequence: u32 = if damage == 2 { 7 } else if damage == 3 { 0 } else { 1 }
+            assert vana.record.encode(.{ kind, ride_id: 1, sequence, active_ms: 0 }, mut slot)
+            assert vana.record.commit(mut slot)
+            if damage == 0 { slot[4] = 3 }
+            if damage == 1 { slot[28] ^= 1 }
+            Slots.program(if damage == 4 { 2 } else { 1 }, 0, slot)?
+            provide { Ram(8), Backed } {
+                let app = boot()?
+                let assert .Some(status) = app.internal()
+                assert status.issue == (if damage == 0 { .Some(.Foreign) } else { .Some(.Invalid) })
+                assert status.used == (if damage == 4 { 3 } else { 2 }) && status.open
+                assert !app.on_internal() && app.pass(0, .Button(.Act))? == .Some(.Start)
+                assert NorProbe.writes() == 0 && App.mount(1)?.used() == 1
+            }
+        }
+    }
+}
+
+test "the ride that fills a card stays on it until the next start selects internal" {
+    provide { Ram(8), Flash, RideCard } {
+        program(0, .{ kind: .Start, ride_id: 7, sequence: 0, active_ms: 0 })?
+        provide { Ram(8), Backed } {
+            let app = boot(true)?
+            let now: u64 = 0
+            for _ in 0..24 {
+                assert app.pass(now, .Button(.Act))? == .Some(.Start)
+                assert app.pass(now + 100, .Button(.Act))? == .Some(.Pause)
+                let _ = app.pass(now + 200, .Button(.Back))?
+                assert app.pass(now + 300, .Button(.Act))? == .Some(.Finish)
+                let _ = app.pass(now + 400, .Button(.Act))?
+                now += 500
+            }
+            assert app.on_card() && app.rides() == 26 && app.capacity() - app.used() == 3
+            assert app.pass(now, .Button(.Act))? == .Some(.Start)
+            assert app.on_internal() && !app.on_card()
+            assert app.internal() == .Some(InternalStatus { used: 3, rides: 1, recovered: .Some(7), open: true })
+            assert App.mount(0)?.used() == 0
+        }
+        assert recorded(2)? == vana.record.Entry { kind: .Start, ride_id: 8, sequence: 0, active_ms: 0 }
+    }
+}
+
+test "an uncertain pause leaves internal selected and forbids retry or a RAM continuation" {
+    provide { Ram(8), Flash, RideCard } {
+        provide { Ram(8), Backed } {
+            let app = boot()?
+            assert app.pass(0, .Button(.Act))? == .Some(.Start)
+            NorProbe.interrupt(.Lost)
+            assert (try app.pass(100, .Button(.Act))) == .Err(.Uncertain)
+            assert app.on_internal() && app.summary().phase == .Recording
+            assert app.internal() == .Some(InternalStatus { used: 1, open: true, issue: .Some(.Uncertain) })
+            assert (try app.pass(200, .Button(.Act))) == .Err(.Uncertain)
+            assert (try app.prepare_internal(true)) == .Err(.Busy)
+            assert NorProbe.writes() == 4 && App.mount(0)?.used() == 0
+        }
+        NorProbe.interrupt(.Clean)
+        assert boot()?.internal() == .Some(InternalStatus { used: 3, rides: 1, recovered: .Some(1) })
+        assert recorded(2)? == vana.record.Entry { kind: .Recovered, ride_id: 1, sequence: 2, active_ms: 100 }
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Cuts {
+    events: [Interruption; 3] = [.Clean; 3],
+    count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct RecoveryModel { retry_lost: bool = false }
+
+priv fn recoveries(history: Cuts, retry_lost: bool) -> bool
+    needs { Slots, Internal, NorProbe, vana.card.Blocks, vana.card.Write } fails { MediaError } {
+    program(0, .{ kind: .Start, ride_id: 1, sequence: 0, active_ms: 0 })?
+    let expected = InternalStatus { used: 1, open: true }
+    for cut in history.events[..history.count] {
+        let before = NorProbe.writes()
+        NorProbe.interrupt(cut)
+        let app = boot(false, cut != .ReadOnly)?
+        let writing = expected.open && cut != .Read && cut != .ReadOnly
+        let programs: u32 = if !writing { 0 } else if cut == .Body { 1 } else { 2 }
+        if NorProbe.writes() != before + programs { return false }
+        let report = expected
+        if writing {
+            expected.used += 1
+            if cut == .Commit || cut == .Body {
+                expected.invalid += 1
+                report.issue = .Some(.Write)
+            } else {
+                expected.open = false
+                expected.rides = 1
+                if cut == .Lost {
+                    report.issue = .Some(.Uncertain)
+                    if retry_lost { app = boot()? }
+                } else {
+                    report = expected
+                    report.recovered = .Some(1)
+                }
+            }
+        } else if cut == .ReadOnly { report.issue = .Some(.ReadOnly) }
+        else if cut == .Read { report.issue = .Some(.Read) }
+        if app.internal() != .Some(report) || app.on_internal() != report.issue.is_none() { return false }
+        if (try app.prepare_internal(true)) != .Err(.Busy) { return false }
+        if !expected.open {
+            let .Ok(entry) = try recorded(expected.used - 1) else { return false }
+            if entry != (vana.record.Entry { kind: .Recovered, ride_id: 1, sequence: 1, active_ms: 0 }) { return false }
+        }
+    }
+    true
+}
+
+impl verify.Model<Cuts, Interruption> for RecoveryModel {
+    fn init(_m: Self, mut out: Vec<Cuts>) { out.push(.{}) }
+    fn actions(_m: Self, h: Cuts, mut out: Vec<Interruption>) {
+        if h.count == h.events.len() { return }
+        for cut in [Interruption.Clean, .Body, .Commit, .Lost, .Read, .ReadOnly] { out.push(cut) }
+    }
+    fn step(_m: Self, h: Cuts, cut: Interruption) -> Option<Cuts> {
+        let next = h
+        next.events[h.count] = cut
+        next.count += 1
+        .Some(next)
+    }
+    fn check(m: Self, h: Cuts, mut broken: Vec<verify.FailureId>) {
+        let sound = provide { Ram(8), Flash, RideCard } { recoveries(h, m.retry_lost) ?? false }
+        if !sound { broken.push(verify.FailureId.invariant("internal", .Custom("unsafe recovery"))) }
+    }
+}
+
+test "internal reboot histories reconcile torn slots and a lost acknowledgment exactly once" {
+    let graph = verify.spec<RecoveryModel, Cuts, Interruption>(RecoveryModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 259
+    let bad = verify.spec<RecoveryModel, Cuts, Interruption>(RecoveryModel { retry_lost: true }).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = bad.verdict
+    assert steps.len() == 1 && steps[0] == .Lost
+}

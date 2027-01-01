@@ -1,0 +1,125 @@
+namespace vana.companion
+
+// N22 clamps discovery to at least five seconds and fires its timer one
+// second later. Allow the same two seconds for delivery as the C606 driver.
+priv const SCAN: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe1, 2, 0, 5, 0, 255, 0, 0, 0xb9, 0x3e]
+priv const WINDOW_MS: u64 = 5000
+priv const TIMER_MS: u64 = WINDOW_MS + 1000
+
+@derive(Copy)
+priv enum ScanPhase { Idle, Queued, Pending, NotSent, Listening, Draining, Done, Expired, Uncertain }
+
+@derive(Copy)
+priv struct Scan {
+    priv phase: ScanPhase = .Idle,
+    priv since: u64 = 0,
+    priv reports: u32 = 0,
+    priv stop_replies: u8 = 0,
+    priv pairing: bool = false,
+    priv peak: i32 = -128,
+    priv heart: bool = false,
+    priv power: bool = false,
+    priv cadence: bool = false,
+    priv speed: bool = false,
+    priv radar: bool = false,
+    priv heard: [i16; 10] = [-129; 10],
+}
+
+priv fn scan_phase(scan: Scan, now: u64) -> ScanPhase {
+    let elapsed = now.saturating_sub(scan.since)
+    match scan.phase {
+        .Queued if elapsed >= 2000 => .NotSent,
+        .Listening | .Draining if elapsed >= TIMER_MS + 2000 => .Expired,
+        .Listening if elapsed >= WINDOW_MS => .Draining,
+        _ => scan.phase,
+    }
+}
+
+priv fn scan_loss(mut scan: Scan) {
+    match scan.phase {
+        .Queued => scan.phase = .NotSent,
+        .Pending | .Listening | .Draining => scan.phase = .Uncertain,
+        _ => {},
+    }
+}
+
+priv fn discovery(mut rx: Receiver, p: [u8], now: u64) {
+    if p[7] == 0 {
+        // Explicit stop leaves the original scan timer armed.
+        if rx.scan.stop_replies == 2 {
+            rx.scan.stop_replies = 1
+            return
+        }
+        if rx.scan.phase is .Draining && now.saturating_sub(rx.scan.since) >= TIMER_MS {
+            rx.scan.phase = .Done
+            if rx.search.phase == .Searching { rx.search.phase = .Ready }
+            else if rx.scan.stop_replies == 0 && !rx.scan.pairing && rx.automatic { choose(mut rx, now) }
+        }
+        return
+    }
+    if !(rx.scan.phase is .Listening) || p[7] > 15 { return }
+    let raw = p[6].to_i32()
+    let rssi = if raw >= 128 { raw - 256 } else { raw }
+    let peer = Peer { device_type: p[2], number: std.bytes.load_u16_le(p, 3), transmission: p[5] }
+    if rx.search.phase == .Searching {
+        offer(mut rx.search, peer, rssi)
+        if slot_of(rx.saved, peer) is .Some(i) { rx.scan.heard[i] = rssi.to_i16() }
+    } else if rx.scan.stop_replies == 0 && !rx.scan.pairing && rx.automatic && slot_of(rx.saved, peer) is .Some(i) {
+        rx.scan.heard[i] = rssi.to_i16()
+    }
+    note(mut rx.scan, p[2], rssi)
+}
+
+priv fn note(mut scan: Scan, kind: u8, rssi: i32) {
+    scan.reports = scan.reports.saturating_add(1)
+    scan.peak = std.num.max(scan.peak, rssi)
+    match kind {
+        120 => scan.heart = true,
+        11 => scan.power = true,
+        121 => {
+            scan.speed = true
+            scan.cadence = true
+        },
+        122 => scan.cadence = true,
+        123 => scan.speed = true,
+        40 => scan.radar = true,
+        _ => {},
+    }
+}
+
+priv fn scan_name(phase: ScanPhase) -> str {
+    match phase {
+        .Idle => "idle", .Queued => "queued", .Pending => "pending", .NotSent => "not_sent",
+        .Listening => "listening", .Draining => "draining", .Done => "done",
+        .Expired => "expired", .Uncertain => "uncertain",
+    }
+}
+
+pub fn Link.ant_command(mut link: Link, text: str, now_ms: u64) -> vana.console.Reply {
+    if !link.transition.status.ready { return .{ status: "UNAVAILABLE", data: "ready=false" } }
+    expire(mut link.rx, now_ms)
+    if text == "ANT SCAN" {
+        let state = link.status()
+        if !radio_ready(state) {
+            return .{ status: "UNAVAILABLE", data: "power=${state.power} gnss=${state.gnss}" }
+        }
+        if link.rx.search.phase == .Waiting || link.rx.search.phase == .Ready {
+            return .{ status: "BUSY", data: "pairing=true" }
+        }
+        if link.rx.automatic && settling(mut link.rx, now_ms) {
+            return .{ status: "BUSY", data: "channels=settling" }
+        }
+        // End reports have no request ID. Never reuse an ambiguous window.
+        match link.rx.scan.phase {
+            .Idle | .Done | .NotSent => link.rx.scan = Scan { phase: .Queued, since: now_ms },
+            .Uncertain | .Expired => return .{ status: "UNAVAILABLE", data: "passive=${scan_name(link.rx.scan.phase)}" },
+            _ => return .{ status: "BUSY", data: "passive=${scan_name(link.rx.scan.phase)}" },
+        }
+    } else if text != "ANT STATUS" {
+        if text.starts_with("ANT ") { return request(mut link, text[4..], now_ms) }
+        return vana.console.unsupported()
+    }
+    let s = link.rx.scan
+    let peak = if s.reports == 0 { "none" } else { "${s.peak}" }
+    .{ data: "passive=${scan_name(s.phase)} reports=${s.reports} peak_rssi=$peak hr=${s.heart} power=${s.power} cadence=${s.cadence} speed=${s.speed} radar=${s.radar}" }
+}

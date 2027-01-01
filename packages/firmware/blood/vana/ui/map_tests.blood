@@ -1,0 +1,248 @@
+namespace vana.ui
+
+priv fn riding_map() -> MapView {
+    .{ rider: (120, 223), bar: (64, 100) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn map_bands(screen: Screen, frame: MapFrame, view: Option<MapView>, mut pixels: [u16]) {
+    provide { Text.Silent } {
+        for i in 0u64..40 {
+            paint_map(screen, frame, view, (i * 8).to_u32(), mut pixels[i * 1920..(i + 1) * 1920])
+        }
+    }
+}
+
+priv fn capture_map(screen: Screen, frame: MapFrame, view: Option<MapView>) -> (Vec<u16>, Vec<TextHit>) {
+    let full = Vec.filled<u16>(76800, 0)
+    let bands = Vec.filled<u16>(76800, 1)
+    let hits = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    provide { CaptureText(hits) } { paint_map(screen, frame, view, 0, mut full[..]) }
+    map_bands(screen, frame, view, mut bands[..])
+    assert full == bands
+    let labels = unwrap_hits(move hits)
+    if screen.radar.is_some() { assert_text_clears_radar(labels) }
+    (full, labels)
+}
+
+test "map strokes keep their width and priority across tile seams in either theme" {
+    let frame = MapFrame.new()
+    map_line(mut frame, (0.0, 100.0), (239.0, 100.0), .Major)
+    map_line(mut frame, (38.0, 24.0), (38.0, 287.0), .Minor)
+    map_line(mut frame, (90.0, 287.0), (90.0, 24.0), .Trail)
+    map_line(mut frame, (150.0, 24.0), (150.0, 287.0), .Course)
+    map_line(mut frame, (239.0, 130.0), (0.0, 130.0), .Minor)
+    for light in [false, true] {
+        let s = sample_recording(.Ready, false, light)
+        let (p, _) = capture_map(s, frame, .Some(riding_map()))
+        let road = 100u64 * 240
+        let cross = 120u64 * 240
+        let bg = p[cross]
+        let minor = p[cross + 38]
+        let major = p[road]
+        let trail = p[cross + 90]
+        let course = p[cross + 150]
+        assert bg != minor && minor != major && major != trail && trail != course
+        assert course == map_theme(light).focus
+        assert p[road + 38] == major && p[road + 239] == major
+        assert p[road + 150] == course && p[road + 90] == trail
+        assert p[road + 4 * 240] == major && p[road + 5 * 240] == bg
+        assert p[cross + 39] == minor && p[cross + 40] == mix565(minor, bg, 10) && p[cross + 41] == bg
+        assert p[cross + 92] == mix565(trail, bg, 8) && p[cross + 93] == bg
+        assert p[cross + 155] == course && p[cross + 156] != course
+        assert p[130 * 240 + 150] == course && p[130 * 240 + 90] == trail
+    }
+}
+
+test "round ends stay inside the ground and the start cannot cover the radar or time" {
+    let frame = MapFrame.new()
+    let s = sample_recording(.Ready, false, false)
+    let map = riding_map()
+    let (empty, _) = capture_map(s, frame, .Some(map))
+    map_line(mut frame, (0.0, 24.0), (0.0, 24.0), .Course)
+    map_line(mut frame, (239.0, 287.0), (239.0, 24.0), .Major)
+    map_line(mut frame, (239.0, 24.0), (0.0, 287.0), .Trail)
+    let (marked, _) = capture_map(s, frame, .Some(map))
+    assert marked[24 * 240] == DARK.focus
+    assert marked[287 * 240 + 239] != empty[287 * 240 + 239]
+    assert marked[287 * 240] != empty[287 * 240]
+    frame.clear()
+    let (cleared, _) = capture_map(s, frame, .Some(map))
+    assert empty == cleared
+
+    s.radar = .Some(radar_threats())
+    map.rider = (134, 222)
+    let (before, _) = capture_map(s, frame, .Some(map))
+    map_line(mut frame, (0.0, 50.0), (0.0, 287.0), .Course)
+    let (after, hits) = capture_map(s, frame, .Some(map))
+    assert has_text(hits, "KM")
+    assert after[52 * 240 + 12] == DARK.bad
+    assert after[222 * 240 + 134] == DARK.focus
+    for i in 0..after.len() {
+        if i < 24 * 240 || i % 240 < 28 { assert before[i] == after[i] }
+    }
+}
+
+test "the map foot switches from ride distance to course remaining and holds the last pose on GPS loss" {
+    let frame = MapFrame.new()
+    let s = sample_recording(.Ready, false, true)
+    let map = riding_map()
+    let (east, labels) = capture_map(s, frame, .Some(map))
+    for label in ["REC", "24.80", "KM", "100 M"] { assert has_text(labels, label) }
+    assert east[304 * 240 + 75] == map_theme(true).sub && east[304 * 240 + 76] == LIGHT.bg
+    map.left_m = .Some(1540)
+    map.live = false
+    let (lost, left) = capture_map(s, frame, .Some(map))
+    assert has_text(left, "1.54") && !has_text(left, "24.80")
+    assert lost[222 * 240 + 120] == map_theme(true).sub && east[222 * 240 + 120] == map_theme(true).focus
+}
+
+test "no fix and no track have distinct messages and keep storage faults" {
+    let s = sample_recording(.Fault, false, false)
+    s.motion = .Measured(.Wheel, 5000)
+    s.radar = .Some(radar_clear())
+    s.alert = .Some(.HeartHigh(180))
+    let frame = MapFrame.new()
+    map_line(mut frame, (28.0, 24.0), (239.0, 287.0), .Course)
+    let (lost, labels) = capture_map(s, frame, .None)
+    assert has_text(labels, "NO GPS YET") && has_text(labels, "MAP STARTS WITH GPS")
+    assert has_text(labels, "STORAGE FAULT") && !has_text(labels, "18.0")
+    assert !has_text(labels, "TO START") && !has_text(labels, "N") && !has_text(labels, "100 M")
+    assert lost[222 * 240 + 134] == DARK.bg && lost[100 * 240 + 12] == DARK.info
+    frame.clear()
+    let (empty, _) = capture_map(s, frame, .None)
+    assert lost == empty
+    let h = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    let _ = provide { CaptureText(h) } {
+        paint_bands(8, { y, mut buf => paint_no_track(s, y, mut buf) })
+    }
+    let missing = unwrap_hits(move h)
+    assert has_text(missing, "NO TRACK") && !has_text(missing, "NO GPS YET")
+}
+
+test "the map rotates the turn with the road and keeps it clear of the radar" {
+    let course = vana.course.Course.demo()
+    course.observe(0, .Some(.{ taken_ms: 0, position: .{ lat_e7: 9000, lon_e7: 0 } }), .Preview)
+    let place = course.place((9000, 0), 0.011119508)
+    let pose = map_pose(.Some(1024))
+    pose.east = 0.0
+    pose.north = 0.0
+    let camera = Projection.new(Zoom.new(), pose, RADAR_WIDTH)
+    let map = riding_map()
+    map.rider = camera.rider()
+    let assert .Some(start) = course.route_start(place, pose)
+    let frame = MapFrame.new()
+    frame.course(camera, course, place, start, course.map_marker(place))
+    for light in [false, true] {
+        let s = sample_recording(.Ready, false, light)
+        s.radar = .Some(radar_threats())
+        s.sign = .Turn(.Right, vana.course.Distance.from_mm(100000))
+        let (p, labels) = capture_map(s, frame, .Some(map))
+        assert has_text(labels, "100") && has_text(labels, "KM")
+        let theme = theme_for(light)
+        assert p[222 * 240 + 76] == map_theme(light).on_tone && p[203 * 240 + 68] == map_theme(light).on_tone
+        assert p[52 * 240 + 12] == theme.bad
+    }
+    pose.east = 1000.0
+    let far = Projection.new(Zoom.new(), pose, RADAR_WIDTH)
+    frame.clear()
+    frame.course(far, course, place, start, course.map_marker(place))
+    let screen = sample_recording(.Ready, false, false)
+    let (offscreen, _) = capture_map(screen, frame, .Some(map))
+    frame.clear()
+    let (empty, _) = capture_map(screen, frame, .Some(map))
+    assert offscreen == empty
+}
+
+test "a junction behind the rider stays visible on the map" {
+    let frame = MapFrame.new()
+    let map = riding_map()
+    let camera = Projection.new(Zoom.new(), map_pose(.None), 0)
+    return_to_junction(mut frame, camera, (120.0, 268.0))
+    let s = sample_recording(.Ready, false, false)
+    s.sign = .OffCourse(vana.course.Distance.from_mm(70000))
+    let (p, labels) = capture_map(s, frame, .Some(map))
+    for label in ["TURN BACK", "KM", "100 M"] { assert has_text(labels, label) }
+    assert p[268 * 240 + 120] == DARK.on_tone && p[268 * 240 + 128] == DARK.warn
+    assert p[244 * 240 + 120] == DARK.warn
+    frame.clear()
+    return_to_junction(mut frame, camera, (120.0, 350.0))
+    let (edge, _) = capture_map(s, frame, .Some(map))
+    assert edge[244 * 240 + 120] == DARK.warn && edge[287 * 240 + 120] != DARK.on_tone
+}
+
+test "the route begins on the matched leg, even when another leg is nearer" {
+    let course = vana.course.Course.demo()
+    let place = course.place((9000, 0), 0.011119508)
+    let pose = map_pose(.Some(0))
+    pose.east = 0.0
+    pose.north = 0.0
+    let assert .Some(before) = course.route_start(place, pose)
+    assert before.joining && before.next == 1 && before.point.1.abs() < 0.1
+    assert before.remaining.round().to_u32() == 600
+    course.observe(0, .Some(.{ taken_ms: 0, position: .{ lat_e7: 9000, lon_e7: 0 } }), .Preview)
+    pose.east = 300.0
+    pose.north = 180.0
+    let assert .Some(following) = course.route_start(place, pose)
+    assert !following.joining && following.next == 1 && following.point.0 == 0.0
+    assert following.remaining.round().to_u32() == 600
+    assert course.stop_following()
+    let assert .Some(stopped) = course.route_start(place, pose)
+    assert !stopped.joining && stopped.next == 1 && stopped.point.0 == 0.0
+}
+
+// RGB565, little endian, rows 22..290 of the C606. The Rust map::paint
+// reference uses the same Track, no radar, default zoom and both looks.
+priv fn rust_ground(frame: MapFrame, night: u32, day: u32) {
+    for light in [false, true] {
+        let s = sample_recording(.Ready, false, light)
+        let (p, _) = capture_map(s, frame, .Some(riding_map()))
+        let bytes = std.bytes.Bytes.with_capacity(240 * 268 * 2)
+        for pixel in p[22 * 240..290 * 240] { bytes.push_u16_le(pixel) }
+        let expected = if light { day } else { night }
+        assert std.hash.crc32(bytes.view_of()) == expected
+    }
+}
+
+test "day and night C606 ground pixels match Rust through joining, turning and returning" {
+    let course = vana.course.Course.demo()
+    let place = course.place((0, 0), 0.011119508)
+    let pose = map_pose(.Some(0))
+    pose.east = 0.0
+    pose.north = 9000.0 * 0.011119508
+    let frame = MapFrame.new()
+    rust_ground(frame, 0x339ac4df, 0x799e8fc6)
+    let camera = Projection.new(Zoom.new(), pose, 0)
+    let assert .Some(join) = course.route_start(place, pose)
+    frame.course(camera, course, place, join, .None)
+    rust_ground(frame, 0x5148bc51, 0x1a647052)
+    course.observe(0, .Some(.{ taken_ms: 0, position: .{ lat_e7: 9000, lon_e7: 0 } }), .Preview)
+    let assert .Some(turn) = course.route_start(place, pose)
+    frame.clear()
+    frame.course(camera, course, place, turn, course.map_marker(place))
+    rust_ground(frame, 0xdbebafbb, 0xa1b30887)
+    let assert .Some(at) = course.vertex(place, 1)
+    frame.clear()
+    frame.course(camera, course, place, turn, .Some(.Turn { at, remaining: course.total_m() - at.1 }))
+    rust_ground(frame, 0xd9155b6f, 0x14b6f43a)
+    let back = vana.course.RouteStart { point: at, next: 2, remaining: 45000.0 * 0.011119508, joining: false }
+    pose.north = 150.0
+    for east in [-83.3f32, -400.0] {
+        pose.east = east
+        frame.clear()
+        frame.course(Projection.new(Zoom.new(), pose, 0), course, place, back, .Some(.Junction(at)))
+        if east == -400.0 { rust_ground(frame, 0x474b1a99, 0x410efc73) }
+        else { rust_ground(frame, 0x6e21b5fc, 0x5c126fc6) }
+    }
+    frame.clear()
+    pose.east = 141.0
+    pose.north = 103.0
+    pose.heading = .Some(384)
+    let crumbs: [vana.ride.Crumb; 3] = [.{}, .{ east: 33.4, north: 29.8 }, .{ east: 140.0, north: 101.0 }]
+    frame.ridden(Projection.new(Zoom.new(), pose, 0), crumbs)
+    rust_ground(frame, 0x7e76b735, 0x1f9d7c13)
+    frame.clear()
+    draw_street(mut frame, (-5.0, 32.5), (247.3, 205.6), false)
+    draw_street(mut frame, (201.5, 50.0), (44.25, 291.0), true)
+    rust_ground(frame, 0xaa288430, 0xba296b07)
+}

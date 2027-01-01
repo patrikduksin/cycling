@@ -1,0 +1,152 @@
+namespace vana.record
+
+@derive(Copy, Eq)
+pub struct Recovery {
+    pub ride_id: u32,
+    pub next_sequence: u32,
+    pub summary: vana.ride.Summary,
+    pub gap: bool = false,
+    pub sampled: bool = false,
+}
+
+pub fn Recovery.terminal(r: Recovery) -> Entry {
+    Entry { kind: .Recovered, ride_id: r.ride_id, sequence: r.next_sequence, active_ms: r.summary.active_ms }
+}
+
+pub struct Scanner {
+    priv current: Option<Recovery> = .None,
+    priv last_id: u32 = 0,
+    priv foreign_data: bool = false,
+    priv speed: Option<u32> = .None,
+    priv dated: Option<(u64, u64)> = .None,
+    priv resumed: bool = false,
+}
+
+pub fn Scanner.new() -> Scanner { Scanner {} }
+pub fn Scanner.open(scan: Scanner) -> Option<Recovery> { scan.current }
+pub fn Scanner.stopped_utc(scan: Scanner) -> Option<u64> {
+    let (utc, active) = scan.dated?
+    let last = scan.current?
+    .Some(utc.saturating_add(last.summary.active_ms - active))
+}
+pub fn Scanner.foreign(scan: Scanner) -> bool { scan.foreign_data }
+pub fn Scanner.next_ride_id(scan: Scanner) -> u32 { std.num.max(1, next(scan.last_id)) }
+
+/// Feed one physical slot in append order. False means occupied and invalid.
+/// Never use a rejected record to advance the ride's clock or sequence.
+pub fn Scanner.accept(mut scan: Scanner, slot: [u8]) -> bool {
+    if slot.len() == 256 && erased(slot) { return true }
+    let .Some(entry) = decode(slot) else {
+        let known = scan.last_id != 0 && slot.len() == 256 && slot[0..4] == b"RIDE" && slot[4] == 2
+        if !known && !torn(slot) { scan.foreign_data = true }
+        return reject(mut scan)
+    }
+    scan.accept_entry(entry)
+}
+
+/// Check a decoded entry with the same clock and sequence rules on mount
+/// and on export. Validate the entire batch before counting any sample.
+pub fn Scanner.accept_entry(mut scan: Scanner, entry: Entry) -> bool {
+    if entry.count > 4 || (entry.kind == .Samples) != (entry.count != 0) { return reject(mut scan) }
+    if entry.kind == .Start {
+        scan.current = .Some(.{
+            ride_id: entry.ride_id, next_sequence: next(entry.sequence),
+            summary: .{ phase: .Recording, active_ms: entry.active_ms },
+        })
+        scan.last_id = entry.ride_id
+        scan.speed = .None
+        scan.dated = .None
+        scan.resumed = false
+        return true
+    }
+    let .Some(ride) = scan.current else { return false }
+    if entry.ride_id != ride.ride_id || entry.sequence != ride.next_sequence
+        || entry.active_ms < ride.summary.active_ms { return reject(mut scan) }
+    if ride.summary.phase == .Paused && (entry.active_ms != ride.summary.active_ms
+        || entry.kind == .Samples || entry.kind == .Pause) { return reject(mut scan) }
+    match entry.kind {
+        .Start => return false,
+        .Samples => {
+            let previous = ride.summary.active_ms
+            for i in 0..entry.count.to_u64() {
+                let at = entry.samples[i].active_ms
+                if at < previous { return reject(mut scan) }
+                previous = at
+            }
+            if previous != entry.active_ms { return reject(mut scan) }
+            for i in 0..entry.count.to_u64() {
+                observe(mut scan, mut ride, entry.samples[i])
+            }
+        },
+        .Pause => {
+            advance(mut ride.summary, entry.active_ms, scan.speed)
+            ride.summary.phase = .Paused
+            scan.speed = .None
+        },
+        .Resume => {
+            scan.resumed = ride.summary.phase == .Paused
+            ride.summary.phase = .Recording
+            scan.speed = .None
+        },
+        .Finish | .Recovered | .Full => {
+            scan.current = .None
+            return true
+        },
+    }
+    ride.summary.active_ms = entry.active_ms
+    ride.next_sequence = next(entry.sequence)
+    scan.current = .Some(ride)
+    true
+}
+
+priv fn reject(mut scan: Scanner) -> bool {
+    if scan.current is .Some(open) {
+        let ride = open
+        ride.gap = true
+        scan.current = .Some(ride)
+    }
+    false
+}
+
+priv fn erased(slot: [u8]) -> bool {
+    for byte in slot { if byte != 255 { return false } }
+    true
+}
+
+// NOR can only clear bits. Do not mistake foreign versions for free space.
+pub fn torn(slot: [u8]) -> bool {
+    if slot.len() != 256 || erased(slot[0..5]) { return false }
+    let word = std.bytes.load_u32_le(slot, 252)
+    if word == COMMITTED || (word & COMMITTED) != COMMITTED { return false }
+    let header: [u8; 5] = [82, 73, 68, 69, 2]
+    for i in 0..5 {
+        if (slot[i] & header[i]) != header[i] { return false }
+    }
+    true
+}
+
+priv fn advance(mut summary: vana.ride.Summary, at: u64, speed: Option<u32>) {
+    if speed is .Some(mm_s) {
+        let mm = vana.ride.distance_mm(mm_s, at - summary.active_ms)
+        summary.distance_mm = summary.distance_mm.saturating_add(mm)
+    }
+    summary.active_ms = at
+}
+
+priv fn observe(mut scan: Scanner, mut ride: Recovery, sample: Sample) {
+    advance(mut ride.summary, sample.active_ms, sample.speed_mm_s)
+    ride.sampled = true
+    scan.speed = sample.speed_mm_s
+    if sample.lap is .Some(lap) && lap != .Ride {
+        ride.summary.laps = ride.summary.laps.saturating_add(1)
+    }
+    if sample.utc_ms is .Some(utc) {
+        if scan.resumed && scan.dated is .Some(pair) {
+            let (before, active) = pair
+            let paused = utc.saturating_sub(before).saturating_sub(sample.active_ms - active)
+            ride.summary.paused_ms = ride.summary.paused_ms.saturating_add(paused)
+        }
+        scan.dated = .Some((utc, sample.active_ms))
+        scan.resumed = false
+    }
+}

@@ -1,0 +1,175 @@
+namespace sim
+
+priv service AccessPoint {
+    fn reset()
+    fn automatic()
+    fn input(text: str) -> bool
+}
+
+priv layer WifiLab: vana.wifi.Radio, vana.wifi.Access, AccessPoint {
+    let next: std.cell.Cell<vana.wifi.Event> = std.cell.Cell.new(vana.wifi.Event.None)
+    let up: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let ap: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let ready: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let remaining: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+
+    let simulate: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let answer: std.cell.Cell<vana.wifi.Event> = std.cell.Cell.new(vana.wifi.Event.None)
+
+    fn automatic() { simulate.set(true) }
+    fn reset() {
+        ap.set(false)
+        simulate.set(false)
+        answer.set(.None)
+        next.set(.None)
+        up.set(false)
+        ready.set(false)
+        remaining.set(0)
+    }
+    fn input(text: str) -> bool {
+        if ap.get() || next.get() == .Stopped { return false }
+        match text {
+            "AIR JOINED" => next.set(.Joined),
+            "AIR ADDRESS" => up.set(true),
+            "AIR EXPIRED" => up.set(false),
+            "AIR LOST" => { up.set(false); next.set(.Left(200)) },
+            "AIR NO_AP" => next.set(.Left(201)),
+            "AIR AUTH" => next.set(.Left(202)),
+            _ => return false,
+        }
+        true
+    }
+
+    fn setup(step: vana.wifi.Setup) -> bool {
+        if step == .Start { next.set(if ap.get() { .ApStarted } else { .Started }) }
+        true
+    }
+    fn event() -> vana.wifi.Event {
+        let value = next.get()
+        next.set(.None)
+        value
+    }
+    fn scan(dwell_ms: u32) -> vana.wifi.Start {
+        if (ready.get() && !up.get()) || dwell_ms != 250 { return .Failed }
+        remaining.set(2)
+        next.set(.Done)
+        .Started
+    }
+    fn cancel() -> bool { next.set(.Failed); true }
+    fn stop() -> bool {
+        next.set(if ap.get() { .ApStopped } else { .Stopped })
+        remaining.set(0)
+        up.set(false)
+        true
+    }
+    fn count() -> Option<u32> { .Some(remaining.get()) }
+    fn read(mut ssid: [u8]) -> Option<vana.wifi.Observation> {
+        let n = remaining.get()
+        if n == 0 { return .None }
+        remaining.set(n - 1)
+        let _ = std.slice.copy_bytes(mut ssid, if n == 2 { "Workshop" } else { "Cafe" })
+        if n == 2 { .Some(.{ channel: 6, rssi: -50, auth: .Wpa2 }) }
+        else { .Some(.{ channel: 11, rssi: -80, auth: .Wpa3 }) }
+    }
+    fn clear() -> bool { remaining.set(0); true }
+
+    fn install(ssid: [u8], password: [u8], _wpa3: bool) -> bool {
+        if ssid.is_empty() || password.is_empty() || ready.get() { return false }
+        if ssid != b"Workshop" { answer.set(.Left(201)) }
+        else if password != b"correct horse" { answer.set(.Left(202)) }
+        else { answer.set(.Joined) }
+        ready.set(true)
+        true
+    }
+    fn connect(automatic: bool) -> bool {
+        if !ready.get() { return false }
+        if automatic || simulate.get() {
+            next.set(answer.get())
+            up.set(answer.get() == .Joined)
+        }
+        true
+    }
+    fn address(access_point: bool) -> Option<[u8; 4]> {
+        if access_point && ap.get() { return .Some([192, 168, 4, 1]) }
+        if !access_point && up.get() { return .Some([192, 168, 1, 42]) }
+        .None
+    }
+    fn ap_mode() -> bool {
+        if ready.get() || ap.get() { return false }
+        ap.set(true)
+        true
+    }
+    fn configure_ap(ssid: [u8], password: [u8]) -> bool {
+        ap.get() && !ssid.is_empty() && password.len() >= 8
+    }
+    fn restore() -> bool { ap.set(false); true }
+    fn rssi() -> Option<i32> { if ready.get() { .Some(-50) } else { .None } }
+    fn forget() -> bool { ready.set(false); true }
+}
+
+test "the simulated scan returns two names to the phone and only counts to the console" {
+    provide { WifiLab } {
+        let scan = vana.wifi.Scan.new()
+        assert scan.command("WIFI SCAN", 0).status == "OK"
+        scan.poll(10)
+        scan.poll(20)
+        assert scan.networks() == "[{\"ssid\":\"Workshop\",\"rssi\":-50,\"secure\":true},{\"ssid\":\"Cafe\",\"rssi\":-80,\"secure\":true}]"
+        let data = scan.command("WIFI STATUS", 20).data
+        assert data.contains("valid=2 open=0 wpa2=1 wpa3=1")
+        assert !data.contains("Workshop") && !data.contains("Cafe")
+    }
+}
+
+test "the phone can rescan while the station has an address" {
+    provide { WifiLab } {
+        let c = vana.wifi.Client.new()
+        assert c.phone_configure(0, vana.wifi.Network.new("Workshop", "test-only", false)) == .Some(1)
+        c.poll(1)
+        assert AccessPoint.input("AIR JOINED")
+        c.poll(2)
+        assert AccessPoint.input("AIR ADDRESS")
+        c.poll(3)
+        assert c.phone_scan(4) == .Some(2)
+        c.poll(5)
+        let json = c.phone_status()
+        assert json.contains("\"state\":\"connected\",\"online\":true,\"rssi\":-50")
+        assert json.contains("\"ssid\":\"Cafe\"") && !json.contains("test-only")
+        assert !c.busy() && c.status().link == .Address
+    }
+}
+
+test "ride boot joins the saved network, lends the radio once and resumes after shutdown" {
+    provide { WifiLab } {
+        let c = vana.wifi.Client.new(vana.wifi.Network.new("Workshop", "correct horse", false))
+        assert c.connect_saved(0) && !c.connect_saved(0)
+        c.poll(1)
+        c.poll(2)
+        assert c.station_ipv4().is_none()
+        c.poll(3)
+        assert c.station_ipv4() == .Some([192, 168, 1, 42])
+        let assert .Some(first) = c.start_ap(4, "session", "one-time")
+        assert c.station_ipv4().is_none()
+        c.poll(5)
+        c.poll(6)
+        assert c.ap_ipv4(first) == .Some([192, 168, 4, 1])
+        assert c.stop_ap(7, first) && c.ap_ipv4(first).is_none()
+        for i in 8..12 { c.poll(i) }
+        assert c.station_ipv4() == .Some([192, 168, 1, 42])
+        let assert .Some(second) = c.start_ap(12, "second", "different")
+        c.poll(13)
+        c.poll(14)
+        assert c.ap_ipv4(first).is_none() && !c.stop_ap(15, first)
+        assert c.ap_ipv4(second).is_some()
+        assert c.suspend(16) && c.ap_ipv4(second).is_none()
+        c.poll(17)
+        assert !c.active() && c.station_ipv4().is_none()
+        assert c.connect_saved(18)
+        for i in 19..22 { c.poll(i) }
+        assert c.station_ipv4().is_some()
+        assert AccessPoint.input("AIR LOST")
+        c.poll(22)
+        assert c.station_ipv4().is_none()
+        c.poll(23)
+        assert c.status().link == .Retrying && c.station_ipv4().is_none()
+    }
+}

@@ -1,0 +1,105 @@
+namespace vana.wifi
+
+@derive(Copy, Eq, Hash)
+priv enum ApAction { StationStop, StationStart, ApStart, ApStop, Close, Suspend, Timeout }
+
+@derive(Copy, Eq, Hash)
+priv struct ApHistory {
+    priv events: [ApAction; 4] = [.Timeout; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Handoff { priv early_release: bool }
+
+impl verify.Model<ApHistory, ApAction> for Handoff {
+    fn init(_m: Self, mut out: Vec<ApHistory>) { out.push(ApHistory {}) }
+
+    fn actions(_m: Self, h: ApHistory, mut out: Vec<ApAction>) {
+        if h.count == h.events.len() { return }
+        out.push(.StationStop)
+        out.push(.StationStart)
+        out.push(.ApStart)
+        out.push(.ApStop)
+        out.push(.Close)
+        out.push(.Suspend)
+        out.push(.Timeout)
+    }
+
+    fn step(_m: Self, h: ApHistory, action: ApAction) -> Option<ApHistory> {
+        let next = h
+        next.events[h.count] = action
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: ApHistory, mut broken: Vec<verify.FailureId>) {
+        provide { Bench } {
+            if !handoff_safe(h, m.early_release) {
+                broken.push(verify.FailureId.invariant("wifi_handoff", .Custom("exclusive radio")))
+            }
+        }
+    }
+}
+
+priv fn handoff_safe(h: ApHistory, early_release: bool) -> bool needs { Radio, Access, Control } {
+    let c = linked()
+    let assert .Some(id) = c.start_ap(4, "session", "one-time")
+    let now: u64 = 4
+    let station_stopped = false
+    let beaconing = false
+    let ap_owned = false
+    let closed = false
+    let suspended = false
+    for i in 0..h.count {
+        now += 1
+        match h.events[i] {
+            .StationStop => {
+                station_stopped = true
+                Control.send(.Stopped, 0)
+            },
+            .StationStart => Control.send(.Started, 0),
+            .ApStart => {
+                if ap_owned && !closed { beaconing = true }
+                let d = Control.snapshot()
+                d.has_address = true
+                Control.set(d)
+                Control.send(.ApStarted, 0)
+            },
+            .ApStop => {
+                beaconing = false
+                ap_owned = false
+                Control.send(.ApStopped, 0)
+            },
+            .Close => {
+                closed = true
+                let _ = c.stop_ap(now, id)
+            },
+            .Suspend => {
+                closed = true
+                suspended = true
+                let _ = c.suspend(now)
+            },
+            .Timeout => now += 6000,
+        }
+        c.poll(now)
+        if early_release && c.ap_state() == .Stopping { c.ap = .Off }
+        let d = Control.snapshot()
+        if d.ap { ap_owned = true }
+        if d.overlap || c.station_ipv4().is_some() || c.ap_ipv4(id + 1).is_some() { return false }
+        if !station_stopped && (d.ap || d.cleared > 0) { return false }
+        if c.ap_ipv4(id).is_some() && (!beaconing || closed || !d.ap) { return false }
+        if ap_owned && (!c.active() || !c.busy() || c.ap_state() == .Off || d.configured) { return false }
+        if suspended && c.status().requested { return false }
+    }
+    true
+}
+
+test "only the matching stop callback transfers Wi-Fi ownership across a rider session" {
+    let result = verify.spec<Handoff, ApHistory, ApAction>(Handoff { early_release: false }).try_explore(.{})
+    result.verdict.assert_proved()
+    assert result.space.is_exhausted() && result.space.states_len() == 2801
+    let broken = verify.spec<Handoff, ApHistory, ApAction>(Handoff { early_release: true }).try_explore(.{})
+    verify.breaks("release on AP stop request", broken.verdict,
+        op: .Some("wifi_handoff"), kind: .Some(.Custom("exclusive radio"))).assert_caught()
+}

@@ -1,0 +1,108 @@
+namespace vana.alerts
+
+test "Rust settings bytes preserve radar and reject invalid limits" {
+    let s = Settings { heart_low_bpm: 110, heart_high_bpm: 172, power_low_w: 150,
+        power_high_w: 320, cadence_low_rpm: 70, fuel_every_min: 45, radar: false }
+    let bytes: [u8; 10] = [110, 172, 150, 0, 64, 1, 70, 45, 0, 255]
+    assert Settings.decode(bytes) == .Some(s)
+    let encoded = s.encode()
+    for i in 0..9 { assert encoded[i] == bytes[i] }
+    assert Settings.decode(bytes[0..8]).is_none()
+    assert Settings.decode(Settings {}.encode()) == .Some(Settings { radar: true })
+    bytes[8] = 2
+    assert Settings.decode(bytes).is_none()
+    bytes[8] = 1
+    bytes[7] = 25
+    assert Settings.decode(bytes).is_none()
+    bytes[7] = 60
+    bytes[6] = 201
+    assert Settings.decode(bytes).is_none()
+    bytes[6] = 200
+    bytes[4] = 209
+    bytes[5] = 7
+    assert Settings.decode(bytes).is_none()
+    bytes[4] = 208
+    assert Settings.decode(bytes).is_some()
+    bytes[0] = 172
+    assert Settings.decode(bytes).is_none()
+    bytes[0] = 0
+    bytes[1] = 251
+    assert Settings.decode(bytes).is_none()
+    bytes[1] = 250
+    assert Settings.decode(bytes).is_some()
+    bytes[4] = 149
+    bytes[5] = 0
+    assert Settings.decode(bytes).is_none()
+}
+
+test "simultaneous bands and fuel wait their turn and use the latest reading" {
+    let s = State.new()
+    let limits = Settings { heart_high_bpm: 170, power_high_w: 300, cadence_low_rpm: 70, fuel_every_min: 20 }
+    let sample = Sample { heart_bpm: .Some(180), power_watts: .Some(400), cadence_tenths: .Some(699) }
+    assert s.update(1190000, limits, .Recording, 1190000, sample).is_none()
+    assert s.update(1200000, limits, .Recording, 1200000, sample) == .Some(.HeartHigh(180))
+    sample.power_watts = .Some(350)
+    assert s.update(1202999, limits, .Recording, 1202999, sample).is_none()
+    assert s.update(1203000, limits, .Recording, 1203000, sample) == .Some(.PowerHigh(350))
+    assert s.update(1206000, limits, .Recording, 1206000, sample) == .Some(.CadenceLow(69))
+    assert s.update(1209000, limits, .Recording, 1209000, sample) == .Some(.Fuel)
+    assert s.update(2500000, limits, .Paused, 1209000, sample).is_none()
+    assert s.update(2500001, limits, .Recording, 2408999, .{}).is_none()
+    assert s.update(2500002, limits, .Recording, 2409000, .{}) == .Some(.Fuel)
+    assert s.update(2500003, limits, .Recording, 0, sample).is_none()
+    assert s.update(2510003, limits, .Recording, 10000, sample) == .Some(.HeartHigh(180))
+    assert s.update(3700003, limits, .Recording, 1200000, .{}) == .Some(.Fuel)
+}
+
+test "missing and paused readings break holds but preserve repeat cooldown across clock wrap" {
+    let s = State.new()
+    let limits = Settings { heart_low_bpm: 110 }
+    let low = Sample { heart_bpm: .Some(109) }
+    let start: u64 = 4294967296 - 5000
+    assert s.update(start, limits, .Recording, 0, low).is_none()
+    assert s.update(start + 9999, limits, .Recording, 0, low).is_none()
+    assert s.update(start + 10000, limits, .Recording, 0, low) == .Some(.HeartLow(109))
+    assert s.update(start + 11000, limits, .Recording, 0, .{}).is_none()
+    assert s.update(start + 12000, limits, .Paused, 0, low).is_none()
+    assert s.update(start + 129999, limits, .Recording, 0, low).is_none()
+    assert s.update(start + 130000, limits, .Recording, 0, low) == .Some(.HeartLow(109))
+}
+
+test "zero watts counts, coasting is quiet, recovery must hold continuously to rearm" {
+    let s = State.new()
+    let limits = Settings { power_low_w: 150, cadence_low_rpm: 70 }
+    let low = Sample { power_watts: .Some(0), cadence_tenths: .Some(0) }
+    let fine = Sample { power_watts: .Some(150) }
+    assert s.update(0, limits, .Recording, 0, low).is_none()
+    assert s.update(10000, limits, .Recording, 0, low) == .Some(.PowerLow(0))
+    assert s.update(11000, limits, .Recording, 0, fine).is_none()
+    assert s.update(20999, limits, .Recording, 0, low).is_none()
+    assert s.update(31000, limits, .Recording, 0, low).is_none()
+    assert s.update(32000, limits, .Recording, 0, fine).is_none()
+    assert s.update(41000, limits, .Recording, 0, .{}).is_none()
+    assert s.update(42000, limits, .Recording, 0, fine).is_none()
+    assert s.update(43000, limits, .Recording, 0, low).is_none()
+    assert s.update(53000, limits, .Recording, 0, low).is_none()
+    assert s.update(54000, limits, .Recording, 0, fine).is_none()
+    assert s.update(64000, limits, .Recording, 0, fine).is_none()
+    assert s.update(65000, limits, .Recording, 0, low).is_none()
+    assert s.update(75000, limits, .Recording, 0, low) == .Some(.PowerLow(0))
+}
+
+test "manual reminder holds by source and respects cooldown until resume" {
+    let s = State.new()
+    let wheel = Sample { motion: .Measured(.Wheel, 1667) }
+    let gps = Sample { motion: .Measured(.Gps, 2778) }
+    assert s.update(0, .{}, .AutoPaused, 0, wheel).is_none()
+    assert s.update(3000, .{}, .Paused, 0, wheel).is_none()
+    assert s.update(6000, .{}, .Paused, 0, gps).is_none()
+    assert s.update(10999, .{}, .Paused, 0, gps).is_none()
+    assert s.update(11000, .{}, .Paused, 0, gps) == .Some(.Remind)
+    assert s.update(12000, .{}, .Paused, 0, .{}).is_none()
+    assert s.update(13000, .{}, .Paused, 0, wheel).is_none()
+    assert s.update(40999, .{}, .Paused, 0, wheel).is_none()
+    assert s.update(41000, .{}, .Paused, 0, wheel) == .Some(.Remind)
+    assert s.update(42000, .{}, .Recording, 0, wheel).is_none()
+    assert s.update(43000, .{}, .Paused, 0, wheel).is_none()
+    assert s.update(46000, .{}, .Paused, 0, wheel) == .Some(.Remind)
+}

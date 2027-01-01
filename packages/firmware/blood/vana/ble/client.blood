@@ -1,0 +1,312 @@
+namespace vana.ble
+
+pub struct Client {
+    priv scan: Scan,
+    priv profile: Option<Profile> = .None,
+    priv session: Option<Session> = .None,
+    priv generation: u32 = 0,
+    priv resume: bool = false,
+}
+
+@derive(Copy, Eq)
+priv enum State {
+    Starting(u64), Searching(Search), Connecting, Gatt(Gatt),
+    Closing { retry: bool, next: u64 }, Retry, Failed, Idle,
+}
+
+priv struct Session {
+    priv profile: Profile,
+    priv target: Selection,
+    priv pinned: Option<Peer> = .None,
+    priv state: State = .Starting(0),
+    priv since: u64,
+    priv attempts: u8 = 1,
+    priv drops: u32 = 0,
+    priv unlink: bool = false,
+    priv battery: BatteryPoll = BatteryPoll {},
+}
+
+pub fn Client.new(saved: Option<Selection> = .None, profile: Option<Profile> = .None) -> Client {
+    Client { scan: Scan.new(saved), profile }
+}
+
+pub fn Client.configured(c: Client) -> bool { c.profile.is_some() && c.scan.saved.is_some() }
+
+pub fn Client.can_disconnect(c: Client) -> bool { c.active() || c.resume || c.configured() }
+
+pub fn Client.connect(mut c: Client, now: u64) -> bool {
+    if c.active() { return false }
+    let .Some(profile) = c.profile else { return false }
+    let .Some(target) = c.scan.saved else { return false }
+    c.resume = false
+    c.session = .Some(.{ profile, target, since: now })
+    true
+}
+
+priv fn disconnect(mut c: Client) {
+    c.resume = false
+    let .Some(s) = std.mem.replace(mut c.session, .None) else { return }
+    match s.state {
+        .Idle | .Failed | .Starting(_) | .Retry => s.state = .Idle,
+        .Closing { next, .. } => s.state = .Closing { retry: false, next },
+        _ => s.close(false),
+    }
+    c.session = .Some(s)
+}
+
+pub fn Client.select(mut c: Client, choice: Option<(Profile, Selection)>) {
+    disconnect(mut c)
+    c.scan = Scan.new(choice.map({ move pair => pair.1 }))
+    c.profile = choice.map({ move pair => pair.0 })
+}
+
+pub fn Client.active(c: Client) -> bool {
+    if c.scan.active() { return true }
+    let .Some(s) = c.session else { return false }
+    match s.state { .Idle | .Failed => false, _ => true }
+}
+
+pub fn Client.streaming(c: Client) -> bool {
+    c.session is .Some(s) && s.state is .Gatt(.Streaming(_))
+}
+
+@derive(Copy, Eq)
+pub struct Observation {
+    pub profile: Profile,
+    pub connected: bool,
+    pub battery: Option<vana.sensors.BatteryStatus>,
+}
+
+pub fn Client.observation(c: Client) -> Option<Observation> {
+    let .Some(s) = c.session else { return .None }
+    if s.state is .Idle | .Failed | .Closing { retry: false, .. } { return .None }
+    .Some(.{ profile: s.profile, connected: c.streaming(), battery: c.battery().map { move b => b.status } })
+}
+
+pub fn Client.battery(c: Client) -> Option<vana.sensors.Battery> {
+    let .Some(s) = c.session else { return .None }
+    s.battery.latest
+}
+
+pub fn Client.battery_percent(c: Client) -> Option<u8> {
+    let .Some(s) = c.session else { return .None }
+    s.battery.percent
+}
+
+pub fn Client.scanning(c: Client) -> bool { c.scan.active() }
+
+/// Keep the selected peer, but wait for the central's close callback before
+/// lending the controller. An explicit disconnect cancels the return trip.
+pub fn Client.for_phone(mut c: Client, wanted: bool, now: u64) {
+    if c.scanning() { return }
+    if wanted && !c.resume && c.active() {
+        if c.session is .Some(s) && s.state is .Closing { retry: false, .. } { return }
+        disconnect(mut c)
+        c.resume = true
+    } else if !wanted && c.resume && !c.active() {
+        c.resume = false
+        let .Some(s) = std.mem.replace(mut c.session, .None) else { return }
+        c.session = .Some(.{ profile: s.profile, target: s.target, pinned: s.pinned, since: now })
+    }
+}
+
+pub fn Client.suspend(mut c: Client, now: u64) -> bool needs { Radio } {
+    disconnect(mut c)
+    !c.scanning() || c.scan.command("BLE CANCEL", now).status == "OK"
+}
+
+pub fn Client.sensor_state(c: Client) -> str {
+    if c.scanning() { return "scanning" }
+    let .Some(s) = c.session else { return "idle" }
+    match s.state {
+        .Idle => "idle", .Starting(_) => "starting", .Searching(_) => "scanning",
+        .Connecting => "connecting", .Gatt(.Streaming(_)) => "connected",
+        .Gatt(_) => "discovering", .Closing { .. } => "closing",
+        .Retry => "retry", .Failed => "failed",
+    }
+}
+
+priv fn Client.status(c: Client, status: str) -> vana.console.Reply {
+    let state = c.sensor_state()
+    let .Some(s) = c.session else {
+        return .{ status: status.clone(), data: "sensor=idle" }
+    }
+    let profile = match s.profile { .Hr => "HR", .Csc => "CSC" }
+    let data = "sensor=$state profile=$profile attempts=${s.attempts} dropped=${s.drops}"
+    if c.battery_percent() is .Some(percent) { data.push(" battery_percent=$percent") }
+    .{ status: status.clone(), data }
+}
+
+priv fn selection(text: str, saved: Option<Selection>) -> Option<(Profile, Selection)> {
+    for profile in [Profile.Hr, Profile.Csc] {
+        let prefix = match profile { .Hr => "BLE SENSOR CONNECT HR", .Csc => "BLE SENSOR CONNECT CSC" }
+        if text == prefix { return .Some((profile, saved?)) }
+        if text.starts_with(prefix) && text.len() > prefix.len() && text.byte(prefix.len()) == 32 {
+            let name = text[prefix.len() + 1..]
+            if name.trim().is_empty() { return .None }
+            return .Some((profile, Selection.new(name, .None)?))
+        }
+    }
+    .None
+}
+
+pub fn Client.command(mut c: Client, text: str, now_ms: u64) -> vana.console.Reply needs { Radio } {
+    if text == "BLE CONNECT" || text == "BLE RECONNECT" {
+        if !c.configured() { return c.status("UNCONFIGURED") }
+        return if c.connect(now_ms) { c.status("OK") } else { c.status("BUSY") }
+    }
+    if text == "BLE DISCONNECT" || text == "BLE SENSOR DISCONNECT" {
+        disconnect(mut c)
+        return c.status("OK")
+    }
+    if !text.starts_with("BLE SENSOR ") {
+        if text == "BLE SCAN" && !c.scan.active() && c.active() { return c.status("BUSY") }
+        return c.scan.command(text, now_ms)
+    }
+    if text == "BLE SENSOR STATUS" { return c.status("OK") }
+    let .Some((profile, target)) = selection(text, c.scan.saved) else {
+        return .{ status: "ERROR", data: "invalid sensor selection" }
+    }
+    if c.active() { return c.status("BUSY") }
+    c.resume = false
+    c.session = .Some(.{ profile, target, since: now_ms })
+    c.status("OK")
+}
+
+priv fn Session.close(mut s: Session, retry: bool) {
+    s.unlink = s.unlink || (s.state is .Gatt(.Streaming(_)))
+    s.battery = BatteryPoll {}
+    s.state = .Closing { retry, next: 0 }
+}
+
+priv fn Session.retry(mut s: Session, now: u64) {
+    s.state = if s.attempts < 3 { .Retry } else { .Failed }
+    s.since = now
+}
+
+priv fn Session.step(mut s: Session, generation: u32, callback: Callback, bytes: [u8], now: u64) -> Effect needs { Central } {
+    if callback.generation != generation { return .Wait }
+    let event = callback.event
+    if event is .Closed {
+        s.battery = BatteryPoll {}
+        if s.state is .Closing { retry: false, .. } {
+            s.state = .Idle
+        } else {
+            s.unlink = s.unlink || (s.state is .Gatt(.Streaming(_)))
+            s.retry(now)
+        }
+        return .Wait
+    }
+    if s.state is .Closing { .. } { return .Wait }
+    if event is .Dropped(count) {
+        s.drops = s.drops.saturating_add(count)
+        if s.state is .Searching(_) {
+            s.state = .Searching(.{})
+            return .Wait
+        }
+        return .Abort
+    }
+    if event is .Failed { return .Abort }
+    match (s.state, event) {
+        (.Searching(search), .Advertisement(address, random, length)) if length <= bytes.len() => {
+            let peer = Peer { address, random }
+            if s.pinned is .Some(pin) && peer != pin { return .Wait }
+            let candidates = search
+            if !matches(mut candidates, s.target, s.profile, peer, bytes[..length]) {
+                s.state = .Searching(candidates)
+                return .Wait
+            }
+            s.pinned = .Some(peer)
+            s.state = .Connecting
+            .Send(.Connect(address, random))
+        },
+        (.Connecting, .Connected) => {
+            s.state = .Gatt(.Services(.None))
+            .Send(.Service(service_uuid(s.profile)))
+        },
+        (.Gatt(gatt), _) => {
+            if gatt is .Streaming(_) { battery_step(mut s.battery, generation, now, .Some(event), bytes) }
+            let g = gatt
+            let effect = gatt_step(mut g, s.profile, event, bytes)
+            s.state = .Gatt(g)
+            effect
+        },
+        _ => .Wait,
+    }
+}
+
+priv fn Session.poll(mut s: Session, mut generation: u32, now: u64) -> Option<Update> needs { Central } {
+    let elapsed = now.saturating_sub(s.since)
+    if s.state is .Retry {
+        if elapsed < 2000 { return .None }
+        s.attempts += 1
+        s.since = now
+        s.state = .Starting(0)
+    }
+    if s.state is .Starting(next) {
+        if now.saturating_sub(s.since) >= 2000 || generation == std.u32.MAX {
+            s.state = .Failed
+        } else if now >= next {
+            match Central.request(generation + 1, .Discover(WINDOW_MS)) {
+                .Started => {
+                    generation += 1
+                    s.state = .Searching(.{})
+                    s.since = now
+                },
+                .Pending => s.state = .Starting(now.saturating_add(100)),
+                .Failed => s.retry(now),
+            }
+        }
+        return .None
+    }
+    if s.state == .Idle || s.state == .Failed { return .None }
+    let deadline: u64 = if s.state is .Searching(_) { WINDOW_MS.to_u64() } else { 10000 }
+    if !(s.state is .Closing { .. }) && elapsed >= deadline { s.close(true) }
+    let bytes: [u8; 60] = [0; 60]
+    for _ in 0..4 {
+        let .Some(callback) = Central.receive(mut bytes) else { break }
+        match s.step(generation, callback, bytes, now) {
+            .Wait => if s.state == .Idle || s.state == .Retry || s.state == .Failed { break },
+            .Send(op) => {
+                if Central.request(generation, op) is .Started {
+                    s.since = now
+                } else {
+                    s.close(true)
+                }
+                break
+            },
+            .Publish(update) => {
+                s.since = now
+                return .Some(update)
+            },
+            .Abort => {
+                s.close(true)
+                break
+            },
+        }
+    }
+    match s.state {
+        .Closing { retry, next } if now >= next => {
+            let _ = Central.request(generation, .Close)
+            s.state = .Closing { retry, next: now.saturating_add(1000) }
+        },
+        _ => {},
+    }
+    if s.unlink {
+        s.unlink = false
+        return .Some(.Link(false))
+    }
+    .None
+}
+
+pub fn Client.poll(mut c: Client, now_ms: u64) -> Option<Update> needs { Radio, Central } {
+    if c.scan.active() {
+        c.scan.poll(now_ms)
+        return .None
+    }
+    let .Some(s) = std.mem.replace(mut c.session, .None) else { return .None }
+    let update = s.poll(mut c.generation, now_ms)
+    if s.state is .Gatt(.Streaming(_)) { battery_step(mut s.battery, c.generation, now_ms, .None, b"") }
+    c.session = .Some(s)
+    update
+}

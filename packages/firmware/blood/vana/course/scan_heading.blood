@@ -1,0 +1,46 @@
+namespace vana.course
+
+// A one-ulp change at a reversal can flip the sign of a 180 degree swing
+// and merge different bends. Blood's atan2 widens to f64. Use the same f32
+// reduction as Rust libm 0.2.16 atan2f and atanf for finite course vectors.
+//
+// Adapted from FreeBSD msun e_atan2f.c and s_atanf.c via Rust libm.
+// Conversion to float by Ian Lance Taylor, Cygnus Support, ian@cygnus.com.
+// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+//
+// Developed at SunPro, a Sun Microsystems, Inc. business.
+// Permission to use, copy, modify, and distribute this
+// software is freely granted, provided that this notice
+// is preserved.
+
+priv fn way(a: Point, b: Point, minimum: f32 = 2.5) -> Option<f32> {
+    if distance(a, b) < minimum { return .None }
+    let east = b.x - a.x
+    let north = b.y - a.y
+    if east == 0.0 { return .Some(if north < 0.0 { 180.0 } else { 0.0 }) }
+    if north == 0.0 { return .Some(if east < 0.0 { -90.0 } else { 90.0 }) }
+    let z = acute_angle((east / north).abs())
+    let angle = if north > 0.0 { z } else { std.f32.PI - (z + 8.7422776573e-08) }
+    .Some((if east < 0.0 { -angle } else { angle }) * 57.29578)
+}
+
+priv fn acute_angle(ratio: f32) -> f32 {
+    if ratio >= 67108864.0 { return std.f32.PI / 2.0 }
+    let reduced: (f32, f32, f32) = if ratio < 0.4375 {
+        (ratio, 0.0, 0.0)
+    } else if ratio < 0.6875 {
+        ((2.0 * ratio - 1.0) / (2.0 + ratio), 4.6364760399e-01, 5.0121582440e-09)
+    } else if ratio < 1.1875 {
+        ((ratio - 1.0) / (ratio + 1.0), 7.8539812565e-01, 3.7748947079e-08)
+    } else if ratio < 2.4375 {
+        ((ratio - 1.5) / (1.0 + 1.5 * ratio), 9.8279368877e-01, 3.4473217170e-08)
+    } else {
+        (-1.0 / ratio, 1.5707962513, 7.5497894159e-08)
+    }
+    let (x, hi, lo) = reduced
+    let z = x * x
+    let w = z * z
+    let odd = z * (3.3333328366e-01 + w * (1.4253635705e-01 + w * 6.1687607318e-02))
+    let even = w * (-1.9999158382e-01 - w * 1.0648017377e-01)
+    hi - ((x * (odd + even) - lo) - x)
+}

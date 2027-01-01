@@ -1,0 +1,22 @@
+namespace vana.app
+
+pub fn App.battery(app: App) -> Option<u8> { app.battery.percent() }
+
+pub fn App.battery_status(app: App, now: u64) -> vana.battery.Status { app.battery.status(now) }
+
+pub fn App.battery_command(app: App, now: u64) -> vana.console.Reply {
+    let s = app.battery_status(now)
+    let level = if s.percent is .Some(pct) {
+        let mv = if s.millivolts is .Some(v) { "$v" } else { "-" }
+        "percent=$pct millivolts=$mv age_ms=${s.age_ms ?? 0} fresh=${s.fresh}"
+    } else { "battery=unavailable" }
+    let power = if s.power_status is .Some(raw) {
+        "power_status=$raw power_age_ms=${s.power_age_ms ?? 0} power_fresh=${s.power_fresh} charging=${s.charging == .Some(true)}"
+    } else { "power=unavailable" }
+    let minutes = if s.minutes_left is .Some(value) { "$value" } else { "-" }
+    let news = match s.news {
+        .Some(.Charging { .. }) => "charging", .Some(.Low { .. }) => "low",
+        .Some(.Critical { .. }) => "critical", .Some(.Left { .. }) => "left", .None => "-",
+    }
+    .{ data: "$level $power minutes_left=$minutes news=$news" }
+}

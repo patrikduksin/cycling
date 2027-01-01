@@ -1,0 +1,110 @@
+namespace vana.course
+
+priv const NAV_ARRIVED_MS: u64 = 60_000
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Glyph { Left, Right, SharpLeft, SharpRight, UTurn, Finish }
+
+priv fn nav_glyph(kind: TurnKind) -> Glyph {
+    match kind {
+        .Left => .Left,
+        .Right => .Right,
+        .SharpLeft => .SharpLeft,
+        .SharpRight => .SharpRight,
+        .UTurn => .UTurn,
+    }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Unit { Metres, Kilometres }
+
+@derive(Copy, Eq, Show)
+pub struct Distance { priv code: u16 }
+
+priv const NAV_TENTHS: u16 = 100
+priv const NAV_KM: u16 = 200
+
+pub fn Distance.from_mm(mm: u32) -> Distance {
+    let tens = mm.saturating_add(4999) / 10_000
+    if tens < 100 { return .{ code: tens.to_u16() } }
+    let tenths = mm.saturating_add(49_999) / 100_000
+    if tenths < 100 { return .{ code: NAV_TENTHS + tenths.to_u16() } }
+    let km = mm.saturating_add(499_999) / 1_000_000
+    .{ code: NAV_KM + km.to_u16() }
+}
+
+pub fn Distance.unit(d: Distance) -> Unit {
+    if d.code < NAV_TENTHS { .Metres } else { .Kilometres }
+}
+
+pub fn Distance.text(d: Distance) -> str {
+    if d.code < NAV_TENTHS { return "${d.code * 10}" }
+    if d.code < NAV_KM {
+        let tenths = d.code - NAV_TENTHS
+        return "${tenths / 10}.${tenths % 10}"
+    }
+    "${d.code - NAV_KM}"
+}
+
+@derive(Copy, Eq, Show)
+pub enum NavSign {
+    None, Chip(Glyph, Distance), Turn(Glyph, Distance), OffCourse(Distance), Arrived, TurnAround,
+}
+
+@derive(Copy)
+priv struct NavGuidance {
+    priv sign: NavSign,
+    priv turn: Option<(Spot, Glyph)>,
+    priv junction: Option<Spot>,
+}
+
+@derive(Copy)
+priv struct Spot { priv along_mm: u32, priv at: Point }
+
+priv fn nav_corner(turn: Turn) -> u32 { turn.start_mm / 2 + turn.end_mm / 2 }
+
+priv fn nav_spot(line: [Vertex], along_mm: u32) -> Spot {
+    if line.is_empty() { return .{ along_mm, at: .{} } }
+    let m = along_mm.to_f32() / 1000.0
+    let i = std.slice.partition_point(line) { v => v.along < m }
+    if i == 0 { return .{ along_mm, at: line[0].at } }
+    if i == line.len() { return .{ along_mm, at: line[i - 1].at } }
+    let a = line[i - 1]
+    let b = line[i]
+    let t = (m - a.along) / (b.along - a.along)
+    let d = delta(a.at, b.at)
+    .{ along_mm, at: .{ x: a.at.x + t * d.x, y: a.at.y + t * d.y } }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn nav_sign(n: Navigator, turns: [Turn], now_ms: u64) -> NavSign {
+    if n.arrived_ms is .Some(at) {
+        return if now_ms < at.saturating_add(NAV_ARRIVED_MS) { .Arrived } else { .None }
+    }
+    if n.lost { return .None }
+    let .Some(last) = n.last else { return .None }
+    if n.place is .Off(off) {
+        let back = distance(last.here, off.junction.at)
+        return .OffCourse(Distance.from_mm((back * 1000.0).to_u32_sat()))
+    }
+    if nav_next(n, turns) is .Some(t) {
+        let ahead = Distance.from_mm(turns[t.index].start_mm.saturating_sub(n.furthest_mm))
+        if n.banner.is_some() { return .Turn(t.glyph, ahead) }
+        return .Chip(t.glyph, ahead)
+    }
+    if n.banner is .Some(k) && k < turns.len() && turns[k].kind is .Some(kind) {
+        return .Turn(nav_glyph(kind), Distance.from_mm(0))
+    }
+    .Chip(.Finish, Distance.from_mm(last.to_end_mm))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn nav_guidance(n: Navigator, turns: [Turn], now_ms: u64, line: [Vertex]) -> Option<NavGuidance> {
+    if n.lost || n.last.is_none() { return .None }
+    let junction: Option<Spot> = if n.place is .Off(off) { .Some(off.junction) } else { .None }
+    let turn: Option<(Spot, Glyph)> = .None
+    if nav_next(n, turns) is .Some(t) {
+        turn = .Some((nav_spot(line, nav_corner(turns[t.index])), t.glyph))
+    }
+    .Some(.{ sign: nav_sign(n, turns, now_ms), turn, junction })
+}

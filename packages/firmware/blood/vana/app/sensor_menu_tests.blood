@@ -1,0 +1,398 @@
+namespace vana.app
+
+@derive(Copy, Eq, Hash)
+priv enum SensorStep { Loss, Act, Move, Back, TapCancel }
+
+@derive(Copy, Eq, Hash)
+priv struct SensorHistory {
+    steps: [SensorStep; 3] = [.Act; 3],
+    count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct SensorModel { drop_loss: bool = false }
+
+priv fn manage_menu(mut app: App, mut link: vana.companion.Link, now: u64) {
+    provide { vana.trace.Buffer(0, false) } { let _ = app.manage_sensors(mut link, now) }
+}
+
+test "a live ANT strap outranks BLE heart rate but connected BLE cadence outranks ANT" {
+    let hr = vana.ble.Observation { profile: .Hr, connected: true, battery: .Some(.Low) }
+    assert ble_glance(hr, true, false).is_none()
+    assert ble_glance(hr, false, false) == .Some(.{ kind: .Heart, live: true, battery: .Some(.Low) })
+    let spin = vana.ble.Observation { profile: .Csc, connected: false, battery: .None }
+    assert ble_glance(spin, true, true).is_none()
+    assert ble_glance(spin, false, false) == .Some(.{ kind: .Cadence, live: false })
+    spin.connected = true
+    assert ble_glance(spin, false, true) == .Some(.{ kind: .Cadence, live: true })
+}
+
+impl verify.Model<SensorHistory, SensorStep> for SensorModel {
+    fn init(_m: Self, mut out: Vec<SensorHistory>) { out.push(.{}) }
+
+    fn actions(_m: Self, h: SensorHistory, mut out: Vec<SensorStep>) {
+        if h.count == h.steps.len() { return }
+        for step in [SensorStep.Loss, .Act, .Move, .Back, .TapCancel] { out.push(step) }
+    }
+
+    fn step(_m: Self, h: SensorHistory, step: SensorStep) -> Option<SensorHistory> {
+        let next = h
+        next.steps[h.count] = step
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: SensorHistory, mut broken: Vec<verify.FailureId>) {
+        let saved = vana.companion.Saved.new()
+        saved.remember(0, .{ device_type: 120, number: 7, transmission: 1 })
+        let link = vana.companion.Link.new(0, saved)
+        let app = App.empty()
+        app.controls.sensor_request = true
+        manage_menu(mut app, mut link, 0)
+        let _ = app.input(400, .Button(.Act))
+        manage_menu(mut app, mut link, 400)
+        let _ = app.input(800, .Button(.Move))
+        manage_menu(mut app, mut link, 800)
+        let lost = false
+        let opened: u64 = 800
+        for i in 0..h.count {
+            let .Some(before) = app.sensor_view() else { return }
+            let now = 1300 + i * 500
+            let event: Event = match h.steps[i] {
+                .Loss => if m.drop_loss { .Tick } else { .Sensor(.Loss) },
+                .Act => .Button(.Act),
+                .Move => .Button(.Move),
+                .Back => .Button(.Back),
+                .TapCancel => {
+                    if before.page != .Forget { return }
+                    let _ = app.input(now - 40, .Contact(.Down { x: 60, y: 284 }))
+                    .Contact(.Up)
+                },
+            }
+            let _ = app.input(now, event)
+            manage_menu(mut app, mut link, now)
+            let confirmed = before.page == .Forget && h.steps[i] == .Act && !lost && now - opened >= 1000
+            if (link.saved() != saved) != confirmed {
+                broken.push(verify.FailureId.invariant("sensors", .Custom("unsafe forget")))
+                return
+            }
+            if confirmed { return }
+            if h.steps[i] == .Loss { lost = true }
+            if h.steps[i] == .Move || h.steps[i] == .TapCancel { lost = false }
+            if app.sensor_view() is .Some(after) && after.page != before.page { opened = now }
+        }
+    }
+}
+
+test "forget needs settled focus and navigation after lost input" {
+    let graph = verify.spec<SensorModel, SensorHistory, SensorStep>(SensorModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 156
+    let bad = verify.spec<SensorModel, SensorHistory, SensorStep>(SensorModel { drop_loss: true }).try_explore(.{})
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = bad.verdict
+    assert id.kind == .Custom("unsafe forget")
+    assert steps.len() == 2 && steps[0] == .Loss && steps[1] == .Act
+}
+
+priv fn ant_crc16(bytes: [u8]) -> u16 {
+    let crc: u16 = 0
+    for byte in bytes {
+        crc ^= byte.to_u16() << 8
+        for _ in 0..8 {
+            crc = if (crc & 0x8000) == 0 { crc << 1 } else { (crc << 1) ^ 0x1021 }
+        }
+    }
+    crc
+}
+
+priv fn ant_frame(kind: u8, payload: [u8; 8]) -> [u8; 16] {
+    let raw: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 4, kind,
+        payload[0], payload[1], payload[2], payload[3], payload[4], payload[5], payload[6], payload[7], 0, 0]
+    let crc = ant_crc16(raw[0..14])
+    std.bytes.store_u16_le_slice(mut raw, 14, crc)
+    raw
+}
+
+priv fn feed_link(mut link: vana.companion.Link, now: u64, bytes: [u8]) {
+    for b in bytes { link.push(now, b) }
+    while link.next().is_some() {}
+}
+
+priv fn ready_ride_link(saved: vana.companion.Saved) -> vana.companion.Link {
+    let link = vana.companion.Link.new(0, saved)
+    link.enable_ride_sensors()
+    let assert .Some(_) = link.poll(0)
+    link.submitted(0, true)
+    for now in [100u64, 3000u64] {
+        feed_link(mut link, now, ant_frame(16, [0xf1, 1, 0, 0, 0, 0, 0x96, 0]))
+        feed_link(mut link, now, ant_frame(16, [0xf1, 2, 0, 0, 0, 0, 0x96, 0]))
+        feed_link(mut link, now, ant_frame(16, [0xf1, 3, 0x2e, 0xfb, 0x15, 0x9c, 0x9a, 0]))
+    }
+    assert link.poll(3000, false).is_none()
+    link
+}
+
+priv fn connect_peer(mut link: vana.companion.Link, peer: vana.companion.Peer, now: u64) {
+    let _ = link.poll(now)
+    link.submitted(now, true)
+    feed_link(mut link, now + 1, ant_frame(1, [0x17, peer.device_type, (peer.number & 0xff).to_u8(), 0, peer.transmission, 3, 0, 0]))
+    assert link.connected(peer)
+}
+
+test "Home and the sheet keep active ANT slots in order and append the selected BLE sensor" {
+    let wheel = vana.companion.Peer { device_type: 123, number: 44, transmission: 1 }
+    let heart = vana.companion.Peer { device_type: 120, number: 13, transmission: 1 }
+    let spare = vana.companion.Peer { device_type: 120, number: 14, transmission: 1 }
+    let saved = vana.companion.Saved.new()
+    saved.remember(0, wheel)
+    saved.remember(1, heart)
+    saved.remember(2, spare)
+    let link = ready_ride_link(saved)
+    let app = App.empty()
+    let ble = vana.ble.Observation { profile: .Hr, connected: true, battery: .Some(.Low) }
+    provide { vana.trace.Buffer(0, false) } {
+        assert app.manage_sensors(mut link, 3030, .Some(ble))
+        let home = app.screen(.Ready).home_sensors
+        assert home.count == 3 && home.items[0].kind == .Speed
+        assert home.items[1] == .{ kind: .Heart, live: false }
+        assert home.items[2] == .{ kind: .Heart, live: true, battery: .Some(.Low) }
+        app.controls.sheet = true
+        let _ = app.manage_sensors(mut link, 3031, .Some(ble))
+        let assert .Some(sheet) = app.sheet_view()
+        assert sheet.glance == home
+        connect_peer(mut link, heart, 3040)
+        connect_peer(mut link, wheel, 3050)
+        feed_link(mut link, 3060, ant_frame(120, [0x87, 0xff, 0x33, 0x52, 0, 0, 1, 140]))
+        assert app.manage_sensors(mut link, 3060, .Some(ble))
+        let assert .Some(live) = app.sheet_view()
+        assert live.glance.count == 2 && live.glance.items[1].live
+        assert app.manage_sensors(mut link, 6060, .Some(ble))
+        let assert .Some(stale) = app.sheet_view()
+        assert stale.glance == home
+    }
+}
+
+test "sensor menu and sheet glance reflect ANT+ battery reports, channel loss and peer switches" {
+    let power_a = vana.companion.Peer { device_type: 11, number: 0x1101, transmission: 5 }
+    let power_b = vana.companion.Peer { device_type: 11, number: 0x1102, transmission: 5 }
+    let heart = vana.companion.Peer { device_type: 120, number: 0x2201, transmission: 1 }
+    let saved = vana.companion.Saved.new()
+    saved.remember(0, power_a)
+    saved.remember(1, heart)
+    saved.remember(2, power_b)
+    let link = ready_ride_link(saved)
+    let app = App.empty()
+
+    let _ = app.input(3010, .Contact(.Down { x: 120, y: 4 }))
+    let _ = app.input(3020, .Contact(.Down { x: 120, y: 70 }))
+    let _ = app.input(3030, .Contact(.Up))
+    assert app.sheet_open()
+    provide { vana.trace.Buffer(0, false) } {
+        assert app.manage_sensors(mut link, 3030)
+    }
+    let assert .Some(sheet0) = app.sheet_view()
+    assert sheet0.glance.count == 2
+    assert sheet0.glance.items[0] == .{ kind: .Power, live: false, battery: .None }
+    assert sheet0.glance.items[1] == .{ kind: .Heart, live: false, battery: .None }
+
+    connect_peer(mut link, power_a, 3040)
+    connect_peer(mut link, heart, 3050)
+    feed_link(mut link, 3060, ant_frame(11, [0x52, 0xff, 0x02, 0, 0, 0, 0x80, 0x42]))
+    feed_link(mut link, 3060, ant_frame(120, [0x87, 0xff, 0x33, 0x52, 0, 0, 1, 140]))
+    provide { vana.trace.Buffer(0, false) } {
+        assert app.manage_sensors(mut link, 3060)
+    }
+    let assert .Some(sheet1) = app.sheet_view()
+    assert sheet1.glance.items[0] == .{ kind: .Power, live: true, battery: .Some(.Low) }
+    assert sheet1.glance.items[1] == .{ kind: .Heart, live: true, battery: .Some(.Critical) }
+
+    app.controls.sheet = false
+    app.controls.sensor_request = true
+    manage_menu(mut app, mut link, 3070)
+    let assert .Some(view) = app.sensor_view()
+    assert view.rows[0].connected && view.rows[0].battery == .Some(.{ status: .Low, volts_tenths: .Some(25) })
+    assert view.rows[1].connected && view.rows[1].battery == .Some(.{ status: .Critical, volts_tenths: .Some(22) })
+    assert !view.rows[2].connected && view.rows[2].battery.is_none()
+
+    assert link.prefer(power_b, 3080)
+    manage_menu(mut app, mut link, 3080)
+    let assert .Some(switched) = app.sensor_view()
+    assert switched.rows[0].number == power_a.number && !switched.rows[0].active && switched.rows[0].battery.is_none()
+    assert switched.rows[1].number == heart.number && switched.rows[1].battery == .Some(.{ status: .Critical, volts_tenths: .Some(22) })
+    assert switched.rows[2].number == power_b.number && switched.rows[2].active && switched.rows[2].battery.is_none()
+
+    link.loss(3090)
+    manage_menu(mut app, mut link, 3090)
+    let assert .Some(lost) = app.sensor_view()
+    assert lost.rows[0].battery.is_none() && lost.rows[1].battery.is_none() && lost.rows[2].battery.is_none()
+    let _ = app.input(3100, .Button(.Back))
+    manage_menu(mut app, mut link, 3100)
+    let _ = app.input(3110, .Contact(.Down { x: 120, y: 4 }))
+    let _ = app.input(3120, .Contact(.Down { x: 120, y: 70 }))
+    let _ = app.input(3130, .Contact(.Up))
+    manage_menu(mut app, mut link, 3130)
+    let assert .Some(reopened) = app.sheet_view()
+    assert reopened.glance.items[0] == .{ kind: .Heart, live: false, battery: .None }
+    assert reopened.glance.items[1] == .{ kind: .Power, live: false, battery: .None }
+}
+
+test "locked settings keep the save notice through search progress and Back" {
+    let saved = vana.companion.Saved.new()
+    saved.remember(0, .{ device_type: 120, number: 7, transmission: 1 })
+    let link = ready_ride_link(saved)
+    let app = App.empty()
+    app.configure(.{ status: .ReadError })
+    app.controls.sensor_request = true
+    manage_menu(mut app, mut link, 3010)
+    let assert .Some(first) = app.sensor_view()
+    assert first.page == .Saved && first.not_saved
+    let _ = app.input(3400, .Button(.Move))
+    manage_menu(mut app, mut link, 3400)
+    let _ = app.input(3800, .Button(.Act))
+    manage_menu(mut app, mut link, 3800)
+    let assert .Some(search) = app.sensor_view()
+    assert search.page == .Searching && search.not_saved
+    let _ = app.input(4200, .Button(.Back))
+    manage_menu(mut app, mut link, 4200)
+    let assert .Some(back) = app.sensor_view()
+    assert back.page == .Saved && back.not_saved
+    app.configure(.{ status: .Current })
+    manage_menu(mut app, mut link, 4600)
+    let assert .Some(clear) = app.sensor_view()
+    assert !clear.not_saved
+}
+
+@derive(Copy, Eq, Hash)
+priv enum NearbyStep { Stronger, Move, Act }
+
+@derive(Copy, Eq, Hash)
+priv struct NearbyHistory {
+    steps: [NearbyStep; 3] = [.Act; 3],
+    count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct NearbyModel { use_latest: bool = false }
+
+impl verify.Model<NearbyHistory, NearbyStep> for NearbyModel {
+    fn init(_m: Self, mut out: Vec<NearbyHistory>) { out.push(.{}) }
+
+    fn actions(_m: Self, h: NearbyHistory, mut out: Vec<NearbyStep>) {
+        if h.count == h.steps.len() { return }
+        for step in [NearbyStep.Stronger, .Move, .Act] { out.push(step) }
+    }
+
+    fn step(_m: Self, h: NearbyHistory, step: NearbyStep) -> Option<NearbyHistory> {
+        let next = h
+        next.steps[h.count] = step
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: NearbyHistory, mut broken: Vec<verify.FailureId>) {
+        let link = ready_ride_link(vana.companion.Saved.new())
+        let app = App.empty()
+        app.controls.sensor_request = true
+        manage_menu(mut app, mut link, 3010)
+        let assert .Some(_) = link.poll(3020)
+        link.submitted(3020, true)
+        for id in 1u8..=2 {
+            feed_link(mut link, 3030, ant_frame(16, [0xf3, 3, 11, id, 0, 1, 180, 15]))
+        }
+        manage_menu(mut app, mut link, 3040)
+        for i in 0..h.count {
+            let assert .Some(view) = app.sensor_view()
+            assert view.count == 2
+            let now = 3500 + 400 * i
+            let action = match h.steps[i] {
+                .Stronger => {
+                    feed_link(mut link, now, ant_frame(16, [0xf3, 3, 11, 2, 0, 1, 210, 15]))
+                    if m.use_latest { app.menu.slots = link.nearby_slots(now) }
+                    continue
+                },
+                .Move => vana.ride.Action.Move,
+                .Act => vana.ride.Action.Act,
+            }
+            let _ = app.input(now, .Button(action))
+            manage_menu(mut app, mut link, now)
+            if action == .Act && view.focus < view.count {
+                let chosen = view.rows[view.focus.to_u64()].number
+                let assert .Some(saved) = link.saved().active(11)
+                if saved.number != chosen || link.saved().count() != view.added.to_u64() + 1 {
+                    broken.push(verify.FailureId.invariant("nearby", .Custom("wrong sensor")))
+                    return
+                }
+            }
+        }
+    }
+}
+
+test "ACT saves the displayed sensor even when a stronger signal arrives first" {
+    let graph = verify.spec<NearbyModel, NearbyHistory, NearbyStep>(NearbyModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 40
+    let bad = verify.spec<NearbyModel, NearbyHistory, NearbyStep>(NearbyModel { use_latest: true }).try_explore(.{})
+    verify.breaks("using updated order", bad.verdict,
+        op: .Some("nearby"), kind: .Some(.Custom("wrong sensor"))).assert_caught()
+}
+
+test "saved rows use each ANT sensor's own heart rate, crank and wheel" {
+    let saved = vana.companion.Saved.new()
+    let kinds: [u8; 4] = [120, 121, 122, 123]
+    for i in 0..4 {
+        saved.remember(i.to_u8(), .{ device_type: kinds[i], number: 7, transmission: 1 })
+    }
+    let link = ready_ride_link(saved)
+    let app = App.empty()
+    for i in 0..4 {
+        let assert .Some(peer) = saved.get(i)
+        connect_peer(mut link, peer, 3010 + 10 * i)
+    }
+    app.controls.sensor_request = true
+    manage_menu(mut app, mut link, 3100)
+    let assert .Some(waiting) = app.sensor_view()
+    for i in 0..4 { assert waiting.rows[i].state == .WaitingForData && waiting.rows[i].reading.is_none() }
+    for turn in 1u8..=3 {
+        let now = 3100 + turn.to_u64() * 500
+        let pages: [[u8; 8]; 4] = [
+            [0, 0, 0, 0, 0, 0, turn, 135],
+            [0, turn * 2, turn, 0, 0, turn, turn, 0],
+            [0, 0, 0, 0, 0, turn * 4, turn, 0],
+            [0, 0, 0, 0, 0, turn * 2, turn, 0],
+        ]
+        for i in 0..4 {
+            for b in ant_frame(kinds[i], pages[i]) { link.push(now, b) }
+            provide { vana.trace.Buffer(0, false) } {
+                let assert .Some(_) = app.next_report(mut link, now)
+            }
+        }
+    }
+    let _ = app.input(4700, .Heart(80))
+    let _ = app.input(4700, .Cadence(100))
+    let _ = app.input(4700, .Speed(.Measured(.Wheel, 8000)))
+    manage_menu(mut app, mut link, 4700)
+    let assert .Some(live) = app.sensor_view()
+    assert live.rows[0].reading == .Some(135)
+    assert live.rows[1].reading == .Some(120)
+    assert live.rows[2].reading == .Some(60)
+    assert live.rows[3].reading == .Some(4272)
+    manage_menu(mut app, mut link, 7600)
+    let assert .Some(stale) = app.sensor_view()
+    for i in 0..4 { assert stale.rows[i].state == .DataLost && stale.rows[i].reading.is_none() }
+}
+
+test "a touch on the saved list cannot become a detail action when a button changes pages" {
+    let saved = vana.companion.Saved.new()
+    saved.remember(0, .{ device_type: 120, number: 7, transmission: 1 })
+    let link = ready_ride_link(saved)
+    let app = App.empty()
+    app.controls.sensor_request = true
+    manage_menu(mut app, mut link, 3010)
+    let _ = app.input(3100, .Contact(.Down { x: 120, y: 240 }))
+    let _ = app.input(3200, .Button(.Act))
+    manage_menu(mut app, mut link, 3200)
+    let _ = app.input(3300, .Contact(.Up))
+    manage_menu(mut app, mut link, 3300)
+    let assert .Some(detail) = app.sensor_view()
+    assert detail.page == .Detail
+}

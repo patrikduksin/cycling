@@ -1,0 +1,50 @@
+namespace vana.terrain
+
+priv const LAT_UM: f32 = 111195.0
+
+/// Global coordinates in microdegrees.
+@derive(Copy, Eq)
+pub struct Point { pub lat: i32, pub lon: i32 }
+
+pub fn Point.of(h: Header, key: TileKey, node: Node) -> Option<Point> {
+    let .Some(origin) = h.origin(key) else { return .None }
+    .Some(Point { lat: origin.0 + node.y.to_i32(), lon: origin.1 + node.x.to_i32() })
+}
+
+/// East and north in metres in the local frame at origin.
+pub fn Point.metres_from(p: Point, origin: Point, lon_um: u32) -> (f32, f32) {
+    ((p.lon - origin.lon).to_f32() * lon_um.to_f32() * 0.000001,
+     (p.lat - origin.lat).to_f32() * LAT_UM * 0.000001)
+}
+
+priv fn edge_point(h: Header, tile: Tile, bytes: [u8], edge: Edge, index: u64) -> Option<(Point, i32)> {
+    let .Some(node) = tile.point(bytes, edge, index) else { return .None }
+    let .Some(p) = Point.of(h, tile.id.key, node) else { return .None }
+    .Some((p, node.z_dm()))
+}
+
+priv fn bearing(east: f32, north: f32) -> f32 {
+    let degrees = east.atan2(north) * 57.29578
+    if degrees < 0.0 { degrees + 360.0 } else { degrees }
+}
+
+priv fn turn(from: f32, to: f32) -> f32 {
+    let delta = to - from
+    if delta > 180.0 { delta - 360.0 }
+    else if delta <= -180.0 { delta + 360.0 }
+    else { delta }
+}
+
+priv fn length(east: f32, north: f32) -> f32 {
+    (east * east + north * north).sqrt()
+}
+
+priv fn project(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
+    let dx = b.0 - a.0
+    let dy = b.1 - a.1
+    let squared = dx * dx + dy * dy
+    let t = if squared > 0.0 {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / squared).clamp(0.0, 1.0)
+    } else { 0.0 }
+    (t, length(p.0 - (a.0 + t * dx), p.1 - (a.1 + t * dy)))
+}

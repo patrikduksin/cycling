@@ -8,6 +8,7 @@ PRs own requirements, decisions and history. Read
 
 | Path | Owns |
 | --- | --- |
+| [`packages/firmware/blood`](packages/firmware/blood/README.md) | Native Blood C606 experiment and headless simulator. Rust remains the release path. |
 | `packages/firmware/vana` | Cycling app: runtime, tile composition and screens |
 | `packages/firmware/vana-domain` | Rides, courses, workouts, sensors and kept files |
 | `packages/firmware/vana-draw` | Drawing primitives: canvas, chrome, themes, icons, cues |
@@ -35,6 +36,14 @@ Run checks in the flake dev shell
 - In `nix develop .#python`, use `bun install --frozen-lockfile` and `bun run check`.
   Write [TypeScript stories](packages/web/README.md#verify-the-app) through the
   model, the UI or the deployed stack. Run Alchemy directly with `bun alchemy`.
+
+- For the Blood experiment, run `packages/firmware/blood/check --reference`.
+  Add `--companion` for phone sync and `--firmware` for dev and release stack
+  checks on the bench, ride and BLE sensor images. Use `--stress` for guards,
+  sanitizer runs and generated rides.
+  Use the [simulator](packages/firmware/blood/README.md) for parallel work.
+  Model new protocols with Blood's `verify` package. `cargo ci` runs the host
+  check with `--reference` for Blood and comparison changes and full test runs.
 
 - `cargo t`: the Rust tests your changes against `origin/main` can affect
   (the packages that own or read a changed file and their dependents, boundary

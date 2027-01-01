@@ -1,0 +1,190 @@
+namespace vana.wifi
+
+priv const TEMPORARY: str = "WIFI JOIN WPA3 6775657374 73796e746865746963"
+
+priv fn stored() -> Client { Client.new(Network.new(b"stored", b"test-only", false)) }
+
+priv fn associating() -> Client needs { Radio, Access, Control } {
+    let c = stored()
+    assert c.command("WIFI CONNECT", 0).status == "OK"
+    assert c.status().link == .Starting && Control.snapshot().joins == 0
+    Control.send(.Started, 0)
+    c.poll(1)
+    assert c.status().link == .Associating && Control.snapshot().joins == 1
+    c
+}
+
+test "only a valid explicit request loads a key and status never echoes it" {
+    provide { Bench } {
+        let c = Client.new()
+        assert c.command("WIFI CONNECT", 0).status == "UNCONFIGURED"
+        for text in ["WIFI JOIN OPEN 00 00", "WIFI JOIN WPA2 00 73796e746865746963",
+                     "WIFI JOIN WPA2 ab 73796e746865746963", "WIFI JOIN WPA2 7674 7379",
+                     "WIFI JOIN WPA3 76 73796e74686574696", "WIFI JOIN WPA3 76 73796e746865746963 extra"] {
+            assert c.command(text, 0).status == "INVALID"
+        }
+        assert !c.active() && Control.snapshot().steps == 0
+        assert c.command(TEMPORARY, 0).status == "OK"
+        Control.send(.Started, 0)
+        c.poll(1)
+        assert Control.snapshot().temporary
+        let status = c.command("WIFI STATUS", 1).data
+        for secret in ["guest", "synthetic", "6775657374", "73796e746865746963"] {
+            assert !status.contains(secret)
+        }
+        assert c.command("WIFI DISCONNECT", 2).status == "OK"
+        assert c.temporary.is_none()
+        Control.send(.Stopped, 0)
+        c.poll(3)
+        assert c.command("WIFI CONNECT", 4).status == "UNCONFIGURED"
+        assert Control.snapshot().cleared == 1 && !Control.snapshot().configured
+    }
+}
+
+test "a saved network survives temporary association, DHCP, lease loss and cancellation" {
+    provide { Bench } {
+        let c = stored()
+        assert c.command(TEMPORARY, 0).status == "OK"
+        Control.send(.Started, 0)
+        c.poll(1)
+        Control.send(.Joined, 0)
+        c.poll(2)
+        assert c.status().link == .Dhcp && Control.snapshot().checked == 0
+        c.poll(3)
+        let d = Control.snapshot()
+        assert d.checked == 1 && d.temporary
+        d.has_address = true
+        Control.set(d)
+        c.poll(252)
+        assert c.status().link == .Dhcp
+        c.poll(253)
+        assert c.status().link == .Address
+        d = Control.snapshot()
+        d.has_address = false
+        Control.set(d)
+        c.poll(1253)
+        assert c.status().link == .Stopping && c.status().issue == .Address
+        Control.send(.Stopped, 0)
+        c.poll(1254)
+        assert c.status().link == .Retrying
+        assert c.command("WIFI DISCONNECT", 1255).status == "OK"
+        c.poll(9000)
+        assert !c.active() && Control.snapshot().joins == 1
+        assert c.command("WIFI CONNECT", 9001).status == "OK"
+        Control.send(.Started, 0)
+        c.poll(9002)
+        assert !Control.snapshot().temporary && !Control.snapshot().overlap
+    }
+}
+
+test "an old completion cannot reacquire the station after a missing stop" {
+    provide { Bench } {
+        let c = associating()
+        assert c.command("WIFI DISCONNECT", 2).status == "OK"
+        Control.send(.Joined, 0)
+        c.poll(3)
+        c.poll(5002)
+        assert c.status().link == .Blocked && !c.status().requested
+        assert c.command("WIFI SCAN", 5003).status == "BUSY"
+        assert c.command("WIFI CONNECT", 5004).status == "BUSY"
+        assert Control.snapshot().cleared == 0
+        Control.send(.Stopped, 0)
+        c.poll(5005)
+        assert !c.active()
+        assert c.command("WIFI SCAN", 5006).status == "OK"
+        Control.send(.Started, 0)
+        c.poll(5007)
+        assert c.command(TEMPORARY, 5007).status == "BUSY"
+        assert c.command("WIFI CANCEL", 5008).status == "OK"
+        assert c.command("WIFI CONNECT", 5009).status == "BUSY"
+        c.poll(5508)
+        Control.send(.Stopped, 0)
+        c.poll(5509)
+        assert c.command("WIFI CONNECT", 5510).status == "OK"
+        Control.send(.Started, 0)
+        c.poll(5511)
+        assert Control.snapshot().joins == 2 && !Control.snapshot().overlap
+    }
+}
+
+test "retries match the Rust exponential cap and restart at one second after lease recovery" {
+    provide { Bench } {
+        let c = associating()
+        let now: u64 = 10
+        let delays: [u64; 8] = [1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]
+        for delay in delays {
+            Control.send(.Left(201), 0)
+            c.poll(now)
+            assert c.status().issue == .NoAccessPoint
+            Control.send(.Stopped, 0)
+            c.poll(now + 1)
+            c.poll(now + delay)
+            assert c.status().link == .Retrying
+            now += delay + 1
+            c.poll(now)
+            assert c.status().link == .Starting
+            Control.send(.Started, 0)
+            c.poll(now + 1)
+            assert c.status().link == .Associating
+            now += 2
+        }
+        let d = Control.snapshot()
+        assert d.joins == 9 && d.cleared == 8 && !d.overlap
+        d.has_address = true
+        Control.set(d)
+        Control.send(.Joined, 0)
+        c.poll(now)
+        c.poll(now + 1)
+        assert c.status().link == .Address && c.status().failures == 0
+        Control.send(.Left(15), 0)
+        c.poll(now + 2)
+        assert c.status().issue == .Lost
+        Control.send(.Stopped, 0)
+        c.poll(now + 3)
+        c.poll(now + 1003)
+        assert c.status().link == .Starting
+    }
+}
+
+test "uncertain key removal locks out both roles until an explicit retry succeeds" {
+    provide { Bench } {
+        let c = associating()
+        let d = Control.snapshot()
+        d.forget_fails = true
+        Control.set(d)
+        Control.send(.Left(202), 0)
+        c.poll(100)
+        assert c.status().issue == .Authentication
+        Control.send(.Stopped, 0)
+        c.poll(101)
+        assert c.status().link == .Blocked && c.status().issue == .Forget
+        assert c.command("WIFI SCAN", 102).status == "BUSY"
+        assert c.command("WIFI DISCONNECT", 103).status == "ERROR"
+        d = Control.snapshot()
+        d.forget_fails = false
+        Control.set(d)
+        assert c.command("WIFI DISCONNECT", 104).status == "OK"
+        assert !c.active() && !Control.snapshot().configured
+    }
+}
+
+test "all three startup deadlines stop the station before scheduling another attempt" {
+    provide { Bench } {
+        let c = stored()
+        assert c.command("WIFI CONNECT", 0).status == "OK"
+        c.poll(2000)
+        assert c.status().issue == .Start && c.status().link == .Stopping
+    }
+    provide { Bench } {
+        let c = associating()
+        c.poll(20001)
+        assert c.status().issue == .Connect && c.status().link == .Stopping
+    }
+    provide { Bench } {
+        let c = associating()
+        Control.send(.Joined, 0)
+        c.poll(10)
+        c.poll(20010)
+        assert c.status().issue == .Address && c.status().link == .Stopping
+    }
+}

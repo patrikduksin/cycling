@@ -1,0 +1,112 @@
+namespace vana.ui
+
+@budget(max_heap_allocs: 0)
+priv fn climb_bands(screen: Screen, m: vana.climb.Metrics, c: vana.climb.Climbs, mut frame: [u16]) {
+    provide { Text.Silent } {
+        for i in 0u64..40 {
+            paint_climb(screen, m, c, (i * 8).to_u32(), mut frame[i * 1920..(i + 1) * 1920])
+        }
+    }
+}
+
+priv fn climb_frame(screen: Screen, m: vana.climb.Metrics, c: vana.climb.Climbs) -> Vec<TextHit> {
+    let full = Vec.filled<u16>(76800, 0)
+    let bands = Vec.filled<u16>(76800, 1)
+    let hits = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    provide { CaptureText(hits) } { paint_climb(screen, m, c, 0, mut full[..]) }
+    climb_bands(screen, m, c, mut bands[..])
+    assert full == bands
+    unwrap_hits(move hits)
+}
+
+test "live climb changes the road fields and preserves the radar and storage warning" {
+    let s = Screen { ride: vana.ride.Summary { phase: .Recording, distance_mm: 2_000_000 } }
+    let c = vana.climb.Climbs.new()
+    let m = vana.climb.Metrics.new()
+    let empty = climb_frame(s, m, c)
+    assert has_text(empty, "--%") && has_text(empty, "--") && has_text(empty, "LAST")
+    for i in 1..=400 { c.add(1000, 5000, .Some(6000)) }
+    m.altitude_dm = .Some(-126)
+    let flat = climb_frame(s, m, c)
+    assert has_text(flat, "ALTITUDE M") && has_text(flat, "-13") && has_text(flat, "ASCENT M")
+    assert has_text(flat, "LAST") && has_text(flat, "0.0%") && !has_text(flat, "NO PROFILE YET")
+    c.reset()
+    for i in 1..=400 { c.add(1000, 5000, .Some(i.to_i32() * 5)) }
+    m.gradient_tenths = .Some(87)
+    m.power_3s_watts = .Some(245)
+    s.radar = .Some(radar_threats())
+    s.light = true
+    s.storage = .Full
+    s.alert = .Some(.HeartHigh(180))
+    let hill = climb_frame(s, m, c)
+    assert_text_clears_radar(hill)
+    assert has_text(hill, "LENGTH KM") && has_text(hill, "HEIGHT M") && !has_text(hill, "ASCENT M")
+    assert has_text(hill, "8.7%") && has_text(hill, "245") && has_text(hill, "10%")
+    assert has_text(hill, "STORAGE FULL")
+    s.sign = .Chip(.Left, vana.course.Distance.from_mm(200_000))
+    assert !has_text(climb_frame(s, m, c), "200")
+    s.sign = .Turn(.Left, vana.course.Distance.from_mm(90_000))
+    s.notice = .Some(.AutoResume)
+    let notice = climb_frame(s, m, c)
+    assert has_text(notice, "90") && has_text(notice, "M")
+    assert has_text(notice, "AUTO RESUME") && !has_text(notice, "STORAGE FULL")
+}
+
+test "extreme climb readings fit beside the radar" {
+    let m = vana.climb.Metrics.new()
+    m.altitude_dm = .Some(std.i32.MIN)
+    m.ascent_dm = std.u32.MAX
+    m.gradient_tenths = .Some(std.i16.MIN)
+    let s = Screen { ride: vana.ride.Summary { phase: .Recording, active_ms: std.u64.MAX },
+        radar: .Some(radar_clear()), heart_bpm: .Some(65535), cadence_rpm: .Some(65535) }
+    let hits = climb_frame(s, m, vana.climb.Climbs.new())
+    assert_text_clears_radar(hits)
+    assert has_text(hits, "-999") && has_text(hits, "9999") && has_text(hits, "-100%")
+}
+
+test "the road summary fits its narrowest column without losing the unit" {
+    for mm in [994_999u64, 995_000, 13_400_000, 99_950_000, std.u64.MAX] {
+        let length = fmt_road_length(mm)
+        assert measure_str(.Label, buf_to_str(length)) <= 66
+    }
+    assert buf_to_str(fmt_road_length(2_000_000)) == "2 km"
+}
+
+// Rust screens/gallery.rs ride() on the C606, with the five-metre samples
+// from screens/ride/climb/tests.rs hill(). Hash all 240 x 320 RGB565 words.
+priv fn climb_gallery(light: bool) -> Screen {
+    Screen { ride: .{ phase: .Recording, active_ms: 2_832_000 }, light, gps_fix: true,
+        battery: .Some(64), heart_bpm: .Some(142), cadence_rpm: .Some(88),
+        power_zone: .Some(5), heart_zone: .Some(1) }
+}
+
+test "C606 Climb matches Rust from empty through the first sample, climb and descent" {
+    let frames: [(u64, Option<i16>, u64, u64); 5] = [
+        (0, .None, 0x63b8dc83714b3d4c, 0x397c8e6ed7953b34),
+        (5, .None, 0x36a41854a70d5a35, 0x0a0e9da19751d6e1),
+        (500, .Some(0), 0x660540fc6447fbfe, 0x0c596e25033df10a),
+        (2500, .Some(105), 0x05ef22b0f3320f06, 0x2cf670adb4ad71cd),
+        (3500, .Some(-50), 0x76dd7e60045d6eed, 0x880a147e0b739410),
+    ]
+    let c = vana.climb.Climbs.new()
+    let m = vana.climb.Metrics.new()
+    m.power_3s_watts = .Some(232)
+    let frame = Vec.filled<u16>(76800, 0)
+    let distance = 0u64
+    for (metres, grade, night, day) in frames {
+        while distance < metres {
+            distance += 5
+            let x = distance.to_i32()
+            let z = if x < 1000 { 0 } else if x < 2000 { (x - 1000) * 7 / 10 }
+                else if x < 3000 { 700 + x - 2000 } else { 1700 - (x - 3000) / 2 }
+            c.add(1000, 5000, .Some(z))
+        }
+        m.gradient_tenths = grade
+        for light in [false, true] {
+            let s = climb_gallery(light)
+            s.ride.distance_mm = metres * 1000
+            climb_bands(s, m, c, mut frame[..])
+            assert gallery_hash(frame.view_of()) == if light { day } else { night }
+        }
+    }
+}

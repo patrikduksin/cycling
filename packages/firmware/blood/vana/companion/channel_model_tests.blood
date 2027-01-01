@@ -1,0 +1,94 @@
+namespace vana.companion
+
+@derive(Copy, Eq, Hash)
+priv enum ChannelStep { Submit, Open, Foreign, Close, Timeout, Loss, Disconnect }
+
+@derive(Copy, Eq, Hash)
+priv struct ChannelTrace {
+    priv steps: [ChannelStep; 4] = [.Submit; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct ChannelModel { priv hide_loss: bool }
+
+impl verify.Model<ChannelTrace, ChannelStep> for ChannelModel {
+    fn init(_m: Self, mut out: Vec<ChannelTrace>) { out.push(ChannelTrace {}) }
+
+    fn actions(_m: Self, s: ChannelTrace, mut out: Vec<ChannelStep>) {
+        if s.count == 4 { return }
+        out.push(.Submit)
+        out.push(.Open)
+        out.push(.Foreign)
+        out.push(.Close)
+        out.push(.Timeout)
+        out.push(.Loss)
+        out.push(.Disconnect)
+    }
+
+    fn step(_m: Self, s: ChannelTrace, a: ChannelStep) -> Option<ChannelTrace> {
+        if s.count == 4 { return .None }
+        let next = s
+        next.steps[s.count] = a
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: ChannelTrace, mut broken: Vec<verify.FailureId>) {
+        if !ownership_agrees(s, m.hide_loss) {
+            broken.push(verify.FailureId.invariant("channel", .Custom("wrong owner")))
+        }
+    }
+}
+
+priv fn ownership_agrees(trace: ChannelTrace, hide_loss: bool) -> bool {
+    let c = Channel.new()
+    assert c.connect(HEART, 0)
+    let times: [u64; 4] = [1, 9998, 9999, 10000]
+    let sent = false
+    let acknowledged = false
+    let revoked = false
+    for i in 0..trace.count {
+        let now = times[i]
+        match trace.steps[i] {
+            .Submit => {
+                if c.poll(now).is_some() { c.submitted(now, true) }
+                sent = true
+            },
+            .Open => {
+                c.control(now, OPENED)
+                if sent && now < 10000 { acknowledged = true }
+            },
+            .Foreign => {
+                c.control(now, [0x17, 120, 0x34, 0x13, 5, 3, 0, 0])
+                if acknowledged { revoked = true }
+            },
+            .Close => {
+                c.control(now, CLOSED)
+                revoked = true
+            },
+            .Timeout => {
+                c.control(now, TIMEOUT)
+                revoked = true
+            },
+            .Loss => {
+                if !hide_loss { c.loss() }
+                revoked = true
+            },
+            .Disconnect => {
+                let _ = c.disconnect(now)
+                revoked = true
+            },
+        }
+    }
+    c.owns(120) == (acknowledged && !revoked) && !c.owns(11)
+}
+
+test "a timely open after submission grants ownership only until a close, timeout or loss" {
+    let sound = verify.spec<ChannelModel, ChannelTrace, ChannelStep>(ChannelModel { hide_loss: false }).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.states_len() == 2801
+    let broken = verify.spec<ChannelModel, ChannelTrace, ChannelStep>(ChannelModel { hide_loss: true }).try_explore(.{})
+    verify.breaks("hidden channel loss", broken.verdict,
+        op: .Some("channel"), kind: .Some(.Custom("wrong owner"))).assert_caught()
+}

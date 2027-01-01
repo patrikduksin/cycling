@@ -1,0 +1,217 @@
+namespace vana.app
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum MediaError { Full, Read, Write, Invalid, Foreign, Uncertain, Card(vana.card.Error), OpenRide, Busy, ReadOnly }
+
+/// An erased slot is all 0xff. A failed program can still have changed media.
+pub service Slots {
+    fn capacity() -> u32;
+    fn read(index: u32, mut slot: [u8]) fails { MediaError };
+    fn program(index: u32, offset: u32, bytes: [u8]) fails { MediaError };
+}
+
+pub struct Journal {
+    priv writer: vana.record.Writer,
+    priv card: Option<vana.card.Log> = .None,
+    priv nor: Nor = .Off,
+    priv next_id: u32 = 1,
+    priv cursor: u32 = 0,
+    priv closed: u32 = 0,
+    priv saved: u16 = 0,
+    priv invalid: u32 = 0,
+    priv uncertain: bool = false,
+    priv carried_ms: Option<u64> = .None,
+    priv recovered_from: Option<u32> = .None,
+    priv startup: Option<Startup> = .None,
+}
+
+pub fn Journal.used(j: Journal) -> u32 { j.cursor }
+pub fn Journal.rides(j: Journal) -> u32 { j.closed }
+pub fn Journal.gaps(j: Journal) -> u32 { j.invalid }
+pub fn Journal.blocked(j: Journal) -> bool { j.uncertain }
+pub fn Journal.on_card(j: Journal) -> bool { j.card.is_some() }
+
+pub fn Journal.empty() -> Journal {
+    Journal { writer: vana.record.Writer.new(1) }
+}
+
+/// A manual mount never writes a recovery record.
+pub fn Journal.attach(mut j: Journal) needs { vana.card.Blocks } fails { MediaError } {
+    if j.uncertain || j.cursor != 0 || j.on_card() || j.startup.is_some() { fail .Busy }
+    let log = vana.card.Log.open() catch { e => fail .Card(e) }
+    use_card(mut j, move log)?
+}
+
+priv fn use_card(mut j: Journal, move log: vana.card.Log) fails { MediaError } {
+    if log.recovery().is_some() { fail .OpenRide }
+    if log.capacity() - log.slots() < START_SLOTS { fail .Full }
+    j.next_id = log.next_ride_id()
+    j.cursor = log.slots()
+    j.closed = log.rides()
+    j.card = .Some(move log)
+}
+
+pub service Storage {
+    fn capacity(j: Journal) -> u32;
+    fn entry(j: Journal, index: u32) -> Option<vana.record.Entry>;
+    fn persist(mut j: Journal, entry: vana.record.Entry) fails { MediaError };
+    fn save_workout(record: vana.workout.Record, today: Option<vana.card.FileVersion>) fails { vana.workout.HistoryError };
+}
+
+pub layer Storage.Ram: Storage needs { Slots } {
+    fn save_workout(_record: vana.workout.Record, _today: Option<vana.card.FileVersion>)
+        fails { vana.workout.HistoryError } { fail .Files(.NoVolume) }
+    fn capacity(j: Journal) -> u32 { if j.on_card() || on_nor(j) { 0 } else { Slots.capacity() } }
+    fn entry(j: Journal, index: u32) -> Option<vana.record.Entry> {
+        if j.on_card() || on_nor(j) || index >= j.used() { return .None }
+        let .Ok(entry) = try recorded(index) else { return .None }
+        .Some(entry)
+    }
+
+    fn persist(mut j: Journal, entry: vana.record.Entry) fails { MediaError } {
+        if j.on_card() || on_nor(j) { fail .Busy }
+        program(j.cursor, entry)?
+    }
+}
+
+pub layer Storage.WithCard: Storage needs { Storage, vana.card.Blocks, vana.card.Write } {
+    fn save_workout(record: vana.workout.Record, today: Option<vana.card.FileVersion>)
+        fails { vana.workout.HistoryError } { record.save(today)? }
+    fn capacity(j: Journal) -> u32 {
+        if j.card is .Some(log) { log.capacity() } else { Storage.capacity(j) }
+    }
+    fn entry(j: Journal, index: u32) -> Option<vana.record.Entry> {
+        let .Some(log) = j.card else { return Storage.entry(j, index) }
+        let .Ok(entry) = try log.entry(index) else { return .None }
+        .Some(entry)
+    }
+
+    fn persist(mut j: Journal, entry: vana.record.Entry) fails { MediaError } {
+        let .Some(log) = std.mem.replace(mut j.card, .None) else {
+            Storage.persist(mut j, entry)?
+            return
+        }
+        let result = try log.append(entry)
+        j.card = .Some(move log)
+        if result is .Err(error) { fail .Card(error) }
+    }
+}
+
+pub layer Drives = { Storage.Ram, Storage.WithCard }
+
+priv fn erased(bytes: [u8]) -> bool {
+    for byte in bytes { if byte != 255 { return false } }
+    true
+}
+
+pub fn Journal.scan(now: u64) -> (Journal, vana.ride.Ride) needs { Slots } fails { MediaError } {
+    let journal = Journal.empty()
+    let scanner = vana.record.Scanner.new()
+    let bytes: [u8; 256] = [255; 256]
+    for i in 0..Slots.capacity().to_u64() {
+        let index = i.to_u32()
+        Slots.read(index, mut bytes)?
+        if erased(bytes) { continue }
+        journal.cursor = index + 1
+        let was_open = scanner.open().is_some()
+        if !scanner.accept(bytes) {
+            if scanner.foreign() { fail .Foreign }
+            journal.invalid += 1
+        } else if was_open && scanner.open().is_none() {
+            journal.closed += 1
+        }
+    }
+    journal.next_id = scanner.next_ride_id()
+    if scanner.open() is .Some(recovery) {
+        journal.writer = vana.record.Writer.from_recovery(recovery)
+        return (journal, vana.ride.Ride.recover(recovery.summary, now, scanner.stopped_utc()))
+    }
+    (journal, vana.ride.Ride.new())
+}
+
+priv fn program(index: u32, entry: vana.record.Entry) needs { Slots } fails { MediaError } {
+    let slot: [u8; 256] = [0; 256]
+    let actual: [u8; 256] = [0; 256]
+    if !vana.record.encode(entry, mut slot) { fail .Invalid }
+    Slots.read(index, mut actual)?
+    if !erased(actual) { fail .Uncertain }
+    Slots.program(index, 0, slot[0..252])?
+    Slots.read(index, mut actual)?
+    if slot != actual || !vana.record.commit(mut slot) { fail .Write }
+    Slots.program(index, 252, slot[252..256])?
+    Slots.read(index, mut actual)?
+    if slot != actual { fail .Uncertain }
+}
+
+@derive(Copy, Eq)
+priv enum Append { Recorded, Moved, Exhausted }
+
+priv fn append(mut j: Journal, mark: vana.ride.Mark, summary: vana.ride.Summary,
+               sample: vana.record.Sample) -> Append needs { Storage } fails { MediaError } {
+    commit(mut j, .Some(mark), summary, sample, [])?
+}
+
+priv fn commit(mut j: Journal, mark: Option<vana.ride.Mark>, summary: vana.ride.Summary,
+               sample: vana.record.Sample, splits: [vana.record.Lap], defer_pause: bool = false) -> Append
+    needs { Storage } fails { MediaError } {
+    if j.uncertain { fail .Uncertain }
+    if mark == .Some(.Start) { admit(mut j) }
+    let segment = summary
+    if mark != .Some(.Start) { segment.active_ms -= j.carried_ms ?? 0 }
+    write_mark(mut j, mark, segment, sample, splits, defer_pause) catch {
+        error => {
+            if mark == .Some(.Start) || mark == .Some(.Finish) { fail error }
+            if j.on_card() && error is .Card(_) | .Full && continue_internal(mut j, summary, error)? {
+                return .Moved
+            }
+            if error == .Full { return .Exhausted }
+            fail error
+        }
+    }
+    .Recorded
+}
+
+@inline(never)
+priv fn write_mark(mut j: Journal, mark: Option<vana.ride.Mark>, summary: vana.ride.Summary,
+                   sample: vana.record.Sample, splits: [vana.record.Lap], defer_pause: bool = false)
+    needs { Storage } fails { MediaError } {
+    let capacity = Storage.capacity(j)
+    if mark == .Some(.Start) {
+        let durable = j.on_card() || on_nor(j)
+        if !durable && j.startup.is_some() && j.closed >= 16 { fail .Full }
+        if capacity.saturating_sub(j.cursor) < (if durable { START_SLOTS } else { 3u32 }) { fail .Full }
+    }
+    let writer = if mark == .Some(.Start) { vana.record.Writer.new(j.next_id) } else { j.writer.clone() }
+    if mark == .Some(.Lap) { let _ = writer.push(.Lap, summary, sample) ?? fail .Invalid }
+    for split in splits {
+        if !writer.mark_lap(split) { fail .Invalid }
+    }
+    let writes = if mark is .Some(change) && change != .Lap {
+        writer.push(change, summary, sample, defer_pause) ?? fail .Invalid
+    } else { vana.record.Writes {} }
+    for i in 0..writes.count.to_u64() {
+        let .Some(entry) = std.mem.replace(mut writes.entries[i], .None) else { fail .Invalid }
+        if j.cursor >= capacity { fail .Full }
+        // Rust reserves the last slot for a terminal. Only a batch flush
+        // substitutes Full. A refused pause or resume leaves recovery to boot.
+        if j.cursor + 1 == capacity && entry.kind != .Finish {
+            if entry.kind != .Samples { fail .Full }
+            entry = .{ kind: .Full, ride_id: entry.ride_id, sequence: entry.sequence, active_ms: summary.active_ms }
+        }
+        j.uncertain = true
+        Storage.persist(mut j, entry)?
+        j.uncertain = false
+        j.cursor += 1
+        if entry.kind == .Full {
+            writer.seal()
+            j.writer = writer
+            j.closed += 1
+            fail .Full
+        }
+    }
+    j.writer = writer
+    if mark == .Some(.Start) {
+        j.carried_ms = .None
+        j.next_id = if j.next_id == std.u32.MAX { 1 } else { j.next_id + 1 }
+    } else if mark == .Some(.Finish) { j.closed += 1 }
+}

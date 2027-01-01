@@ -1,0 +1,104 @@
+namespace vana.course
+
+test "a corner at a spur starts before the detour and ends after the return" {
+    let xml = b"<trk><trkpt lat='0' lon='0'/><trkpt lat='.0027' lon='0'/><trkpt lat='.00324' lon='0'/><trkpt lat='.0027' lon='0'/><trkpt lat='.0027' lon='-.0027'/></trk>"
+    let g = Gpx.with_turns()
+    for i in 0..xml.len() { assert (try g.feed(xml[i..i + 1])).is_ok() }
+    let assert .Ok((bytes, .Some(turns))) = try Gpx.finish_with_turns(move g)
+    assert std.bytes.load_u32_le(bytes, bytes.len() - 4) == 0x876c342a
+    assert !turns.full && turns.list.len() == 1
+    assert turns.list[0] == Turn {
+        start_mm: 291500, end_mm: 427590, kind: .Some(.Left), cornered: true, sparse: true,
+    }
+}
+
+priv fn track_point(mut g: Gpx, x: u64, y: u64) {
+    let lat = "${10_000_000 + y}"
+    let lon = "${10_000_000 + x}"
+    assert (try g.feed("<trkpt lat='0.${lat[1..]}' lon='0.${lon[1..]}'/>")).is_ok()
+}
+
+test "thinning a long track keeps directions that a placed scan would suppress" {
+    let g = Gpx.with_turns()
+    assert (try g.feed(b"<trk>")).is_ok()
+    for i in 0u64..40 { track_point(mut g, 0, 450 * i) }
+    for i in 0u64..4 { track_point(mut g, 450 * i, 18000) }
+    for i in 0u64..2050 { track_point(mut g, 1800, 18000 + 450 * i) }
+    let assert .Ok((bytes, .Some(turns))) = try Gpx.finish_with_turns(move g)
+    assert std.bytes.load_u16_le(bytes, 8) == 57
+    assert turns.list.len() == 2
+    assert turns.list[0] == Turn { start_mm: 191500, end_mm: 207500, kind: .Some(.Right), cornered: true }
+    assert turns.list[1] == Turn { start_mm: 211500, end_mm: 227500, kind: .Some(.Left), cornered: true }
+    let course = Course.new()
+    assert course.load(bytes)
+    let placed = scanned(course.line)
+    assert placed.len() == 2 && placed[0].kind.is_none() && placed[1].kind.is_none()
+}
+
+test "two metres of alternating GPS error leave one corner on the kept line" {
+    let g = Gpx.with_turns()
+    assert (try g.feed(b"<trk>")).is_ok()
+    for leg in 0..2 {
+        for i in 0u64..500 {
+            let at = 180 * i
+            let side = 180 * (i % 2)
+            let x = if leg == 0 { side } else { at }
+            let y = if leg == 0 { at } else { 90000 + side }
+            track_point(mut g, x, y)
+        }
+    }
+    let assert .Ok((bytes, .Some(turns))) = try Gpx.finish_with_turns(move g)
+    assert std.bytes.load_u16_le(bytes, 8) == 334
+    assert !turns.full && turns.list.len() == 1
+    assert turns.list[0] == Turn {
+        start_mm: 1041008, end_mm: 1065132, kind: .Some(.Right), cornered: true,
+    }
+}
+
+test "lost input and stalled smoothing both leave a usable course for the placed scan" {
+    let repeats: Vec<str> = [
+        "<trkpt lat='.0035975' lon='0'/>",
+        "<trkpt lat='.0035975' lon='0'/><trkpt lat='.0035705' lon='.000036'/><trkpt lat='.0035705' lon='-.000036'/>",
+    ]
+    for repeat in repeats {
+        let g = Gpx.with_turns()
+        assert (try g.feed(b"<trk><trkpt lat='0' lon='0'/><trkpt lat='.0035975' lon='0'/>")).is_ok()
+        for _ in 0..2050 { assert (try g.feed(repeat)).is_ok() }
+        assert (try g.feed(b"<trkpt lat='.0035975' lon='0'/><trkpt lat='.0035975' lon='.0036'/></trk>")).is_ok()
+        let assert .Ok((bytes, turns)) = try Gpx.finish_with_turns(move g)
+        assert turns.is_none()
+        let course = Course.new()
+        assert course.load(bytes)
+        let listed = scanned(course.line)
+        assert !listed.is_empty()
+    }
+}
+
+test "a continent-sized jump discards only the sidecar" {
+    let g = Gpx.with_turns()
+    assert (try g.feed(b"<trk><trkpt lat='0' lon='0'/><trkpt lat='0' lon='179'/></trk>")).is_ok()
+    let assert .Ok((bytes, turns)) = try Gpx.finish_with_turns(move g)
+    assert turns.is_none() && bytes.len() == 54
+}
+
+test "a single 55 km leg exceeds the upload budget but the placed scan recovers Rust's left turn" {
+    let g = Gpx.with_turns()
+    assert (try g.feed(b"<trk><trkpt lat='0' lon='0'/><trkpt lat='0' lon='.5'/><trkpt lat='.0009' lon='.5'/></trk>")).is_ok()
+    let assert .Ok((bytes, turns)) = try Gpx.finish_with_turns(move g)
+    assert turns.is_none()
+    let course = Course.new()
+    assert course.load(bytes)
+    let placed = scanned(course.line)
+    assert placed.len() == 1
+    assert placed[0] == Turn {
+        start_mm: 55589500, end_mm: 55605500, kind: .Some(.Left), cornered: true, sparse: true,
+    }
+}
+
+test "a complete track can replace a route whose finder ran out of room" {
+    let g = Gpx.with_turns()
+    assert (try g.feed(b"<rte><rtept lat='0' lon='0'/><rtept lat='80' lon='0'/></rte>")).is_ok()
+    assert (try g.feed(b"<trk><trkpt lat='0' lon='0'/><trkpt lat='.00002' lon='0'/></trk>")).is_ok()
+    let assert .Ok((bytes, .Some(turns))) = try Gpx.finish_with_turns(move g)
+    assert bytes.len() == 54 && !turns.full && turns.list.is_empty()
+}

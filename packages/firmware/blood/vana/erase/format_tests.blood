@@ -1,0 +1,72 @@
+namespace vana.erase
+
+priv fn run(mut f: Format, card: bool) -> Result
+    needs { vana.intent.Reader, vana.intent.Writer, vana.preferences.Reader, vana.preferences.Writer,
+        Data, vana.card.Access, vana.card.Blocks, vana.card.Write, vana.card.TableWriter } {
+    for _ in 0..14 {
+        let result = f.service(card, 4, 17)
+        if result != .Stay { return result }
+    }
+    .Stay
+}
+
+test "consent and a verified intent precede every erase" {
+    provide { Device } {
+        let f = Format.boot()
+        assert f.state() == .Idle && f.status() == .Clear
+        assert !f.confirm(0, false, false) && !f.confirm(128, false, false)
+        assert !f.confirm(127, true, false) && !f.confirm(127, false, true)
+        assert f.service(true, 4, 17) == .Stay && IntentControl.writes() == 0
+        assert f.confirm(INTERNAL, false, false)
+        assert !f.confirm(127, false, false)
+        IntentControl.lock()
+        assert f.service(true, 4, 17) == .Failed && f.state() == .Failed
+        assert FlashControl.data_mask() == 3 && SettingsControl.erased() == 0 && CardControl.writes() == 0
+    }
+}
+
+test "a rejected Data erase abandons once and never erases settings" {
+    provide { Device } {
+        let f = Format.boot()
+        assert f.confirm(every(false), false, false)
+        FlashControl.refuse()
+        assert run(mut f, false) == .Failed && f.state() == .Failed
+        assert vana.intent.scan() == .Clear && SettingsControl.erased() == 0
+        assert FlashControl.data_mask() == 3 && FlashControl.erases() == 1
+        assert f.service(false, 4, 17) == .Stay && Format.boot().state() == .Idle
+    }
+}
+
+test "a resumed wipe only takes reachable stores and re-erases apparently blank NOR" {
+    provide { Device } {
+        let f = Format.boot()
+        assert f.confirm(INTERNAL, false, false)
+        assert f.service(true, 4, 17) == .Stay && vana.intent.scan() == .Pending(INTERNAL)
+        assert f.service(true, 4, 17) == .Stay && FlashControl.data_mask() == 2
+        f = Format.boot()
+        assert f.state() == .Resuming && !f.confirm(127, false, false)
+        f.resume(false)
+        assert run(mut f, false) == .JournalEmptied && f.state() == .Idle
+        assert FlashControl.erases() == 3 && FlashControl.data_mask() == 0
+        assert vana.intent.scan() == .Clear
+        assert vana.intent.begin(127)? == 127
+        f = Format.boot()
+        f.resume(false)
+        assert f.scope() == 96 && run(mut f, false) == .Restart
+        assert SettingsControl.erased() == 3 && CardControl.writes() == 0
+        assert vana.intent.begin(RIDES)? == RIDES
+        f = Format.boot()
+        f.resume(false)
+        assert run(mut f, false) == .Restart && vana.intent.scan() == .Clear
+    }
+}
+
+test "a protected card cannot redirect a failed wipe to boot flash" {
+    provide { Device } {
+        let f = Format.boot()
+        CardControl.protect()
+        assert f.confirm(127, false, false)
+        assert run(mut f, true) == .Failed && CardControl.writes() == 0
+        assert FlashControl.erases() == 0 && SettingsControl.erased() == 0
+    }
+}

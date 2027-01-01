@@ -1,0 +1,197 @@
+namespace vana.app
+
+@derive(Copy, Eq, Show)
+pub enum Page { Main, Detail, Climb, Map, Workout }
+
+@derive(Copy, Eq, Hash)
+priv enum Direction { Next, Previous }
+
+@derive(Copy, Eq)
+priv enum PauseView { First, Inspect, Wrapped }
+
+priv fn inspecting(app: App) -> bool {
+    let phase = app.summary().phase
+    app.pause == .Inspect && (phase == .Paused || phase == .AutoPaused)
+}
+
+priv fn ride_visible(app: App, phase: vana.ride.Phase) -> bool {
+    phase == .Recording || inspecting(app)
+}
+
+pub fn App.page(app: App) -> Page {
+    match app.summary().phase {
+        .Home | .Recording => app.page,
+        .Paused | .AutoPaused if app.pause == .Inspect => app.page,
+        _ => .Main,
+    }
+}
+
+priv fn skips_today(app: App) -> bool {
+    app.choice == .Some(.JustRide) && app.summary().phase != .Home
+}
+
+@budget(max_heap_allocs: 0)
+priv fn workout_active(app: App) -> bool {
+    app.training.loaded() && !skips_today(app)
+}
+
+priv fn page_input(mut app: App, gesture: Gesture, phase: vana.ride.Phase) -> vana.ride.Action {
+    let direction = match gesture {
+        .Swipe(direction) => direction,
+        .Button(.Move) if phase == .Home || ride_visible(app, phase) => Direction.Next,
+        _ => return ride_action(gesture),
+    }
+    if phase == .Home {
+        if app.choice is .Some(choice) {
+            if app.page == .Detail {
+                app.page = .Main
+                app.choice = .Some(.Today)
+            } else if choice == .Today {
+                app.choice = .Some(.JustRide)
+            } else {
+                app.page = .Detail
+            }
+        } else if app.page == .Main {
+            app.page = .Detail
+        } else if app.page == .Detail && app.training.loaded() {
+            app.page = .Workout
+        } else {
+            app.page = .Main
+        }
+    } else {
+        turn_page(mut app, phase, direction)
+    }
+    if phase == .Recording || phase == .Home { ride_action(gesture) } else { .Tick }
+}
+
+priv const RIDE: [Page; 3] = [.Main, .Climb, .Map]
+priv const TRAINING: [Page; 4] = [.Workout, .Main, .Climb, .Map]
+
+priv fn position(pages: [Page], page: Page) -> vana.ui.PagePosition {
+    let index: u8 = 0
+    for i in 0..pages.len() {
+        if pages[i] == page { index = i.to_u8() }
+    }
+    .{ index, count: pages.len().to_u8() }
+}
+
+priv fn ride_position(app: App, phase: vana.ride.Phase) -> vana.ui.PagePosition {
+    if !ride_visible(app, phase) { return .{} }
+    if workout_active(app) { position(TRAINING, app.page) } else { position(RIDE, app.page) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn turn_page(mut app: App, phase: vana.ride.Phase, direction: Direction) {
+    let paused = phase == .Paused || phase == .AutoPaused
+    if paused && app.pause == .First {
+        app.pause = .Inspect
+        return
+    }
+    let pages: [Page] = if workout_active(app) { TRAINING[..] } else { RIDE[..] }
+    let at = position(pages, app.page)
+    let count = at.count
+    let index = at.index
+    let next = direction == .Next
+    let edge = if next { 0u8 } else { count - 1 }
+    if paused && app.pause == .Wrapped {
+        app.page = pages[edge.to_u64()]
+        app.pause = .Inspect
+    } else if (next && index + 1 == count) || (!next && index == 0) {
+        if paused { app.pause = .Wrapped } else { app.page = pages[edge.to_u64()] }
+    } else {
+        let target = if next { index + 1 } else { index - 1 }
+        app.page = pages[target.to_u64()]
+    }
+}
+
+pub fn App.load_course(mut app: App, bytes: [u8]) -> bool {
+    if !app.course.load(bytes) { return false }
+    app.retry_course = .None
+    app.page = .Main
+    true
+}
+
+pub fn App.load_workout(mut app: App, bytes: [u8]) fails { vana.workout.DecodeError } {
+    app.training.load_bytes(bytes)?
+    app.retry_workout = .None
+    app.today = .None
+    app.choice = .None
+    app.page = .Workout
+}
+
+priv fn clear_workout(mut app: App) {
+    app.training.clear()
+    app.retry_workout = .None
+    app.today = .None
+    app.choice = .None
+}
+
+pub fn App.route(app: App) -> vana.course.View { app.course.view() }
+pub fn App.turns(app: App) -> Option<vana.course.TurnProgress> { app.course.turns() }
+pub fn App.guidance(app: App) -> Option<vana.course.GuidanceReport> { app.course.guidance(app.last_ms) }
+pub fn App.training(app: App) -> vana.workout.View {
+    if skips_today(app) { return .{} }
+    app.training.view()
+}
+
+priv fn settle_pages(mut app: App, before: vana.ride.Phase, mark: Option<vana.ride.Mark>, gesture: Gesture) {
+    if mark == .Some(.Start) || mark == .Some(.Finish) || app.summary().phase == .Confirm
+        || (mark == .Some(.Resume) && app.controls.feedback is .Some((_, .FollowingCourse))) {
+        app.controls.feedback = .None
+    }
+    if mark == .Some(.Pause) {
+        app.pause = if app.summary().phase == .AutoPaused && app.course.loaded() && has_trail(app) {
+            .Inspect
+        } else { .First }
+    }
+    match gesture {
+        .Map => app.page = .Map,
+        .CourseOff => if app.course.stop_following() { app.controls.feedback = .Some((app.last_ms, .CourseOff)) },
+        .Mark => {
+            app.controls.marks = app.controls.marks.saturating_add(1)
+            app.controls.feedback = .Some((app.last_ms, .Mark(app.controls.marks)))
+        },
+        _ => {},
+    }
+    if before == .Done && app.summary().phase == .Home {
+        app.page = .Main
+        if app.choice == .Some(.JustRide) || (app.today.is_some() && app.history is .Some(.Failed(_))) {
+            app.choice = .Some(.Today)
+        } else if app.today.is_some() {
+            clear_workout(mut app)
+        }
+        return
+    }
+    if mark == .Some(.Start) {
+        if gesture is .Begin(tapped) { app.choice = .Some(tapped) }
+        app.page = if workout_active(app) { .Workout } else { .Main }
+    }
+}
+
+priv fn follow(mut app: App, mark: Option<vana.ride.Mark>, gesture: Gesture) {
+    if app.course.loaded() {
+        if mark == .Some(.Start) { app.course.restart() }
+        let fix: Option<vana.course.Reading> = .None
+        if app.summary().phase != .Home && app.summary().phase != .Done && !rebuilding(app)
+            && app.sensors.timed_position(app.last_ms) is .Some((taken_ms, position)) {
+            let heading: Option<u16> = if app.ride.pose() is .Some(pose) { pose.heading } else { .None }
+            let speed: Option<u32> = if app.motion() is .Measured(_, s) { .Some(s) } else { .None }
+            fix = .Some(.{ taken_ms, position, heading, speed_mm_s: speed })
+        }
+        let mode: vana.course.FollowMode = if app.startup().is_none() { .Preview } else { .Ride }
+        let following = app.course.following()
+        app.course.observe(app.last_ms, fix, mode, app.summary().phase != .Recording)
+        if !following && app.course.following() {
+            app.controls.feedback = .Some((app.last_ms, .FollowingCourse))
+        }
+    }
+    if !workout_active(app) { return }
+    let summary = app.summary()
+    app.training.control(summary.phase, mark)
+    if gesture is .Extend(step) && summary.phase == .Recording && app.training.stats().steps_done == step {
+        if app.training.extend() {
+            let distance = app.training.distance_step(step)
+            app.controls.feedback = .Some((app.last_ms, if distance { .ExtraDistance } else { .ExtraMinute }))
+        }
+    }
+}

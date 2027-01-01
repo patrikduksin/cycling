@@ -1,0 +1,457 @@
+namespace vana.ui
+
+priv fn capture_phone(view: PhoneView, light: bool, band_rows: u32) -> (Vec<u16>, Vec<TextHit>) {
+    let hits = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    let frame = provide { CaptureText(hits) } {
+        paint_bands(band_rows, { y, mut buf => paint_phone(view, light, y, mut buf) })
+    }
+    (frame, unwrap_hits(move hits))
+}
+
+priv fn has_six_digits(hits: [TextHit]) -> bool {
+    for i in 0..hits.len() {
+        let s = hits[i].value
+        if s.len() == 6 {
+            let all_digits = true
+            for k in 0..6 {
+                if !std.text.is_ascii_digit(s.byte(k)) {
+                    all_digits = false
+                }
+            }
+            if all_digits { return true }
+        }
+    }
+    false
+}
+
+priv fn glyph_exists(face: Face, raw: u8) -> bool {
+    if raw == ' ' || raw == "·".byte(0) || raw == "·".byte(1) { return true }
+    let ch: u8 = if face == .Tag && raw >= 'a' && raw <= 'z' { raw - 32 } else { raw }
+    let hdr = face_header(face)
+    for i in hdr.start..hdr.start + hdr.count {
+        if ((FONT_GLYPHS[i] >> 56) & 0xff).to_u8() == ch {
+            return true
+        }
+    }
+    false
+}
+
+priv fn hit_face(view: PhoneView, hit: TextHit) -> Face {
+    match view {
+        .Waiting | .Foreign => if hit.y == 167 { .Heading } else { .Note },
+        .Paired => .Heading,
+        .Known | .Connected | .Forget => {
+            if hit.y == 84 { return .Heading }
+            if hit.y == 123 || hit.y == 275 { return .Label }
+            .Note
+        },
+        .Compare(_) if hit.y == 131 => .Digits40,
+        .Compare(_) if hit.y == 175 => .Note,
+        _ if hit.y == 10 || hit.y == PHONE_KEY_Y || hit.y == 135 => .Tag,
+        _ if hit.y == 87 => .Heading,
+        _ => .Label,
+    }
+}
+
+priv fn assert_hits_in_bounds(view: PhoneView, hits: [TextHit]) {
+    assert_no_duplicate_hits(hits)
+    let shown = effective_phone_view(view)
+    for i in 0..hits.len() {
+        let hit = hits[i]
+        let face = hit_face(shown, hit)
+        for k in 0..hit.value.len() {
+            assert glyph_exists(face, hit.value.byte(k))
+        }
+        let w = measure_str(face, hit.value)
+        let font = face_header(face)
+        assert hit.x + w <= WIDTH
+        assert hit.y + font.height <= HEIGHT
+        for j in (i + 1)..hits.len() {
+            let other = hits[j]
+            let other_face = hit_face(shown, other)
+            let ow = measure_str(other_face, other.value)
+            let oh = face_header(other_face)
+            let horiz = hit.x < other.x + ow && other.x < hit.x + w
+            let vert = hit.y + font.top < other.y + oh.height && other.y + oh.top < hit.y + font.height
+            assert !(horiz && vert)
+        }
+    }
+}
+
+priv fn all_phone_views() -> [PhoneView; 16] {
+    [
+        .Waiting,
+        .Foreign,
+        .Paired,
+        .Temporary,
+        .Known,
+        .Connected,
+        .Offline,
+        .Forget,
+        .ReadOnly,
+        .Compare(4219),
+        .Serving,
+        .Expired,
+        .Failed,
+        .Unavailable,
+        .Empty,
+        .Busy,
+    ]
+}
+
+priv fn single_action_phone_views() -> [PhoneView; 8] {
+    [
+        .Temporary,
+        .ReadOnly,
+        .Serving,
+        .Expired,
+        .Failed,
+        .Unavailable,
+        .Empty,
+        .Busy,
+    ]
+}
+
+test "C606 phone pages match the Rust gallery in both themes" {
+    let pages: [(PhoneView, u64, u64); 6] = [
+        (.Waiting, 0x794c44300106f9ce, 0xc05b40d483059146),
+        (.Foreign, 0x94689680fb9b7e73, 0x3df51c006be9d4fa),
+        (.Paired, 0x05919e9c2594d093, 0xd3bc0d133dbb87b9),
+        (.Known, 0x0b76938537ee8dca, 0x57f5eb7bc0a04ab3),
+        (.Connected, 0x018f9fa8182c1d8f, 0x8c638d89c7e13657),
+        (.Forget, 0x4f08ba107929f010, 0x6392e97f844c26d5),
+    ]
+    for light in [false, true] {
+        for (view, night, day) in pages {
+            let (frame, _) = capture_phone(view, light, 8)
+            assert gallery_hash(frame.view_of()) == if light { day } else { night }
+        }
+        // Only the digits match the gallery. The bike asks for its own decision below.
+        let (digits, hits) = capture_phone(.Compare(482913), light, 8)
+        let hash = gallery_hash(digits.view_of()[0..175 * 240])
+        assert hash == if light { 0x694742c8734430d6 } else { 0xf133c3cce694d832 }
+        assert has_text(hits.view_of(), "Matches your phone?")
+        assert !has_text(hits.view_of(), "Confirm on the iPhone")
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint_phone_bands_zero_alloc(view: PhoneView, light: bool, mut band: [u16]) {
+    provide { Text.Silent } {
+        let y: u32 = 0
+        while y < HEIGHT {
+            paint_phone(view, light, y, mut band)
+            y += 8
+        }
+    }
+}
+
+test "phone tiling matches full-frame paint bit-for-bit across band heights and bounds" {
+    for view in all_phone_views() {
+        for light in [false, true] {
+            let (full_px, full_hits) = capture_phone(view, light, HEIGHT)
+            for step in [1u32, 7u32, 8u32, 16u32] {
+                let (banded_px, banded_hits) = capture_phone(view, light, step)
+                assert banded_px == full_px
+                assert banded_hits.len() == full_hits.len()
+                assert_hits_in_bounds(view, banded_hits.view_of())
+                for i in 0..banded_hits.len() {
+                    let found = false
+                    for j in 0..full_hits.len() {
+                        if banded_hits[i].x == full_hits[j].x
+                            && banded_hits[i].y == full_hits[j].y
+                            && banded_hits[i].value == full_hits[j].value
+                        {
+                            found = true
+                        }
+                    }
+                    assert found
+                }
+            }
+        }
+    }
+
+    let empty: [u16; 0] = []
+    let short: [u16; 120] = [0x1234; 120]
+    provide { Text.Silent } {
+        paint_phone(.Waiting, false, 0, mut empty)
+        paint_phone(.Compare(123456), false, 0, mut short)
+    }
+    assert short[0] == 0x1234 && short[119] == 0x1234
+
+    let oob: [u16; 1920] = [0x5555; 1920]
+    let hits_shared = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    provide { CaptureText(hits_shared) } {
+        paint_phone(.Waiting, false, HEIGHT, mut oob)
+        paint_phone(.Compare(123456), true, 1000, mut oob)
+    }
+    assert oob[0] == 0x5555 && oob[1919] == 0x5555
+    assert unwrap_hits(move hits_shared).len() == 0
+
+    let bottom: [u16; 1920] = [0x7777; 1920]
+    provide { Text.Silent } { paint_phone(.Waiting, true, 316, mut bottom) }
+    assert bottom[0] == LIGHT.bg
+    assert bottom[4 * 240] == 0x7777
+    assert bottom[1919] == 0x7777
+}
+
+test "compare zero-pads six digits and no other state shows pairing digits" {
+    let cases: [(u32, str); 6] = [
+        (0, "000000"),
+        (7, "000007"),
+        (42, "000042"),
+        (1234, "001234"),
+        (99999, "099999"),
+        (999999, "999999"),
+    ]
+    for (num, expected) in cases {
+        let (_, hits) = capture_phone(.Compare(num), false, 8)
+        let hv = hits.view_of()
+        assert_hits_in_bounds(.Compare(num), hv)
+        assert has_text(hv, expected)
+        assert has_text(hv, "Cancel") && has_text(hv, "BACK")
+        assert has_text(hv, "Match") && has_text(hv, "ACT")
+    }
+
+    for view in single_action_phone_views() {
+        let (_, hits) = capture_phone(view, false, 8)
+        let hv = hits.view_of()
+        assert_hits_in_bounds(view, hv)
+        assert !has_six_digits(hv)
+        assert has_text(hv, "BACK")
+        assert !has_text(hv, "ACT")
+        assert !has_text(hv, "Match")
+    }
+
+    for view in [PhoneView.Waiting, .Foreign, .Paired, .Known, .Connected, .Offline, .Forget] {
+        let (_, hits) = capture_phone(view, false, 8)
+        assert !has_six_digits(hits.view_of())
+        assert !has_text(hits.view_of(), "Match")
+    }
+}
+
+test "invalid compare numbers are rejected in paint and touch targets" {
+    let (failed_px, failed_hits) = capture_phone(.Failed, false, 8)
+    let bad_codes: [u32; 3] = [1000000, 1234567, std.u32.MAX]
+    for bad in bad_codes {
+        let (px, hits) = capture_phone(.Compare(bad), false, 8)
+        let hv = hits.view_of()
+        assert_hits_in_bounds(.Compare(bad), hv)
+        assert !has_six_digits(hv)
+        assert !has_text(hv, "Match")
+        assert !has_text(hv, "ACT")
+        assert has_text(hv, "BACK")
+        assert px == failed_px
+        assert hv.len() == failed_hits.len()
+
+        let y: u16 = 0
+        while y < 320 {
+            let x: u16 = 0
+            while x < 240 {
+                assert phone_at(.Compare(bad), x, y) != .Some(true)
+                x += 8
+            }
+            y += 8
+        }
+        assert phone_at(.Compare(bad), 178, 272) == .Some(false)
+        assert phone_at(.Compare(bad), 60, 272) == .Some(false)
+        assert phone_at(.Compare(bad), 120, 170) == .None
+    }
+}
+
+test "phone copy distinguishes pairing, status and errors" {
+    let (_, wait_hits) = capture_phone(.Waiting, false, 8)
+    assert has_text(wait_hits.view_of(), "Open VANA on iPhone")
+    assert has_text(wait_hits.view_of(), "Hold it close to pair")
+
+    let (_, foreign) = capture_phone(.Foreign, false, 8)
+    assert has_text(foreign.view_of(), "Can't pair now")
+    assert has_text(foreign.view_of(), "Run FORMAT FOREIGN")
+
+    let (_, tick) = capture_phone(.Paired, false, 8)
+    assert has_text(tick.view_of(), "iPhone paired") && tick.len() == 1
+
+    let (_, temp_hits) = capture_phone(.Temporary, false, 8)
+    let tv = temp_hits.view_of()
+    assert has_text(tv, "Cycling companion")
+    assert has_text_containing(tv, "One session")
+    assert has_text_containing(tv, "Not remembered")
+    assert !has_text_containing(tv, "32")
+    assert has_text(tv, "Cancel")
+    assert has_text(tv, "BACK")
+    assert !has_text(tv, "ACT")
+
+    for view in [PhoneView.Known, .Connected] {
+        let (_, hits) = capture_phone(view, false, 8)
+        let status = if view == .Connected { "Connected" } else { "Not connected" }
+        assert has_text(hits.view_of(), "iPhone paired")
+        assert has_text(hits.view_of(), "Status") && has_text(hits.view_of(), status)
+        assert has_text(hits.view_of(), "FORGET")
+    }
+    let (_, forget_hits) = capture_phone(.Forget, false, 8)
+    let fv = forget_hits.view_of()
+    for word in ["Forget iPhone?", "It stops connecting", "Also forget VANA", "in iOS Settings", "BACK", "FORGET"] {
+        assert has_text(fv, word)
+    }
+
+    let (_, ro_hits) = capture_phone(.ReadOnly, false, 8)
+    let rv = ro_hits.view_of()
+    assert has_text(rv, "READ ONLY")
+    assert has_text_containing(rv, "Phone settings")
+    assert has_text_containing(rv, "cannot be saved")
+    assert has_text(rv, "Back") && has_text(rv, "BACK")
+    assert !has_text(rv, "ACT")
+
+    let (_, srv_hits) = capture_phone(.Serving, false, 8)
+    assert has_text(srv_hits.view_of(), "TRANSFERRING")
+    assert has_text_containing(srv_hits.view_of(), "Transferring")
+
+    let (_, exp_hits) = capture_phone(.Expired, false, 8)
+    assert has_text(exp_hits.view_of(), "Session expired")
+
+    let (_, fail_hits) = capture_phone(.Failed, false, 8)
+    assert has_text(fail_hits.view_of(), "Sync failed")
+
+    let (_, unavail_hits) = capture_phone(.Unavailable, false, 8)
+    let uv = unavail_hits.view_of()
+    assert has_text_containing(uv, "Reboot")
+    assert has_text_containing(uv, "pairing")
+
+    let (_, empty_hits) = capture_phone(.Empty, false, 8)
+    assert has_text(empty_hits.view_of(), "No saved rides")
+
+    let (_, busy_hits) = capture_phone(.Busy, false, 8)
+    let bv = busy_hits.view_of()
+    assert has_text_containing(bv, "Another operation")
+    assert has_text_containing(bv, "active")
+}
+
+test "phone palettes keep contrast and labels fit the panel" {
+    for light in [false, true] {
+        let theme = theme_for(light)
+        let tone_ink = if light { theme.on_tone } else { theme.on_fill }
+        assert contrast_x10(theme.text, theme.bg) >= 100
+        assert contrast_x10(theme.sub, theme.bg) >= 50
+        assert contrast_x10(theme.text, theme.card) >= 100
+        assert contrast_x10(theme.sub, theme.card) >= 50
+        assert contrast_x10(theme.text, theme.raised) >= 100
+        assert contrast_x10(tone_ink, theme.bad) >= 50
+        assert contrast_x10(tone_ink, theme.warn) >= 40
+        assert contrast_x10(theme.bad, theme.card) >= 45
+        assert contrast_x10(theme.info, theme.card) >= 40
+        assert contrast_x10(theme.warn, theme.card) >= 40
+        assert contrast_x10(theme.good, theme.card) >= 35
+
+        for view in all_phone_views() {
+            let (_, hits) = capture_phone(view, light, 8)
+            assert_hits_in_bounds(view, hits.view_of())
+        }
+    }
+}
+
+test "day and night themes render distinct palettes with zero heap allocations" {
+    let band: [u16; 1920] = [0; 1920]
+    let views = all_phone_views()
+    let dark_frames: Vec<Vec<u16>> = []
+    let light_frames: Vec<Vec<u16>> = []
+    for view in views {
+        paint_phone_bands_zero_alloc(view, false, mut band[..])
+        paint_phone_bands_zero_alloc(view, true, mut band[..])
+
+        let (dark_px, dark_hits) = capture_phone(view, false, 8)
+        let (light_px, light_hits) = capture_phone(view, true, 8)
+        assert dark_px[0] == DARK.bg
+        assert light_px[0] == LIGHT.bg
+        assert dark_px != light_px
+        let minimum = if view is .Waiting | .Foreign | .Paired { 2000u64 } else { 5000u64 }
+        assert count_non_bg(dark_px.view_of(), DARK.bg) > minimum
+        assert count_non_bg(light_px.view_of(), LIGHT.bg) > minimum
+        assert dark_hits.len() == light_hits.len()
+        dark_frames.push(move dark_px)
+        light_frames.push(move light_px)
+    }
+    for i in 0..dark_frames.len() {
+        for j in (i + 1)..dark_frames.len() {
+            assert dark_frames[i] != dark_frames[j]
+            assert light_frames[i] != light_frames[j]
+        }
+    }
+    paint_phone_bands_zero_alloc(.Compare(1000000), false, mut band[..])
+    paint_phone_bands_zero_alloc(.Compare(1000000), true, mut band[..])
+}
+
+test "phone_at exposes right actions only for comparison and phone removal" {
+    let two_action: [PhoneView; 2] = [.Compare(42), .Offline]
+    for view in two_action {
+        assert phone_at(view, 10, 250) == .Some(false)
+        assert phone_at(view, 62, 272) == .Some(false)
+        assert phone_at(view, 113, 293) == .Some(false)
+        assert phone_at(view, 114, 272) == .None
+        assert phone_at(view, 120, 272) == .None
+        assert phone_at(view, 125, 272) == .None
+        assert phone_at(view, 126, 250) == .Some(true)
+        assert phone_at(view, 178, 272) == .Some(true)
+        assert phone_at(view, 229, 293) == .Some(true)
+        assert phone_at(view, 9, 272) == .None
+        assert phone_at(view, 230, 272) == .None
+        assert phone_at(view, 178, 249) == .None
+        assert phone_at(view, 178, 294) == .None
+        assert phone_at(view, 120, 170) == .None
+        assert phone_at(view, 240, 272) == .None
+        assert phone_at(view, 178, 320) == .None
+    }
+
+    for view in single_action_phone_views() {
+        assert phone_at(view, 14, 250) == .Some(false)
+        assert phone_at(view, 120, 272) == .Some(false)
+        assert phone_at(view, 225, 293) == .Some(false)
+        assert phone_at(view, 13, 272) == .None
+        assert phone_at(view, 226, 272) == .None
+        assert phone_at(view, 120, 249) == .None
+        assert phone_at(view, 120, 294) == .None
+        assert phone_at(view, 120, 160) == .None
+        let y: u16 = 0
+        while y < 320 {
+            let x: u16 = 0
+            while x < 240 {
+                assert phone_at(view, x, y) != .Some(true)
+                x += 8
+            }
+            y += 8
+        }
+    }
+}
+
+test "the C606 phone page buttons and their key cues share actions" {
+    for view in [PhoneView.Waiting, .Foreign] {
+        assert phone_at(view, 120, 272) == .None
+        assert phone_at(view, 187, 315) == .None
+    }
+    assert phone_at(.Paired, 0, 0) == .Some(false)
+    assert phone_at(.Paired, 239, 319) == .Some(false)
+    assert phone_at(.Paired, 240, 319) == .None
+    for view in [PhoneView.Known, .Connected, .Forget] {
+        assert phone_at(view, 5, 270) == .None
+        assert phone_at(view, 120, 261) == .None
+        assert phone_at(view, 123, 262) == .Some(true)
+        assert phone_at(view, 233, 306) == .Some(true)
+        assert phone_at(view, 234, 306) == .None
+        assert phone_at(view, 156, 307) == .None
+        assert phone_at(view, 157, 307) == .Some(true)
+        assert phone_at(view, 216, 319) == .Some(true)
+        assert phone_at(view, 217, 319) == .None
+        assert phone_at(view, 180, 320) == .None
+    }
+    for view in [PhoneView.Known, .Connected] {
+        assert phone_at(view, 6, 262) == .Some(true)
+        assert phone_at(view, 120, 284) == .Some(true)
+        assert phone_at(view, 52, 315) == .None
+    }
+    assert phone_at(.Forget, 6, 262) == .Some(false)
+    assert phone_at(.Forget, 116, 306) == .Some(false)
+    assert phone_at(.Forget, 117, 284) == .None
+    assert phone_at(.Forget, 122, 284) == .None
+    assert phone_at(.Forget, 22, 319) == .Some(false)
+    assert phone_at(.Forget, 81, 307) == .Some(false)
+    assert phone_at(.Forget, 82, 307) == .None
+}

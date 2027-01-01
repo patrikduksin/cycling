@@ -1,0 +1,88 @@
+namespace vana.companion
+
+@derive(Copy, Eq, Hash)
+priv enum ZeroStep { Submit, Repeat, Accept, Answer, Loss, Cancel }
+
+@derive(Copy, Eq, Hash)
+priv struct ZeroTrace {
+    priv steps: [ZeroStep; 4] = [.Submit; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct ZeroModel { priv ack_as_answer: bool }
+
+impl verify.Model<ZeroTrace, ZeroStep> for ZeroModel {
+    fn init(_m: Self, mut out: Vec<ZeroTrace>) { out.push(ZeroTrace {}) }
+
+    fn actions(_m: Self, s: ZeroTrace, mut out: Vec<ZeroStep>) {
+        if s.count == 4 { return }
+        out.push(.Submit)
+        out.push(.Repeat)
+        out.push(.Accept)
+        out.push(.Answer)
+        out.push(.Loss)
+        out.push(.Cancel)
+    }
+
+    fn step(_m: Self, s: ZeroTrace, a: ZeroStep) -> Option<ZeroTrace> {
+        let next = s
+        next.steps[s.count] = a
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: ZeroTrace, mut broken: Vec<verify.FailureId>) {
+        if !zero_agrees(s, m.ack_as_answer) {
+            broken.push(verify.FailureId.invariant("zero", .Custom("wrong send or result")))
+        }
+    }
+}
+
+priv fn zero_agrees(trace: ZeroTrace, ack_as_answer: bool) -> bool {
+    let link = meter_link()
+    assert link.zero_power(3010)
+    let sent = false
+    for i in 0..trace.count {
+        let now = 3011 + i
+        match trace.steps[i] {
+            .Submit => {
+                let cmd = link.poll(now)
+                if sent {
+                    if cmd.is_some() { return false }
+                } else {
+                    if cmd != .Some(MANUAL_ZERO) { return false }
+                    link.submitted(now, true)
+                    sent = true
+                }
+            },
+            .Repeat => if link.zero_power(now) { return false },
+            .Accept => { let _ = feed(mut link, now, if ack_as_answer { ZEROED } else { ACCEPTED }) },
+            .Answer => {
+                let _ = feed(mut link, now, ZEROED)
+                if sent { return link.calibration() == .Done(-2) }
+            },
+            .Loss => {
+                link.loss(now)
+                let _ = feed(mut link, now, ZEROED)
+                return link.calibration() == .Failed(.NotConnected)
+            },
+            .Cancel => {
+                link.cancel_zero()
+                if !sent { return link.poll(now).is_none() && link.calibration() == .Idle }
+            },
+        }
+        let expected: Calibration = if sent { .Waiting } else { .Requested }
+        if link.calibration() != expected { return false }
+    }
+    true
+}
+
+test "one zero write requires a live connection and only the meter can confirm it" {
+    let sound = verify.spec<ZeroModel, ZeroTrace, ZeroStep>(ZeroModel { ack_as_answer: false }).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.states_len() == 1555
+    let broken = verify.spec<ZeroModel, ZeroTrace, ZeroStep>(ZeroModel { ack_as_answer: true }).try_explore(.{})
+    verify.breaks("wrapper accepted as a zero", broken.verdict,
+        op: .Some("zero"), kind: .Some(.Custom("wrong send or result"))).assert_caught()
+}

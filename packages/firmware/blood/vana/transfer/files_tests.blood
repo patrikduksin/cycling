@@ -1,0 +1,250 @@
+namespace vana.transfer
+
+@derive(Copy, Eq)
+priv enum Medium { Ready, Blank, Fault, Sparse }
+
+priv fn file_image(mode: Medium) -> std.sync.Mutex<Vec<u8>> {
+    let image = fixtures.card(b"VW")
+    let base: u64 = 100 * 512
+    if mode == .Blank {
+        std.slice.fill(mut image[base..], 0)
+    } else {
+        image[base + 24] = 9
+        image[base + 32] = 1
+        if mode == .Sparse {
+            for slot in 1..=76 {
+                let at = base + 512 + (if slot == 76 { 127 } else { slot + 1 }) * 64
+                image[at] = 65 + (slot / 10).to_u8()
+                image[at + 1] = 48 + (slot % 10).to_u8()
+            }
+            image[base + 18] = 77
+            for i in 0..16 {
+                let at = base + 512 + i * 512
+                let crc = std.hash.crc32(image[at..at + 512])
+                std.bytes.store_u32_le_slice(mut image, base + 64 + i * 4, crc)
+            }
+        }
+        let crc = std.hash.crc32(image[base..base + 508])
+        std.bytes.store_u32_le_slice(mut image, base + 508, crc)
+    }
+    std.sync.Mutex.new(move image)
+}
+
+priv layer FileDisk(mode: Medium): vana.card.Blocks, vana.card.Write {
+    let disk: std.sync.Mutex<Vec<u8>> = file_image(mode)
+    fn sectors() -> u32 { 198 }
+    fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
+        let at = sector.to_u64() * 512
+        disk.with({ mut bytes =>
+            for i in 0..512 { out[i] = bytes[at + i] }
+        })
+    }
+    fn write(sector: u32, data: [u8]) fails { vana.card.Error } {
+        assert mode != .Blank && sector >= 100 && sector < 198 && data.len() == 512
+        if mode == .Fault { fail .Io }
+        let at = sector.to_u64() * 512
+        disk.with({ mut bytes =>
+            for i in 0..512 { bytes[at + i] = data[i] }
+        })
+    }
+}
+
+priv fn exchange(mut s: Session, frame: [u8]) -> Vec<u8> needs { vana.card.Blocks, vana.card.Write } {
+    for byte in frame { s.push(1, byte) }
+    let reply = s.pending().to_vec()
+    assert reply.len() >= 36 && reply[..4] == b"C6VP"
+    assert reply[6..8] == frame[4..6] && reply[8..12] == frame[8..12]
+    assert std.bytes.load_u32_le(reply, 24).to_u64() == reply.len() - 36
+    assert std.bytes.load_u32_le(reply, 28) == std.hash.crc32(reply[36..])
+    assert std.bytes.load_u32_le(reply, 32) == std.hash.crc32(reply[..32])
+    s.sent(reply.len())
+    reply
+}
+
+priv fn call(mut s: Session, op: u16, id: u32, arg: u64 = 0, count: u32 = 0, payload: [u8] = b"",
+             expected: Answer = .{}) -> Vec<u8> needs { vana.card.Blocks, vana.card.Write } {
+    let reply = exchange(mut s, request(op, arg, count, payload, id))
+    assert std.bytes.load_u16_le(reply, 4) == expected.status
+    assert std.bytes.load_u64_le(reply, 12) == expected.next
+    assert std.bytes.load_u32_le(reply, 20) == expected.count
+    if expected.status != 0 { assert reply.len() == 36 }
+    reply[36..].to_vec()
+}
+
+test "Rust put, stat, get and delete share one session and preserve binary file data" {
+    provide { FileDisk(.Ready) } {
+        let s = open(true)
+        let name = b"course.dat"
+        let bytes = Vec.filled(4101, 35u8)
+        bytes[257] = 10
+        let _ = std.slice.copy_bytes(mut bytes[512..], request(27, 0, 0, b"workouts/today.vw"))
+        let crc = std.hash.crc32(bytes)
+        assert call(mut s, 23, 1, 0, 4101, name, .{ count: 4101 }).is_empty()
+        assert call(mut s, 24, 2, 0, 0, bytes[..4096], .{ next: 4096 }).is_empty()
+        assert call(mut s, 24, 3, 4096, 0, bytes[4096..], .{ next: 4101 }).is_empty()
+        let committed = call(mut s, 25, 4, 0, crc)
+        assert committed.len() == 54 && std.bytes.load_u16_le(committed, 0) == 0
+        assert committed[2..12] == name && std.slice.all(committed[12..42], { b => b == 0 })
+        assert std.bytes.load_u32_le(committed, 42) == 4101
+        assert std.bytes.load_u32_le(committed, 46) == crc && std.bytes.load_u32_le(committed, 50) == 2
+        assert call(mut s, 28, 5, 0, 0, name) == committed
+        assert call(mut s, 26, 6, 0, 4096, name, .{ count: crc }).view_of() == bytes[..4096]
+        assert call(mut s, 26, 7, 4096, 4096, name, .{ next: 4096, count: crc }).view_of() == bytes[4096..]
+        assert call(mut s, 26, 8, 4101, 1, name, .{ next: 4101, count: crc }).is_empty()
+        let _ = call(mut s, 26, 9, std.u64.MAX, 1, name, .{ status: 4 })
+        assert call(mut s, 27, 10, 0, 0, name).is_empty()
+        let _ = call(mut s, 28, 11, 0, 0, name, .{ status: 8 })
+        let _ = call(mut s, 27, 12, 0, 0, name, .{ status: 8 })
+        let assert .Ok(.Some(today)) = try vana.card.read_kept("workouts/today.vw", 2)
+        assert today.view_of() == b"VW"
+    }
+}
+
+test "FILES status and sparse list advance in slots and stop at 75 entries" {
+    provide { FileDisk(.Sparse) } {
+        let s = open()
+        let info = call(mut s, 20, 1, 0, 0, b"", .{ count: 77 })
+        assert std.enc.hex_str(info) == "010000000000000009000000000000004d00000080000000000010002200000000000000"
+        let first = call(mut s, 22, 2, 0, 128, b"", .{ next: 76, count: 75 })
+        assert first.len() == 4050 && std.bytes.load_u16_le(first, 0) == 0
+        assert first[2..19] == b"workouts/today.vw"
+        for i in 1..75 { assert std.bytes.load_u16_le(first, i * 54).to_u64() == i + 1 }
+        let last = call(mut s, 22, 3, 76, 128, b"", .{ next: 128, count: 2 })
+        assert last.len() == 108 && std.bytes.load_u16_le(last, 0) == 76 && std.bytes.load_u16_le(last, 54) == 127
+        assert call(mut s, 22, 4, 77, 50, b"", .{ next: 127 }).is_empty()
+        assert call(mut s, 22, 5, std.u64.MAX, std.u32.MAX, b"", .{ next: 128 }).is_empty()
+    }
+}
+
+test "FILES requires opt-in and never exposes format or STORE writes" {
+    provide { Disk, NoWrites } {
+        let s = open()
+        for op in [23u16, 24, 25, 27] {
+            let _ = call(mut s, op, op.to_u32(), 0, 0, b"a"[..if op == 25 { 0 } else { 1 }], .{ status: 1 })
+        }
+        s.reset()
+        assert s.command(1, "VOLUME TRANSFER", true).status == "ACCEPTED"
+        for op in [21u16, 32, 33, 65535] {
+            let _ = call(mut s, op, op.to_u32(), 0, 0, b"", .{ status: 1 })
+        }
+    }
+}
+
+test "missing and blank FILES never initialize or write" {
+    provide { Disk, NoWrites } {
+        let s = open(true)
+        let _ = call(mut s, 20, 1, 0, 0, b"", .{ status: 10 })
+        let _ = call(mut s, 23, 2, 0, 0, b"x", .{ status: 10 })
+    }
+    provide { FileDisk(.Blank) } {
+        let s = open(true)
+        let _ = call(mut s, 23, 1, 0, 1, b"x", .{ status: 10 })
+        let _ = call(mut s, 27, 2, 0, 0, b"x", .{ status: 10 })
+        let _ = call(mut s, 22, 3, 0, 128, b"", .{ status: 10 })
+    }
+}
+
+test "failed writes and commits discard the writer and permit a fresh begin" {
+    provide { FileDisk(.Ready) } {
+        let s = open(true)
+        let name = b"workouts/today.vw"
+        let _ = call(mut s, 23, 1, 0, 0, b"bad name", .{ status: 1 })
+        let _ = call(mut s, 23, 2, 0, 1048577, name, .{ status: 11 })
+        let _ = call(mut s, 23, 3, 0, 1024, name, .{ count: 1024 })
+        let _ = call(mut s, 24, 4, 0, 0, b"x", .{ status: 4 })
+        let _ = call(mut s, 24, 5, 0, 0, b"x", .{ status: 3 })
+        let _ = call(mut s, 23, 6, 0, 1, name, .{ count: 1 })
+        let _ = call(mut s, 25, 7, 0, 0, b"", .{ status: 4 })
+        let _ = call(mut s, 25, 8, 0, 0, b"", .{ status: 3 })
+        let _ = call(mut s, 23, 9, 0, 1, name, .{ count: 1 })
+        let _ = call(mut s, 24, 10, 0, 0, b"x", .{ next: 1 })
+        let _ = call(mut s, 25, 11, 0, 0, b"", .{ status: 5 })
+        let _ = call(mut s, 25, 12, 0, std.hash.crc32(b"x"), b"", .{ status: 3 })
+        assert call(mut s, 26, 13, 0, 2, name, .{ count: std.hash.crc32(b"VW") }).view_of() == b"VW"
+        let _ = call(mut s, 23, 14, 0, 0, name)
+        assert call(mut s, 25, 15).len() == 54
+        assert call(mut s, 26, 16, 0, 4096, name).is_empty()
+    }
+    provide { FileDisk(.Fault) } {
+        let s = open(true)
+        let _ = call(mut s, 23, 1, 0, 1, b"x", .{ count: 1 })
+        let _ = call(mut s, 24, 2, 0, 0, b"x", .{ status: 2 })
+        let _ = call(mut s, 24, 3, 0, 0, b"x", .{ status: 3 })
+    }
+}
+
+test "deleting another file makes staged extents stale" {
+    provide { FileDisk(.Ready) } {
+        let s = open(true)
+        let _ = call(mut s, 23, 1, 0, 1, b"x", .{ count: 1 })
+        let _ = call(mut s, 27, 2, 0, 0, b"workouts/today.vw")
+        let _ = call(mut s, 24, 3, 0, 0, b"x", .{ status: 6 })
+        let _ = call(mut s, 25, 4, 0, 0, b"", .{ status: 3 })
+        let _ = call(mut s, 28, 5, 0, 0, b"x", .{ status: 8 })
+    }
+}
+
+test "lost framing revokes write permission but accepts the next sealed request" {
+    provide { FileDisk(.Ready) } {
+        for kind in 0..8 {
+            let s = open(true)
+            let _ = call(mut s, 23, 1, 0, 1, b"x", .{ count: 1 })
+            let frame = request(24, 0, 0, b"x", 2)
+            if kind == 0 { frame[32] ^= 1 }
+            if kind == 1 { frame[6] = 1 }
+            if kind == 2 { std.bytes.store_u32_le_slice(mut frame, 24, 4097) }
+            if kind >= 4 { frame[kind - 4] ^= 1 }
+            if kind == 1 || kind == 2 {
+                let seal = std.hash.crc32(frame[..32])
+                std.bytes.store_u32_le_slice(mut frame, 32, seal)
+            }
+            feed(mut s, frame[..36])
+            if kind == 3 { s.expire(5001) }
+            assert s.pending().len() == 0
+            let _ = call(mut s, 27, 3, 0, 0, b"workouts/today.vw", .{ status: 1 })
+            let _ = call(mut s, 25, 4, 0, 0, b"", .{ status: 1 })
+            assert call(mut s, 28, 5, 0, 0, b"workouts/today.vw").len() == 54
+            let _ = call(mut s, 2, 6)
+            assert !s.active() && s.command(5002, "VOLUME TRANSFER", true).status == "ACCEPTED"
+            let _ = call(mut s, 23, 1, 0, 0, b"x")
+            assert call(mut s, 25, 2).len() == 54
+        }
+    }
+}
+
+test "a dropped byte during a pending reply leaves the reply intact and revokes writes" {
+    provide { FileDisk(.Ready) } {
+        let s = open(true)
+        feed(mut s, request(1, 0, 0, b"", 1))
+        let first = s.pending().to_vec()
+        s.push(2, 'C')
+        assert s.pending() == first.view_of()
+        s.sent(first.len())
+        let _ = call(mut s, 27, 2, 0, 0, b"workouts/today.vw", .{ status: 1 })
+        assert call(mut s, 28, 3, 0, 0, b"workouts/today.vw").len() == 54
+    }
+}
+
+test "unexpected arguments and trailing bytes neither publish nor delete" {
+    provide { FileDisk(.Ready) } {
+        let name = b"workouts/today.vw"
+        let s = open(true)
+        let _ = call(mut s, 20, 1, 0, 0, b"x", .{ status: 1 })
+        let _ = call(mut s, 22, 2, 0, 128, name, .{ status: 1 })
+        let _ = call(mut s, 28, 3, 0, 1, name, .{ status: 1 })
+        let _ = call(mut s, 26, 4, 0, 1, Vec.filled(41, 97u8), .{ status: 1 })
+        let _ = call(mut s, 27, 5, 1, 0, name, .{ status: 1 })
+        let _ = call(mut s, 23, 6, 1, 0, name, .{ status: 1 })
+        let _ = call(mut s, 23, 7, 0, 0, name)
+        let _ = call(mut s, 25, 8, 0, 0, b"x", .{ status: 1 })
+        let _ = call(mut s, 25, 9, 0, 0, b"", .{ status: 3 })
+        let _ = call(mut s, 23, 10, 0, 1, name, .{ count: 1 })
+        let _ = call(mut s, 24, 11, 0, 1, b"x", .{ status: 1 })
+        let _ = call(mut s, 24, 12, 0, 0, b"x", .{ status: 3 })
+        let _ = call(mut s, 2, 13)
+        assert s.command(2, "VOLUME TRANSFER").status == "ACCEPTED"
+        let _ = call(mut s, 27, 1, 0, 0, name, .{ status: 1 })
+        let data = call(mut s, 26, 2, 0, std.u32.MAX, name, .{ count: std.hash.crc32(b"VW") })
+        assert data.view_of() == b"VW"
+    }
+}

@@ -1,0 +1,93 @@
+namespace vana.preferences
+
+@budget(max_heap_allocs: 0)
+priv fn save_ble(mut j: Journal, edit: BleEdit) -> Save needs { Reader, Writer } {
+    j.save(.{}, .None, .Keep, .Keep, edit)
+}
+
+test "selecting and forgetting one BLE sensor changes only the Rust shell BLE record" {
+    provide { Nor } {
+        let expected = populated()
+        Probe.seed(0, 7, expected)
+        let j = Journal.new()
+        let old = j.open()
+        assert old.status == .Current && old.ble.is_none() && old.ble_profile.is_none()
+        let assert .Some(.Some((profile, peer))) = vana.ble.selection_command("BLE SELECT CSC 54657374 060504030201")
+        assert save_ble(mut j, .Set(profile, peer)) == .Saved
+        std.slice.fill(mut expected[113..159], 0)
+        let _ = std.slice.copy_bytes(mut expected[113..120], [1, 2, 4, 'T', 'e', 's', 't'])
+        let _ = std.slice.copy_bytes(mut expected[148..159], [1, 6, 5, 4, 3, 2, 1, 0x16, 0x18, 0x5b, 0x2a])
+        let page: [u8; 512] = [0; 512]
+        Reader.read(4096, mut page)?
+        assert page[24..322] == expected[..]
+        let reboot = Journal.new()
+        let cadence = reboot.open()
+        assert cadence.ble == .Some(peer) && cadence.ble_profile == .Some(.Csc)
+        let writes = Probe.writes()
+        assert save_ble(mut reboot, .Set(profile, peer)) == .Unchanged && Probe.writes() == writes
+
+        let assert .Some(heart) = vana.ble.Selection.new(b"hr", .None)
+        assert save_ble(mut reboot, .Set(.Hr, heart)) == .Saved
+        std.slice.fill(mut expected[113..159], 0)
+        let _ = std.slice.copy_bytes(mut expected[113..118], [1, 1, 2, 'h', 'r'])
+        let _ = std.slice.copy_bytes(mut expected[155..159], [0x0d, 0x18, 0x37, 0x2a])
+        Reader.read(0, mut page)?
+        assert page[24..322] == expected[..]
+        let loaded = load()
+        assert loaded.ble == .Some(heart) && loaded.ble_profile == .Some(.Hr)
+
+        assert save_ble(mut reboot, .Clear) == .Saved
+        std.slice.fill(mut expected[113..159], 0)
+        Reader.read(4096, mut page)?
+        assert page[24..322] == expected[..] && load() == old
+        assert save_ble(mut reboot, .Clear) == .Unchanged
+    }
+}
+
+test "a cut through the BLE record recovers the previous choice until the edit commits" {
+    let assert .Some(peer) = vana.ble.Selection.new(b"", .Some([6, 5, 4, 3, 2, 1]))
+    for edit in [BleEdit.Set(.Csc, peer), .Clear] {
+        for n in 113..=201 {
+            provide { Nor } {
+                let p = populated()
+                p[114] = 1
+                Probe.seed(0, 7, p)
+                let j = Journal.new()
+                let old = j.open()
+                assert old.ble.is_some() && old.ble_profile == .Some(.Hr)
+                Probe.interrupt(3, .Prefix(24 + n))
+                assert save_ble(mut j, edit) == .Uncertain
+                assert save_ble(mut j, edit) == .Uncertain && Probe.writes() == 3
+                let reboot = Journal.new()
+                assert reboot.open() == old
+                assert save_ble(mut reboot, edit) == .Saved
+                let expected = old.clone()
+                expected.ble = if edit == .Clear { .None } else { .Some(peer) }
+                expected.ble_profile = if edit == .Clear { .None } else { .Some(.Csc) }
+                assert load() == expected
+                assert reboot.save(.{ brightness: .Some(60) }) == .Saved
+                expected.brightness = 60
+                assert load() == expected
+            }
+        }
+    }
+}
+
+test "a torn first BLE selection requires the exact retry including its unwritten address" {
+    provide { Nor } {
+        let assert .Some(peer) = vana.ble.Selection.new(b"Pod", .Some([1, 2, 3, 4, 5, 6]))
+        let assert .Some(other) = vana.ble.Selection.new(b"Pod", .None)
+        let j = Journal.new()
+        assert j.open().status == .Empty
+        Probe.interrupt(2, .Prefix(24 + 118))
+        assert save_ble(mut j, .Set(.Hr, peer)) == .Uncertain
+        let reboot = Journal.new()
+        assert reboot.open() == Settings { status: .Interrupted }
+        assert save_ble(mut reboot, .Set(.Hr, other)) == .Refused
+        assert save_ble(mut reboot, .Clear) == .Refused && Probe.writes() == 2
+        assert save_ble(mut reboot, .Set(.Hr, peer)) == .Saved
+        assert load() == Settings { status: .Current, ble: .Some(peer), ble_profile: .Some(.Hr) }
+        assert reboot.save(.{ day: .Some(true) }) == .Saved
+        assert load() == Settings { status: .Current, ble: .Some(peer), ble_profile: .Some(.Hr), day: true }
+    }
+}

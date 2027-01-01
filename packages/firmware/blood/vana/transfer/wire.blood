@@ -1,0 +1,155 @@
+namespace vana.transfer
+
+priv const HEADER: u64 = 36
+priv const MAX_PAYLOAD: u32 = 4096
+priv const HELLO: u16 = 1
+priv const END: u16 = 2
+priv const RIDES_READ: u16 = 40
+
+/// One full request or reply must fit even during a blocking display pass.
+pub fn frame_bytes() -> u32 { HEADER.to_u32() + MAX_PAYLOAD }
+
+priv struct Frame {
+    priv bytes: Vec<u8>,
+    priv used: u64 = 0,
+    priv since: u64 = 0,
+}
+
+priv fn binary_payload(r: Frame) -> bool {
+    if r.used < HEADER { return false }
+    let length = std.bytes.load_u32_le(r.bytes, 24)
+    match std.bytes.load_u16_le(r.bytes, 4) {
+        RIDES_READ => length != 8,
+        STORE_READ => length > 40,
+        _ => true,
+    }
+}
+
+@derive(Copy)
+priv enum Received { More, BadHeader, Complete }
+
+priv fn receive(mut r: Frame, now_ms: u64, byte: u8) -> Received {
+    if r.used < 4 && byte != b"C6VQ"[r.used] {
+        r.used = 0
+        if byte == b"C6VQ"[0] {
+            r.since = now_ms
+            r.bytes[0] = byte
+            r.used = 1
+        }
+        return .BadHeader
+    }
+    if r.used == 0 { r.since = now_ms }
+    r.bytes[r.used] = byte
+    r.used += 1
+    if r.used < HEADER { return .More }
+    let length = std.bytes.load_u32_le(r.bytes, 24)
+    if r.used == HEADER && (length > MAX_PAYLOAD || std.bytes.load_u16_le(r.bytes, 6) != 0
+        || std.bytes.load_u32_le(r.bytes, 32) != std.hash.crc32(r.bytes[..32])) {
+        r.used = 0
+        return .BadHeader
+    }
+    if r.used == HEADER + length.to_u64() { .Complete } else { .More }
+}
+
+@derive(Copy)
+priv struct Answer {
+    priv status: u16 = 0,
+    priv next: u64 = 0,
+    priv count: u32 = 0,
+    priv length: u64 = 0,
+    priv ending: bool = false,
+}
+
+priv fn card_error(error: vana.card.Error) -> Answer {
+    .{ status: match error { .Io => 2, .Range => 4, .Foreign => 9, .Corrupt => 12 } }
+}
+
+priv fn serve(mut s: Session) needs { vana.card.Blocks, vana.card.Write } {
+    let used = std.mem.replace(mut s.frame.used, 0)
+    let op = std.bytes.load_u16_le(s.frame.bytes, 4)
+    let id = std.bytes.load_u32_le(s.frame.bytes, 8)
+    let intact = std.hash.crc32(s.frame.bytes[HEADER..used]) == std.bytes.load_u32_le(s.frame.bytes, 28)
+    if !intact { revoke(mut s) }
+    if id <= s.last_id || !intact {
+        respond(mut s, op, id, .{ status: 1 })
+        return
+    }
+    s.last_id = id
+    let index = std.bytes.load_u64_le(s.frame.bytes, 12)
+    let count = std.bytes.load_u32_le(s.frame.bytes, 20)
+    let answer = if op == RIDES_READ && used == HEADER + 8 {
+        let .Some(catalog) = s.catalog else { return }
+        let store = std.bytes.load_u64_le(s.frame.bytes, HEADER)
+        rides(catalog, store, index, count, mut s.frame.bytes[HEADER..])
+    } else if op >= TERRAIN_STATUS && op <= TERRAIN_CRC {
+        let result = terrain(mut s.operation, s.writable, op, index, count, used - HEADER, mut s.frame.bytes[HEADER..]) catch {
+            error => .Some(terrain_error(error))
+        }
+        let .Some(reply) = result else { return }
+        reply
+    } else if op >= FILES_STATUS && op <= FILES_STAT {
+        files(mut s.operation, s.writable, op, index, count, used - HEADER, mut s.frame.bytes[HEADER..]) catch {
+            error => file_error(error)
+        }
+    } else if op == STORE_READ || (count == 0 && (op == STORE_LIST
+        || (op == STORE_STATUS && index == 0 && used == HEADER))) {
+        let store = s.store.view_of_mut()
+        let result = begin_store(mut store[0], op, index, count, s.frame.bytes[HEADER..used])
+        let .Some(reply) = result else { return }
+        reply
+    } else if used != HEADER || index != 0 || count != 0 {
+        Answer { status: 1 }
+    } else {
+        match op {
+            HELLO => hello(mut s.frame.bytes[HEADER..]),
+            VOLUMES => volumes(mut s.frame.bytes[HEADER..]),
+            END => Answer { ending: true },
+            _ => Answer { status: 1 },
+        }
+    }
+    respond(mut s, op, id, answer)
+}
+
+priv fn respond(mut s: Session, op: u16, id: u32, answer: Answer) {
+    s.ending = answer.ending
+    s.end = HEADER + answer.length
+    if answer.status != 0 && (s.writable || op != TERRAIN_CRC) { s.operation = .Idle }
+    if answer.status != 0 && answer.status != 14 { s.store.set(.Idle) }
+    encode(mut s.frame.bytes, op, id, answer)
+}
+
+priv fn encode(mut out: [u8], op: u16, id: u32, answer: Answer) {
+    let _ = std.slice.copy_bytes(mut out[..4], b"C6VP")
+    std.bytes.store_u16_le_slice(mut out, 4, answer.status)
+    std.bytes.store_u16_le_slice(mut out, 6, op)
+    std.bytes.store_u32_le_slice(mut out, 8, id)
+    std.bytes.store_u64_le_slice(mut out, 12, answer.next)
+    std.bytes.store_u32_le_slice(mut out, 20, answer.count)
+    std.bytes.store_u32_le_slice(mut out, 24, answer.length.to_u32())
+    let crc = std.hash.crc32(out[HEADER..HEADER + answer.length])
+    std.bytes.store_u32_le_slice(mut out, 28, crc)
+    let seal = std.hash.crc32(out[..32])
+    std.bytes.store_u32_le_slice(mut out, 32, seal)
+}
+
+priv fn rides(catalog: vana.card.Catalog, store: u64, index: u64, wanted: u32, mut out: [u8]) -> Answer
+    needs { vana.card.Blocks } {
+    if store != catalog.store { return .{ status: 6 } }
+    if index >= catalog.slots.to_u64() || wanted == 0 { return .{ status: 4 } }
+    let count = std.num.min(wanted, std.num.min(catalog.slots - index.to_u32(), 6))
+    for i in 0..count.to_u64() {
+        let at = i * 258
+        catalog.read((index + i).to_u32(), mut out[at + 2..at + 258]) catch {
+            error => return card_error(error)
+        }
+        std.bytes.store_u16_le_slice(mut out, at, 256)
+    }
+    .{ next: index + count.to_u64(), count, length: count.to_u64() * 258 }
+}
+
+priv fn hello(mut out: [u8]) -> Answer needs { vana.card.Blocks } {
+    std.bytes.store_u64_le_slice(mut out, 0, vana.card.Blocks.sectors().to_u64())
+    std.bytes.store_u32_le_slice(mut out, 8, MAX_PAYLOAD)
+    std.bytes.store_u32_le_slice(mut out, 12, 2)
+    .{ length: 16 }
+}

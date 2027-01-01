@@ -1,0 +1,161 @@
+namespace vana.app
+
+priv fn swipe(mut app: App, now: u64, direction: Direction) needs { Storage } fails { MediaError } {
+    let (start, end): (u16, u16) = if direction == .Next { (180, 40) } else { (40, 180) }
+    let _ = app.pass(now, .Contact(.Down { x: start, y: 270 }))?
+    let _ = app.pass(now + 20, .Contact(.Down { x: end, y: 270 }))?
+    let _ = app.pass(now + 40, .Contact(.Up))?
+}
+
+test "both directions visit the same optional ride pages, including the placed course on auto pause" {
+    provide { Ram(16), Storage.Ram } {
+        let app = App.empty()
+        app.enable_map()
+        let _ = app.pass(0, .Automatic(true))?
+        let _ = app.pass(0, .Course(true))?
+        let _ = app.pass(0, .Workout(.Some(.Threshold)))?
+        let _ = app.pass(0, .Button(.Act))?
+        app.nmea(10, "$$GNRMC,123519.00,A,0000.054,N,00000.000,E,022.4,084.4,230394,,,A*4F\n")
+        let _ = app.pass(10, .Speed(.Measured(.Wheel, 0)))?
+        for page in [Page.Map, .Climb, .Main, .Workout] {
+            swipe(mut app, app.last_ms + 10, .Previous)?
+            assert app.page() == page
+        }
+        assert app.pass(1010, .Tick)? == .Some(.Pause)
+        assert app.summary().phase == .AutoPaused && app.page() == .Workout
+        assert app.training().status == .Paused
+        swipe(mut app, 1100, .Previous)?
+        assert !app.screen(.Ready).inspecting
+        swipe(mut app, 1200, .Previous)?
+        assert app.page() == .Map && app.screen(.Ready).inspecting
+        swipe(mut app, 1300, .Next)?
+        swipe(mut app, 1400, .Next)?
+        assert app.page() == .Workout
+        for page in [Page.Main, .Climb, .Map] {
+            let _ = app.pass(app.last_ms + 10, .Button(.Move))?
+            assert app.page() == page && app.screen(.Ready).inspecting
+        }
+    }
+}
+
+test "inspection has no hidden end or resume targets and yields to the sheet and buttons" {
+    provide { Ram(16), Storage.Ram } {
+        let app = App.empty()
+        let _ = app.pass(0, .Button(.Act))?
+        let _ = app.pass(50, .Button(.Act))?
+        swipe(mut app, 100, .Next)?
+        for x in [40u16, 180u16] {
+            let _ = app.pass(app.last_ms + 10, .Contact(.Down { x, y: 270 }))?
+            let _ = app.pass(app.last_ms + 10, .Contact(.Up))?
+            assert app.summary().phase == .Paused && app.screen(.Ready).inspecting
+        }
+        pull_sheet(mut app, 200)
+        swipe(mut app, 250, .Next)?
+        assert app.sheet_open() && app.page() == .Main
+        let _ = app.pass(300, .Button(.Back))?
+        assert !app.sheet_open() && app.summary().phase == .Paused
+        let _ = app.pass(310, .Button(.Move))?
+        assert app.page() == .Climb
+        let _ = app.pass(320, .Button(.Back))?
+        assert app.summary().phase == .Confirm
+        let _ = app.pass(330, .Button(.Move))?
+        assert app.page() == .Climb && app.summary().phase == .Paused
+        assert app.pass(340, .Button(.Act))? == .Some(.Resume)
+        assert app.page() == .Climb && !app.screen(.Ready).inspecting
+    }
+}
+
+test "a swipe cannot outlive a change of page or an automatic resume" {
+    provide { Ram(16), Storage.Ram } {
+        let app = App.empty()
+        let _ = app.pass(0, .Automatic(true))?
+        let _ = app.pass(0, .Button(.Act))?
+        let _ = app.pass(10, .Speed(.Measured(.Wheel, 0)))?
+        let _ = app.pass(20, .Contact(.Down { x: 180, y: 140 }))?
+        let _ = app.pass(40, .Contact(.Down { x: 40, y: 140 }))?
+        let _ = app.pass(50, .Button(.Move))?
+        let _ = app.pass(60, .Contact(.Up))?
+        assert app.page() == .Climb
+        assert app.pass(1010, .Tick)? == .Some(.Pause)
+        swipe(mut app, 1020, .Previous)?
+        let _ = app.pass(1100, .Speed(.Measured(.Wheel, 5000)))?
+        let _ = app.pass(2080, .Contact(.Down { x: 40, y: 140 }))?
+        let _ = app.pass(2090, .Contact(.Down { x: 180, y: 140 }))?
+        assert app.pass(2100, .Tick)? == .Some(.Resume)
+        let _ = app.pass(2110, .Contact(.Up))?
+        assert app.page() == .Climb && app.notice() == .Some(.AutoResume)
+    }
+}
+
+test "workout starts the deck and a fix never reorders or renumbers it" {
+    provide { Ram(16), Storage.Ram } {
+        let app = App.empty()
+        app.enable_map()
+        let _ = app.pass(0, .Course(true))?
+        let _ = app.pass(0, .Workout(.Some(.Threshold)))?
+        assert app.screen(.Ready).pages.count == 0
+        let _ = app.pass(0, .Button(.Act))?
+        let order: [Page; 4] = [.Workout, .Main, .Climb, .Map]
+        for fixed in [false, true] {
+            if fixed {
+                app.nmea(100, "$$GNRMC,123519.00,A,0000.054,N,00000.000,E,022.4,084.4,230394,,,A*4F\n")
+                let _ = app.pass(100, .Tick)?
+            }
+            for i in 0..order.len() {
+                let dots = app.screen(.Ready).pages
+                assert app.page() == order[i] && dots.count == 4 && dots.index.to_u64() == i
+                let _ = app.pass(app.last_ms + 10, .Button(.Move))?
+            }
+        }
+    }
+}
+
+test "screen exposes current pause across inspection and confirm, and Done shows full storage and accepts any key or tap" {
+    provide { Ram(32), Storage.Ram } {
+        let app = App.empty()
+        let _ = app.pass(0, .Button(.Act))?
+        let _ = app.pass(2000, .Button(.Act))?
+        assert app.screen(.Volatile).current_pause_ms == 0
+        swipe(mut app, 4000, .Next)?
+        assert app.screen(.Volatile).inspecting && app.screen(.Volatile).current_pause_ms == 2040
+        swipe(mut app, 6000, .Previous)?
+        assert !app.screen(.Volatile).inspecting && app.screen(.Volatile).current_pause_ms == 4040
+        let _ = app.pass(7000, .Button(.Move))?
+        assert app.summary().phase == .Confirm && app.screen(.Volatile).current_pause_ms == 5000
+        let _ = app.pass(8000, .Button(.Back))?
+        assert app.summary().phase == .Paused && app.screen(.Volatile).current_pause_ms == 6000
+        let _ = app.pass(9000, .Button(.Act))?
+        assert app.screen(.Volatile).current_pause_ms == 0 && app.summary().paused_ms == 7000
+        let _ = app.pass(11000, .Button(.Act))?
+        let _ = app.pass(14000, .Tick)?
+        assert app.screen(.Volatile).current_pause_ms == 3000 && app.summary().paused_ms == 10000
+        for dismiss in [Event.Button(.Back), .Button(.Move), .Button(.Act)] {
+            if app.summary().phase == .Home {
+                let _ = app.pass(app.last_ms + 1000, .Button(.Act))?
+                let _ = app.pass(app.last_ms + 1000, .Button(.Act))?
+            }
+            let _ = app.pass(app.last_ms + 100, .Button(.Move))?
+            let _ = app.pass(app.last_ms + 100, .Button(.Act))?
+            assert app.summary().phase == .Done && app.screen(.Volatile).storage == .Volatile
+            let _ = app.pass(app.last_ms + 100, dismiss)?
+            assert app.summary().phase == .Home
+        }
+        let _ = app.pass(app.last_ms + 1000, .Button(.Act))?
+        let _ = app.pass(app.last_ms + 1000, .Button(.Act))?
+        let _ = app.pass(app.last_ms + 100, .Button(.Move))?
+        let _ = app.pass(app.last_ms + 100, .Button(.Act))?
+        assert app.summary().phase == .Done
+        let _ = app.pass(app.last_ms + 100, .Contact(.Down { x: 120, y: 120 }))?
+        let _ = app.pass(app.last_ms + 50, .Contact(.Up))?
+        assert app.summary().phase == .Home
+    }
+    provide { Ram(3), Storage.Ram } {
+        let app = App.empty()
+        let _ = app.pass(0, .Button(.Act))?
+        let _ = app.pass(1000, .Tick)?
+        let _ = app.pass(2000, .Tick)?
+        for s in 3..9 { let _ = app.pass(s * 1000, .Tick)? }
+        assert app.summary().phase == .Done && app.rides() == 1
+        assert app.screen(.Volatile).storage == .Full
+    }
+}

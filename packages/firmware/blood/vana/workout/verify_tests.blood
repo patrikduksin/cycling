@@ -1,0 +1,259 @@
+namespace vana.workout
+
+@derive(Copy, Eq, Hash)
+priv enum Drive { Free, TimedToEnd, LapToEnd }
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv status: Status = .Ready,
+    priv position: u8 = 0,
+    priv step_s: u8 = 0,
+    priv step_hm: u8 = 0,
+    priv extended: bool = false,
+    priv steps_done: u8 = 0,
+    priv skipped: u8 = 0,
+    priv drive: Drive = .Free,
+    priv broken: bool = false,
+}
+
+@derive(Copy, Eq)
+priv enum Action { Start, Tick, Pause, Resume, Lap, Extend, Home }
+
+@derive(Copy, Eq)
+priv struct Input {
+    priv action: Action,
+    priv drive: Drive = .Free,
+}
+
+@derive(Copy, Eq)
+priv enum Mutant { None, AdvanceWhilePaused, IgnoreLapOnOpen }
+
+@derive(Copy)
+priv struct ModelSpec {
+    priv timed_only: bool = false,
+    priv mutant: Mutant = .None,
+}
+
+priv fn bounded_plan(timed_only: bool) -> Plan {
+    let p = Plan { name: Name.from_str("MODEL") }
+    if timed_only {
+        p.step_count = 2
+        p.block_count = 1
+        p.steps[0] = Step { intensity: .Warmup, length: .Time(2), target: .Watts { low: 150, high: 200 } }
+        p.steps[1] = Step { intensity: .Work, length: .Distance(100), target: .HeartZone(3) }
+        p.blocks[0] = Block { first: 1, len: 1, count: 2 }
+    } else {
+        p.step_count = 4
+        p.steps[0] = Step { intensity: .Warmup, length: .Time(2), target: .Watts { low: 150, high: 200 } }
+        p.steps[1] = Step { intensity: .Work, length: .Distance(100), target: .HeartZone(3) }
+        p.steps[2] = Step { intensity: .Work, length: .Open, target: .Cadence { low: 85, high: 95 } }
+        p.steps[3] = Step { intensity: .Cooldown, length: .Time(1), target: .Free }
+    }
+    p
+}
+
+priv fn rebuild(plan: Plan, st: State) -> Workout {
+    let w = Workout.new()
+    w.loaded = true
+    w.plan = plan.clone()
+    w.steps = plan.played_len().to_u8()
+    w.status = st.status
+    w.position = st.position
+    w.played = plan.played_at(st.position.to_u64()) ?? Played { index: 0, repetition: 0, of: 1, step: Step {} }
+    w.step_ms = st.step_s.to_u64() * 1000
+    w.step_mm = st.step_hm.to_u64() * 100_000
+    if st.extended {
+        match w.played.step.length {
+            .Time(_) => w.extra_s = 1,
+            .Distance(_) => w.extra_m = 100,
+            .Open => {},
+        }
+    }
+    w.stats = Stats { steps: w.steps.to_u16(), steps_done: st.steps_done.to_u16(), skipped: st.skipped.to_u16(), finished: st.status == .Done }
+    w
+}
+
+impl verify.Named<Input> for ModelSpec {
+    fn action_name(_m: Self, input: Input) -> str {
+        match input.action {
+            .Start => "Start", .Tick => "Tick", .Pause => "Pause",
+            .Resume => "Resume", .Lap => "Lap", .Extend => "Extend", .Home => "Home",
+        }
+    }
+}
+
+impl verify.Model<State, Input> for ModelSpec {
+    fn init(_m: Self, mut out: Vec<State>) {
+        out.push(State {})
+    }
+
+    fn actions(m: Self, st: State, mut out: Vec<Input>) {
+        if st.drive == .Free {
+            out.push(.{ action: .Start })
+            out.push(.{ action: .Tick })
+            out.push(.{ action: .Pause })
+            out.push(.{ action: .Resume })
+            out.push(.{ action: .Lap })
+            if !st.extended { out.push(.{ action: .Extend }) }
+            out.push(.{ action: .Home })
+        }
+        if m.timed_only && (st.drive == .TimedToEnd || (st.drive == .Free && (st.status == .Running || st.status == .Paused))) {
+            let act: Action = if st.status == .Paused { .Resume } else { .Tick }
+            out.push(.{ action: act, drive: .TimedToEnd })
+        }
+        if !m.timed_only && (st.drive == .LapToEnd || (st.drive == .Free && (st.status == .Running || st.status == .Paused))) {
+            let act: Action = if st.status == .Paused { .Resume } else { .Lap }
+            out.push(.{ action: act, drive: .LapToEnd })
+        }
+    }
+
+    fn step(m: Self, st: State, input: Input) -> Option<State> {
+        let plan = bounded_plan(m.timed_only)
+        let w = rebuild(plan, st)
+        let is_open = w.played.step.length is .Open
+        let before_pos = w.position
+        let before_ms = w.step_ms
+        let before_mm = w.step_mm
+        let before_done = w.stats.steps_done
+        let before_status = w.status
+
+        let ev: Option<Event> = .None
+        match input.action {
+            .Start => {
+                ev = w.step(vana.ride.Summary { phase: .Recording }, .Some(.Start))
+            },
+            .Tick => {
+                if before_status == .Running || before_status == .Done {
+                    let next_ms = if before_status == .Running { 1000u64 } else { 0u64 }
+                    let next_mm = if before_status == .Running { 100_000u64 } else { 0u64 }
+                    ev = w.step_with(
+                        vana.ride.Summary { phase: .Recording, active_ms: next_ms, distance_mm: next_mm },
+                        .Some(.Sample),
+                        Reading { power_w: .Some(180), heart_bpm: .Some(170), cadence_rpm: .Some(90) },
+                    )
+                } else if before_status == .Paused {
+                    ev = w.step(vana.ride.Summary { phase: .Paused, active_ms: 1000 }, .None)
+                    if m.mutant == .AdvanceWhilePaused { w.step_ms += 1000 }
+                }
+            },
+            .Pause => {
+                if before_status == .Running {
+                    ev = w.step(vana.ride.Summary { phase: .Paused, active_ms: 0 }, .Some(.Pause))
+                }
+            },
+            .Resume => {
+                if before_status == .Paused {
+                    ev = w.step(vana.ride.Summary { phase: .Recording, active_ms: 0 }, .Some(.Resume))
+                }
+            },
+            .Lap => {
+                if before_status == .Running || before_status == .Done {
+                    if m.mutant == .IgnoreLapOnOpen && is_open && before_status == .Running {
+                        ev = .None
+                    } else {
+                        ev = w.step(vana.ride.Summary { phase: .Recording }, .Some(.Lap))
+                    }
+                }
+            },
+            .Extend => {
+                if before_status == .Running {
+                    match w.played.step.length {
+                        .Time(_) => w.extra_s = 1,
+                        .Distance(_) => w.extra_m = 100,
+                        .Open => {},
+                    }
+                }
+            },
+            .Home => {
+                ev = w.step(vana.ride.Summary { phase: .Home }, .None)
+            },
+        }
+
+        let v = w.view()
+        let stats_ok = w.stats.targeted_ms == w.stats.in_ms + w.stats.under_ms + w.stats.over_ms
+        let bounds_ok = w.stats.steps_done <= w.stats.steps
+            && w.stats.skipped <= w.stats.steps_done
+            && v.progress <= 1000 && v.total_progress <= 1000
+            && (w.status == .Done || w.position < w.steps)
+        let pause_ok = !(before_status == .Paused && input.action == .Tick)
+            || (w.position == before_pos && w.step_ms == before_ms && w.step_mm == before_mm && w.stats.steps_done == before_done)
+        let open_ok = !(before_status == .Running && is_open && input.action == .Tick)
+            || (w.position == before_pos && w.status == .Running)
+        let done_ok = !(before_status == .Done && input.action != .Home && input.action != .Start)
+            || (w.status == .Done && w.stats.steps_done == before_done && ev.is_none())
+
+        let capped_s: u8 = if is_open { std.num.min((w.step_ms / 1000).to_u8(), 2u8) } else { (w.step_ms / 1000).to_u8() }
+        .Some(State {
+            status: w.status,
+            position: w.position,
+            step_s: capped_s,
+            step_hm: (w.step_mm / 100_000).to_u8(),
+            extended: w.extra_s > 0 || w.extra_m > 0,
+            steps_done: w.stats.steps_done.to_u8(),
+            skipped: w.stats.skipped.to_u8(),
+            drive: input.drive,
+            broken: !(stats_ok && bounds_ok && pause_ok && open_ok && done_ok),
+        })
+    }
+
+    fn check(_m: Self, st: State, mut broken: Vec<verify.FailureId>) {
+        if st.broken {
+            broken.push(verify.FailureId.invariant("workout", .Custom("safety violation")))
+        }
+    }
+}
+
+@derive(Copy)
+priv enum Pred { DrivingTimed, DrivingLap, Done }
+
+impl verify.Temporal<State, Input, Pred, bool> for ModelSpec {
+    fn holds(_m: Self, pred: Pred, st: State) -> bool {
+        match pred {
+            .DrivingTimed => st.drive == .TimedToEnd,
+            .DrivingLap => st.drive == .LapToEnd,
+            .Done => st.status == .Done,
+        }
+    }
+
+    fn properties(m: Self, mut props: Vec<verify.Property<Pred>>, mut _fair: Vec<verify.Fairness<bool>>) {
+        if m.timed_only {
+            props.push(.LeadsTo { trigger: .DrivingTimed, response: .Done })
+        } else {
+            props.push(.LeadsTo { trigger: .DrivingLap, response: .Done })
+        }
+    }
+}
+
+test "verify proves safety and timed/distance completion across all reachable states" {
+    let spec = verify.spec<ModelSpec, State, Input>(ModelSpec { timed_only: true })
+    let graph = spec.try_explore(.{ deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted()
+    let live = spec.try_liveness(graph.space, .{})
+    live.assert_proved()
+}
+
+test "verify proves safety and manual lap completion across mixed open/timed/distance states" {
+    let spec = verify.spec<ModelSpec, State, Input>(ModelSpec { timed_only: false })
+    let graph = spec.try_explore(.{ deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted()
+    let live = spec.try_liveness(graph.space, .{})
+    live.assert_proved()
+}
+
+test "verify catches advancing time while paused with a concrete counterexample" {
+    let mutant = verify.spec<ModelSpec, State, Input>(ModelSpec { timed_only: false, mutant: .AdvanceWhilePaused })
+    let graph = mutant.try_explore(.{ deadlock: true })
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert id.op == "workout" && steps.len() >= 3
+}
+
+test "verify catches ignoring Lap on an open step with a liveness lasso counterexample" {
+    let mutant = verify.spec<ModelSpec, State, Input>(ModelSpec { timed_only: false, mutant: .IgnoreLapOnOpen })
+    let graph = mutant.try_explore(.{ deadlock: true })
+    graph.verdict.assert_proved()
+    let live = mutant.try_liveness(graph.space, .{})
+    let assert .Violated { id, witness: .Lasso { stem, cycle, .. }, .. } = live
+    assert id.kind == .Liveness && stem.len() > 0 && cycle.len() > 0
+}

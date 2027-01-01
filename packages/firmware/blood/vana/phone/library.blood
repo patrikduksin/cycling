@@ -1,0 +1,92 @@
+namespace vana.phone
+
+priv const KEPT: u32 = 32
+
+@derive(Copy, Eq, Hash)
+priv struct Library {
+    bulk: u32,
+    internal: u32,
+    capacity: u32,
+    recording: bool,
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Origin { Direct, Card, Internal(u32, u32) }
+
+// Keep FIT offsets and phone IDs relative to the selected journal. Only
+// Previous can report exhaustion. A missing slot inside either span is IO.
+priv layer Relative(origin: Origin): vana.fit.Source needs { vana.fit.Source } {
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        if origin == .Direct { return vana.fit.Source.read(index)? }
+        let slot = index
+        if origin is .Internal(base, count) {
+            if index >= count { fail .Read }
+            slot += base
+        }
+        vana.fit.Source.read(slot) catch {
+            vana.fit.Error.Empty => fail .Read,
+            vana.fit.Error.Torn if origin == .Card => fail .BadEntry,
+            other => fail other,
+        }
+    }
+}
+
+@derive(Eq, Hash)
+priv struct Rides {
+    origin: Origin,
+    end: u32,
+    remaining: u32 = KEPT,
+    expected: Option<u32> = .None,
+    previous: vana.fit.Previous,
+}
+
+priv fn rides(origin: Origin, end: u32) -> Rides {
+    .{ origin, end, previous: vana.fit.Previous.new(end) }
+}
+
+priv fn exhausted(r: Rides) -> bool { r.remaining == 0 || r.end == 0 }
+
+priv fn consume(mut r: Rides, activity: vana.fit.Activity) {
+    let id = activity.ride_id()
+    r.expected = .Some(if id == 1 { std.u32.MAX } else { id - 1 })
+    r.remaining -= 1
+    r.end = activity.first_slot()
+    r.previous = vana.fit.Previous.new(r.end)
+}
+
+priv fn earlier_card_rides(activity: vana.fit.Activity) -> Rides {
+    let recent = rides(.Card, activity.first_slot())
+    consume(mut recent, activity)
+    recent
+}
+
+/// List and lookup walk exactly the same window. A dense card takes two
+/// endpoint reads. NOR may need several passes to skip torn slots.
+priv fn previous_ride(mut r: Rides, budget: u32) -> Option<vana.fit.Activity>
+    needs { vana.fit.Source } fails { vana.fit.Error } {
+    if exhausted(r) { return .None }
+    let origin = r.origin
+    let activity = provide { Relative(origin) } {
+        if origin == .Card {
+            if budget < 2 { return .None }
+            vana.fit.Activity.card_ending_at(r.end)?
+        } else {
+            let found = r.previous.step(budget) catch {
+                vana.fit.Error.Empty => { r.end = 0; return .None },
+                other => fail other,
+            }
+            let .Some(ride) = found else { return .None }
+            ride
+        }
+    }
+    if r.expected is .Some(id) && activity.ride_id() != id { fail .Changed }
+    consume(mut r, activity)
+    .Some(activity)
+}
+
+priv fn library_rides(lib: Library, medium: Medium) -> Rides {
+    match medium {
+        .Bulk => rides(.Card, lib.bulk),
+        .Internal => rides(.Internal(lib.bulk, lib.internal), lib.internal),
+    }
+}

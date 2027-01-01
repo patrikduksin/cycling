@@ -1,0 +1,59 @@
+namespace vana.ride
+
+test "rider bytes keep partial profiles and reject damaged fields" {
+    let empty = Rider.new()
+    assert Rider.decode([0u8, 0, 0]) == .Some(empty)
+    assert empty.weight_kg().is_none() && empty.age_years().is_none() && empty.sex().is_none()
+    let assert .Some(rider) = Rider.decode([72u8, 41, 2])
+    assert rider.weight_kg() == .Some(72) && rider.age_years() == .Some(41) && rider.sex() == .Some(.Female)
+    for bytes in [[30u8, 10, 1], [200, 99, 2], [0, 41, 1], [72, 0, 2], [72, 41, 0]] {
+        let assert .Some(value) = Rider.decode(bytes)
+        assert value.encode() == bytes
+    }
+    for bytes in [[29u8, 30, 1], [201, 30, 1], [70, 9, 1], [70, 100, 1], [70, 30, 3]] {
+        assert Rider.decode(bytes).is_none()
+    }
+    assert Rider.decode([70u8, 30]).is_none() && Rider.decode([70u8, 30, 1, 0]).is_none()
+}
+
+test "power per kilogram needs only weight and rounds half up after saturating" {
+    let assert .Some(rider) = Rider.decode([70u8, 0, 0])
+    assert Rider.new().watts_per_kg_tenths(215).is_none()
+    assert rider.watts_per_kg_tenths(215) == .Some(31)
+    assert rider.watts_per_kg_tenths(0) == .Some(0)
+    assert rider.watts_per_kg_tenths(std.u32.MAX) == .Some(61_356_675)
+    let assert .Some(light) = Rider.decode([40u8, 0, 0])
+    assert light.watts_per_kg_tenths(201) == .Some(50)
+    assert light.watts_per_kg_tenths(202) == .Some(51)
+}
+
+test "heart estimates use both fits, round once and require all three fields" {
+    let m = Metrics.new()
+    for _ in 0..3600 { m.advance(1500, .{ heart_bpm: .Some(140) }, .{}) }
+    let assert .Some(male) = Rider.decode([70u8, 30, 1])
+    let assert .Some(female) = Rider.decode([60u8, 30, 2])
+    assert m.kcal_for(male) == .Some(763)
+    assert m.kcal_for(female) == .Some(528)
+    for bytes in [[0u8, 30, 1], [70, 0, 1], [70, 30, 0]] {
+        let assert .Some(partial) = Rider.decode(bytes)
+        assert m.kcal_for(partial).is_none()
+    }
+    m.reset()
+    assert m.kcal_for(male).is_none()
+    for _ in 0..600 { m.advance(0, .{ heart_bpm: .Some(150) }, .{}) }
+    let assert .Some(older) = Rider.decode([85u8, 45, 1])
+    assert m.kcal_for(older) == .Some(157)
+}
+
+test "heart estimates clamp negative and saturated totals" {
+    let assert .Some(light) = Rider.decode([30u8, 10, 2])
+    assert heart_rate_kcal(light, 30 * 3600, 3600) == .Some(0)
+    assert heart_rate_kcal(light, 0, 0) == .Some(0)
+    let assert .Some(heavy) = Rider.decode([200u8, 99, 1])
+    assert heart_rate_kcal(heavy, std.u64.MAX, std.u32.MAX) == .Some(std.u32.MAX)
+    assert heart_rate_kcal(heavy, std.u16.MAX.to_u64() * std.u32.MAX.to_u64(), std.u32.MAX) == .Some(std.u32.MAX)
+    let m = Metrics.new()
+    m.advance(std.u64.MAX, .{ power_watts: .Some(200) }, .{})
+    m.advance(1000, .{ heart_bpm: .Some(std.u16.MAX) }, .{})
+    assert m.kcal_for(heavy) == .Some(std.u32.MAX)
+}

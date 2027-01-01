@@ -1,0 +1,417 @@
+namespace c606
+
+priv const TRACE_CAPACITY: u64 = 512 * 1024
+
+@inline(never)
+priv fn trace_command(mut device: Device, now: u64, text: str) -> vana.console.Reply
+    needs { Board, vana.card.Access, vana.trace.Sink, vana.trace.Spool } {
+    let start = text == "TRACE START"
+    let access: vana.app.TraceAccess = if !Board.ride() || device.app.intent() != .Clear || !vana.card.Access.writable() {
+        .ReadOnly
+    } else if sharing(device) || device.app.phone_view().is_some() || device.transfer.active() {
+        .Busy
+    } else if start && Board.largest().to_u64() < TRACE_CAPACITY + 128 * 1024 {
+        .NoMemory
+    } else { .Ready }
+    let seed = if start { Board.random() } else { 0 }
+    device.trace.request(text, now, seed, mut device.app, access)
+}
+
+priv fn info() -> str needs { Board } {
+    let slot = match Board.slot() { 16 => "A", 17 => "B", _ => "unknown" }
+    let bytes: [u8; 32] = [0; 32]
+    let n = Board.revision(mut bytes).to_u64()
+    let rev = if n > 0 && n <= bytes.len() {
+        std.text.from_utf8_slice(bytes[0..n]) ?? "invalid"
+    } else { "unknown" }
+    let role = if Board.dual() { "dual" } else if Board.sensors() { "sensors" } else { "phone" }
+    let mode = if Board.ride() { "ride" } else { "bench" }
+    "slot=$slot commit=$rev runtime=blood ble=$role mode=$mode"
+}
+
+priv fn status() -> str needs { Board } {
+    let uptime = uptime_us() / 1000
+    let stack = Board.stack()
+    let heap = Board.heap()
+    let low = Board.low_heap()
+    let psram = Board.psram()
+    let largest = Board.largest()
+    "uptime_ms=$uptime stack_free_min=$stack heap_free=$heap heap_free_min=$low psram_free=$psram psram_largest=$largest"
+}
+
+priv fn fitted(ready: bool) -> vana.console.Reply needs { Board } {
+    let bytes: [u8; 768] = [0; 768]
+    let n = Board.fitted(mut bytes).to_u64()
+    if n == 0 || n > bytes.len() { return .{ status: "ERROR", data: "manifest" } }
+    let text = std.text.from_utf8_slice(bytes[..n]) ?? "invalid"
+    let touch = if ready { "ready" } else { "failed" }
+    .{ data: "$text width=${vana.ui.WIDTH} height=${vana.ui.HEIGHT} touch=$touch shutdown=unknown" }
+}
+
+priv fn medium(app: vana.app.App) -> str {
+    if app.on_card() { "emmc" } else if app.on_internal() { "internal" } else { "ram" }
+}
+
+priv fn internal_status(app: vana.app.App) -> vana.console.Reply needs { vana.app.Internal } {
+    let .Some(s) = app.internal() else { return .{ status: "UNAVAILABLE", data: "internal not mounted" } }
+    let issue = if s.issue is .Some(reason) { "$reason" } else { "none" }
+    .{ data: "slots=${s.used} rides=${s.rides} capacity=${vana.app.Internal.capacity()} open=${s.open} invalid=${s.invalid} recovered=${s.recovered.unwrap_or(0)} issue=$issue active=${app.on_internal()}" }
+}
+
+priv fn internal_export(app: vana.app.App) -> Option<vana.app.InternalStatus> {
+    if app.on_card() || app.on_internal() || app.used() == 0 { app.internal() } else { .None }
+}
+
+priv fn ride_info(app: vana.app.App) -> str {
+    let summary = app.summary()
+    let state = vana.app.phase_name(summary.phase)
+    let motion = vana.app.motion_name(app.motion())
+    let speed = if app.motion() is .Measured(_, mm_s) { "$mm_s" } else { "-" }
+    let heart = if app.heart() is .Some(bpm) { "$bpm" } else { "-" }
+    let cadence = if app.cadence() is .Some(rpm) { "$rpm" } else { "-" }
+    "state=$state slot=${app.used()} rides=${app.rides()} active_ms=${summary.active_ms} paused_ms=${summary.paused_ms} laps=${summary.laps} distance_mm=${summary.distance_mm} source=$motion speed_mm_s=$speed medium=${medium(app)} moved=${app.moved()} heart_bpm=$heart cadence_rpm=$cadence"
+}
+
+priv fn export(app: vana.app.App, text: str) -> vana.console.Reply needs { vana.app.Slots, vana.app.Internal } {
+    let phase = app.summary().phase
+    if phase != .Home && phase != .Done {
+        return .{ status: "BUSY", data: "ride open" }
+    }
+    if internal_export(app) is .Some(log) {
+        if log.issue == .Some(.Read) || log.issue == .Some(.Write) || log.issue == .Some(.Uncertain) {
+            return .{ status: "ERROR", data: "restart before export" }
+        }
+        let state = if log.open { "open" } else if log.rides > 0 { "saved" } else { "ready" }
+        return provide { vana.app.InternalSlots } { export_slot(text, log.used, state) }
+    }
+    if app.on_card() { return .{ status: "UNAVAILABLE", data: "use EXPORT BULK INFO" } }
+    export_slot(text, app.used(), if phase == .Done { "saved" } else { "ready" })
+}
+
+priv fn export_slot(text: str, used: u32, state: str) -> vana.console.Reply needs { vana.app.Slots } {
+    if text == "EXPORT INFO" {
+        return .{ data: "INFO 2 256 $used $state" }
+    }
+    let invalid = vana.console.Reply { status: "INVALID", data: "slot outside recorded prefix" }
+    let value = std.text.strip_prefix(text, "EXPORT SLOT ") ?? ""
+    let index = std.num.parse_u32(value) ?? std.u32.MAX
+    if index >= used { return invalid }
+    let slot: [u8; 256] = [0; 256]
+    vana.app.Slots.read(index, mut slot) catch {
+        error => return .{ status: "ERROR", data: "read=$error" }
+    }
+    let crc = std.text.fmt_hex_u64(std.hash.crc32(slot).to_u64(), 8)
+    .{ data: "SLOT $index $crc ${std.enc.hex_str(slot)}" }
+}
+
+priv fn card(writing: bool) -> vana.console.Reply needs { vana.card.Blocks } {
+    let catalog = vana.card.inspect() catch {
+        error => return .{ status: "ERROR", data: "card=$error" }
+    }
+    let last_ms = if catalog.last is .Some(last) { last.active_ms } else { 0 }
+    .{ data: "rides=${catalog.rides} slots=${catalog.slots} capacity=${catalog.capacity} last_active_ms=$last_ms open=${catalog.open.is_some()} readonly=${!writing}" }
+}
+
+priv fn fit(app: vana.app.App, product: Option<vana.fit.Product>, bulk: bool) -> vana.console.Reply
+    needs { Board, vana.app.Internal, vana.app.Slots, vana.card.Blocks } {
+    let phase = app.summary().phase
+    if phase != .Home && phase != .Done { return .{ status: "BUSY", data: "ride open" } }
+    let .Some(profile) = product else { return .{ status: "ERROR", data: "product" } }
+    let start = uptime_us()
+    let result = if bulk {
+        let catalog = vana.card.inspect() catch { e => return .{ status: "ERROR", data: "card=$e" } }
+        let count = catalog.slots
+        provide { vana.app.Bulk(.Some(catalog)) } { try vana.app.check_fit(count, profile, app.rider()) }
+    } else if internal_export(app) is .Some(log) {
+        if log.open { return .{ status: "BUSY", data: "internal ride open" } }
+        provide { vana.app.InternalSlots, vana.app.Recorded } { try vana.app.check_fit(log.used, profile, app.rider()) }
+    } else {
+        if app.on_card() { return .{ status: "UNAVAILABLE", data: "use CARD FIT" } }
+        provide { vana.app.Recorded } { try vana.app.check_fit(app.used(), profile, app.rider()) }
+    }
+    match result {
+        .Ok((summary, checksum)) => {
+            let crc32 = std.text.fmt_hex_u64(checksum.to_u64(), 8)
+            let elapsed = uptime_us() - start
+            .{ data: "bytes=${summary.size} crc=${summary.crc} crc32=$crc32 samples=${summary.samples} laps=${summary.laps} active_ms=${summary.active_ms} export_us=$elapsed" }
+        },
+        .Err(reason) => .{ status: "ERROR", data: "fit=$reason" },
+    }
+}
+
+@inline(never)
+priv fn storage_command(mut device: Device, now: u64, text: str) -> vana.console.Reply
+    needs { Board, vana.app.Internal, vana.app.Slots, vana.card.Blocks, vana.card.Write, vana.card.Access } {
+    match text {
+        "VOLUME TRANSFER" if device.link.view().gnss_status().active() => .{ status: "BUSY", data: "GNSS transition" },
+        "VOLUME TRANSFER" if sharing(device) || device.app.phone_view().is_some() =>
+            .{ status: "BUSY", data: "phone active" },
+        "EXPORT BULK INFO" | "VOLUME STATUS" | "VOLUME TRANSFER" => {
+            let phase = device.app.summary().phase
+            if phase != .Home && phase != .Done { return .{ status: "BUSY", data: "ride open" } }
+            let writable = text == "VOLUME TRANSFER" && Board.ride()
+                && device.app.intent() == .Clear && vana.card.Access.writable()
+            let reply = device.transfer.command(now, text, writable)
+            if device.transfer.active() {
+                device.trace_quiet = false
+                if writable { device.app.release_terrain() }
+                let _ = device.app.input(now, .Contact(.Invalid))
+            }
+            reply
+        },
+        "CARD" | "RIDE BULK STATUS" => card(device.app.on_card()),
+        "RIDE INTERNAL STATUS" => internal_status(device.app),
+        "CARD STATUS" => {
+            let boot = device.app.startup()
+            let report = boot.unwrap_or(.{})
+            let mode = if boot.is_some() { "ride" } else { "bench" }
+            let recovered = report.recovered.unwrap_or(0)
+            let fallback = if report.fallback is .Some(reason) { "$reason" } else { "none" }
+            let files = if report.files is .Some(f) {
+                let c = if f.course is .Some(error) { "$error" } else { "ready" }
+                let w = if f.workout is .Some(error) { "$error" } else { "ready" }
+                "course=$c workout=$w"
+            } else { "files=skipped" }
+            .{ data: "mode=$mode intent=${device.app.intent()} medium=${medium(device.app)} recovered=$recovered fallback=$fallback moved=${device.app.moved()} $files" }
+        },
+        "WORKOUT" | "WORKOUT STATUS" => .{ data: device.app.workout_status() },
+        _ if text.starts_with("WORKOUT HISTORY ") => {
+            if sharing(device) { return .{ status: "BUSY", data: "phone active" } }
+            vana.app.workout_history(text[16..])
+        },
+        "COURSE LOAD" | "WORKOUT LOAD" => {
+            if sharing(device) { return .{ status: "BUSY", data: "phone active" } }
+            if text == "COURSE LOAD" && Board.largest() < 48 * 1024 {
+                return .{ status: "UNAVAILABLE", data: "course memory" }
+            }
+            device.app.request_redraw()
+            device.app.kept_command(if text == "COURSE LOAD" { .Course } else { .Workout })
+        },
+        "FIT CHECK" | "CARD FIT" => fit(device.app, device.product, text == "CARD FIT"),
+        "CARD RECORD" | "CARD RECOVER" if sharing(device) => .{ status: "BUSY", data: "phone active" },
+        "CARD RECORD" => {
+            if !vana.card.Access.writable() { return .{ status: "ERROR", data: "card=readonly" } }
+            device.app.attach_card() catch { e => return .{ status: "ERROR", data: "storage=$e" } }
+            device.app.request_redraw()
+            .{ data: ride_info(device.app) }
+        },
+        "CARD RECOVER" => {
+            if !vana.card.Access.writable() { return .{ status: "ERROR", data: "card=readonly" } }
+            device.app.recover_card() catch { e => return .{ status: "ERROR", data: "storage=$e" } }
+            card(false)
+        },
+        "CARD CHECK" => {
+            let log = vana.card.Log.open() catch {
+                error => return .{ status: "ERROR", data: "card=$error" }
+            }
+            let writable: u32 = if device.app.intent() == .Clear && vana.card.Access.writable() { 1 } else { 0 }
+            .{ data: "slots=${log.slots()} rides=${log.rides()} open=${log.recovery().is_some()} next=${log.next_ride_id()} writable=$writable readonly=${!device.app.on_card()}" }
+        },
+        _ => vana.console.unsupported(),
+    }
+}
+
+@inline(never)
+priv fn setting(mut device: Device, now: u64, text: str) -> vana.console.Reply
+    needs { Board, vana.trace.Sink, vana.app.Storage, vana.preferences.Reader, vana.preferences.Writer } {
+    match text {
+        "SETTINGS" => .{ data: "storage=${medium(device.app)} capacity=${device.app.capacity()} source=${device.settings_from} ${device.app.live_settings()} dim_level=${device.app.dim_brightness()} effective=${device.backlight} sounds=${device.app.sounds()} display=${device.app.display_mode().label()} edited=${device.app.edited()} writable=${device.app.intent() == .Clear && Board.flash_writable() == 1} last=${device.last_save}" },
+        "SETTINGS SAVE" => save_settings(mut device),
+        "PROFILE" => .{ data: device.app.profile_report(device.settings_from, device.last_save) },
+        "OPTION" => .{ data: device.app.option_report() },
+        _ if std.text.starts_with(text, "BRIGHTNESS ") || std.text.starts_with(text, "IDLE ")
+            || text.starts_with("PROFILE ") || text.starts_with("OPTION ") => {
+            let .Some(event) = device.app.parse_event(text) else { return .{ status: "INVALID", data: "setting" } }
+            drive(mut device, now, event)
+            if text.starts_with("PROFILE ") {
+                device.app.request_redraw()
+                return .{ data: device.app.profile_report(device.settings_from, device.last_save) }
+            }
+            if text.starts_with("OPTION ") {
+                device.app.request_redraw()
+                return .{ data: device.app.option_report() }
+            }
+            .{ data: "${device.app.live_settings()} dim_level=${device.app.dim_brightness()} sounds=${device.app.sounds()}" }
+        },
+        _ if std.text.starts_with(text, "SOUND ") => {
+            if (device.ports & 1) == 0 { return .{ status: "UNAVAILABLE", data: "companion" } }
+            let link = device.link.view_of_mut()
+            link[0].sound.command(text, now)
+        },
+        _ => vana.console.unsupported(),
+    }
+}
+
+@inline(never)
+priv fn vana_command(mut device: Device, now: u64, payload: str) -> vana.console.Reply
+    needs { Board, vana.trace.Sink, vana.app.Storage, vana.preferences.Reader, vana.preferences.Writer } {
+    if device.phone.exclusive() { return .{ status: "BUSY", data: "phone active" } }
+    if payload == "PROFILE" { return setting(mut device, now, payload) }
+    if (try std.text.strip_prefix(payload, "NMEA ")) is .Ok(sentence) {
+        if !device.app.inject_nmea(now, sentence) { return .{ status: "INVALID", data: "bad NMEA sentence" } }
+        drive(mut device, now, .Tick)
+        return .{ data: ride_info(device.app) }
+    }
+    if device.ble.active() && payload.starts_with("BLE ") { return .{ status: "BUSY", data: "live sensor" } }
+    if payload == "POWER SLEEP" || payload == "POWER WAKE" || payload.starts_with("POWER SHUTDOWN") {
+        return power_command(mut device, now, payload)
+    }
+    let input = if payload.starts_with("PROFILE ") { device.app.parse_event(payload) } else { vana.app.event(payload) }
+    let .Some(event) = input else {
+        return .{ status: "INVALID", data: "unknown event" }
+    }
+    if event is .Contact(point) { inject_touch(mut device.touch, now, point) }
+    drive(mut device, now, event)
+    device.app.request_redraw()
+    let status = if device.app.error().is_some() { "ERROR" } else { "OK" }
+    .{ status, data: ride_info(device.app) }
+}
+
+@inline(never)
+priv fn report(device: Device, now: u64, text: str) -> vana.console.Reply needs { Board } {
+    match text {
+        "INFO" => .{ data: info() },
+        "FITTED" => fitted(touch_ready(device.touch)),
+        "SENSORS" => device.app.sensor_command(now),
+        "BATTERY" => device.app.battery_command(now),
+        "STATUS" => .{
+            data: "${status()} panel=${device.panel} frames=${device.frames} frame_us=${device.frame_us} max_us=${device.worst_us} touch=${touch_ready(device.touch)} touch_errors=${device.touch.invalid} usb_errors=${device.usb_errors} storage_errors=${device.storage_errors} last_fault=${device.storage_fault}",
+        },
+        "COMPANION" => {
+            let state = device.link.view().status()
+            .{ data: "ports=${device.ports} power=${state.power} gnss=${state.gnss} retries=${state.retries} loss=${device.rx_loss} bytes=${device.rx_bytes} battery=${device.app.battery()}" }
+        },
+        "GPS" => .{ data: "bytes=${device.gps.bytes} accepted=${device.app.sentences()} loss=${device.gps.loss} flags=${device.gps.flags} replay=${device.app.replaying(now)} source=${vana.app.motion_name(device.app.motion())}" },
+        "TERRAIN STATUS" => .{ data: std.json.encode(device.app.terrain_report()) },
+        "COURSE STATUS" => .{ data: std.json.encode(device.app.turns()) },
+        "NAVIGATION" => .{ data: std.json.encode(device.app.guidance()) },
+        "MAP STATUS" => .{ data: std.json.encode(device.app.map_report()) },
+        "TOUCH" => .{ data: touch_status(device.touch) },
+        "RIDE STATUS" => .{ data: ride_info(device.app) },
+        "RIDE METRICS" => .{ data: std.json.encode(device.app.ride_metrics()) },
+        _ => vana.console.unsupported(),
+    }
+}
+
+priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
+    needs { Board, Phone, vana.phone.Peripheral, vana.phone.Stream, vana.app.Nonce, vana.app.Internal, vana.app.Slots, vana.trace.Sink, vana.trace.Spool, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
+    match text {
+        _ if text == "POWER" || text.starts_with("POWER ") => power_command(mut device, now, text),
+        _ if device.app.power_locked() && text != "GNSS" && text != "GNSS STATUS" && text != "WIFI STATUS"
+            && text != "BLE STATUS" && text != "ANT STATUS" && text != "PHONE STATUS" && text != "ACTIVITY"
+            && !text.starts_with("HARNESS ") => {
+            let reply = report(device, now, text)
+            if reply.status == "OK" { return reply }
+            .{ status: "BUSY", data: "power transition" }
+        },
+        _ if text == "FORMAT" || text.starts_with("FORMAT ") => {
+            let busy = device.trace.busy() || device.transfer.active() || sharing(device)
+            device.app.format_command(text, busy)
+        },
+        _ if device.app.format_locked() => {
+            let reply = report(device, now, text)
+            if reply.status == "OK" { return reply }
+            .{ status: "BUSY", data: "format owns storage" }
+        },
+        _ if text == "TRACE" || text.starts_with("TRACE ") => trace_command(mut device, now, text),
+        "VOLUME TRANSFER" if device.trace.busy() => .{ status: "BUSY", data: "trace active" },
+        _ if device.trace.saving() && (text.starts_with("VANA ") || text.starts_with("HARNESS ")) =>
+            .{ status: "BUSY", data: "publishing trace" },
+        _ if text == "GNSS" || text.starts_with("GNSS ") => {
+            let busy = (device.ports & 3) != 3 || sharing(device) || device.transfer.active()
+            let link = device.link.view_of_mut()
+            device.app.gnss_command(mut link[0], text, uptime_us() / 1000, busy)
+        },
+        _ if text == "TIME" || std.text.starts_with(text, "TIME ") => {
+            let nonce = if text == "TIME SYNC" { Board.random() } else { 0 }
+            device.app.network_clock(now, text, device.wifi.status().link == .Address, nonce)
+        },
+        _ if std.text.starts_with(text, "ANT ") => {
+            let link = device.link.view_of_mut()
+            device.app.ant_command(mut link[0], text, now)
+        },
+        "CARD" | "CARD STATUS" | "CARD FIT" | "CARD RECORD" | "CARD RECOVER" | "CARD CHECK"
+        | "EXPORT BULK INFO" | "VOLUME STATUS" | "VOLUME TRANSFER"
+        | "RIDE INTERNAL STATUS" | "RIDE BULK STATUS" | "FIT CHECK" | "COURSE LOAD"
+        | "WORKOUT" | "WORKOUT STATUS" | "WORKOUT LOAD" => storage_command(mut device, now, text),
+        _ if text.starts_with("WORKOUT HISTORY ") => storage_command(mut device, now, text),
+        _ if text == "WIFI" || std.text.starts_with(text, "WIFI ") => wifi_command(mut device, now, text),
+        _ if std.text.starts_with(text, "BLE ") => ble_command(mut device, text, now),
+        "PHONE" | "PHONE START" | "PHONE START HOME" | "PHONE STOP" => browser_command(mut device, text),
+        _ if std.text.starts_with(text, "PHONE ") => {
+            let active = sharing(device)
+            let reply = phone_command(mut device, uptime_us() / 1000, text)
+            if !active && sharing(device) {
+                let _ = device.app.input(now, .Contact(.Invalid))
+            }
+            reply
+        },
+        "SETTINGS" | "SETTINGS SAVE" | "OPTION" | "PROFILE" => setting(mut device, now, text),
+        _ if text.starts_with("BRIGHTNESS ") || text.starts_with("IDLE ")
+            || text.starts_with("SOUND ") || text.starts_with("OPTION ") || text.starts_with("PROFILE ") => setting(mut device, now, text),
+        "ACTIVITY" => {
+            let _ = device.app.input(now, .Wake)
+            device.app.observe_trace(now, .Wake)
+            .{ data: "awake" }
+        },
+        _ if std.text.starts_with(text, "EXPORT ") => export(device.app, text),
+        _ if device.app.phone_view().is_some() && (text.starts_with("HARNESS ") || text.starts_with("VANA ")) =>
+            .{ status: "BUSY", data: "local pairing" },
+        _ if std.text.starts_with(text, "HARNESS ") => device.harness.command(now, text),
+        _ if text.starts_with("VANA ") => vana_command(mut device, now, text[5..]),
+        _ => report(device, now, text)
+    }
+}
+
+priv fn drain(mut transfer: vana.transfer.Session) -> bool needs { Board } {
+    let remaining = transfer.pending().len()
+    if remaining == 0 { return true }
+    let n = Board.send(transfer.pending())
+    if n < 0 || n.to_u64() > remaining { return false }
+    transfer.sent(n.to_u64())
+    true
+}
+
+@inline(never)
+priv fn receive(mut device: Device, now: u64) -> bool
+    needs { Board, Phone, vana.phone.Peripheral, vana.phone.Stream, vana.app.Nonce, vana.app.Internal, vana.app.Slots, vana.trace.Sink, vana.trace.Spool, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
+    device.transfer.expire(now)
+    device.transfer.pump(now)
+    if device.transfer.pending().len() > 0 { return drain(mut device.transfer) }
+    let bytes: [u8; 384] = [0; 384]
+    let remaining = vana.transfer.frame_bytes().to_u64()
+    while remaining > 0 {
+        let cap = std.num.min(bytes.len(), remaining)
+        let n = Board.read(mut bytes[..cap])
+        if n == 0 { break }
+        if n < 0 || n.to_u64() > cap { return false }
+        remaining -= n.to_u64()
+        for i in 0..n.to_u64() {
+            let line = if device.transfer.active() {
+                device.transfer.push(now, bytes[i])
+                if device.transfer.active() { continue }
+                vana.console.Line.Overlong
+            } else {
+                let .Some(parsed) = device.lines.push(bytes[i]) else { continue }
+                parsed
+            }
+            let restart = !device.browser.active() && !device.trace.busy() && !device.app.formatting() && !device.app.holds_unsynced() && !device.app.power_locked()
+                && line is .Command { text, .. } && text == "RESTART"
+            let message = match line {
+                .Overlong => vana.console.Reply { status: "OVERLONG", data: "line exceeds 256 bytes" }.line(0),
+                .Invalid => vana.console.Reply { status: "INVALID", data: "expected CMD id command" }.line(0),
+                .Command { id, .. } if restart => vana.console.Reply { data: "restarting" }.line(id),
+                .Command { id, text } if text == "RESTART" && device.app.holds_unsynced() =>
+                    vana.console.Reply { status: "UNSYNCED", data: "sync RAM rides first" }.line(id),
+                .Command { id, text } if text == "RESTART" => vana.console.Reply { status: "BUSY", data: "storage active" }.line(id),
+                .Command { id, text } => command(mut device, now, text).line(id)
+            }
+            let sent = Board.send(message)
+            if sent < 0 || sent.to_u64() != message.len() { return false }
+            if restart { device.restarting = true; return true }
+            if device.transfer.active() && !device.trace_quiet { return true }
+        }
+        if !device.transfer.active() || device.transfer.pending().len() > 0 { break }
+    }
+    drain(mut device.transfer)
+}

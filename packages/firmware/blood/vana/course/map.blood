@@ -1,0 +1,65 @@
+namespace vana.course
+
+/// Metres from the ride origin, in the same frame as Course.vertex.
+@derive(Copy)
+pub enum MapMarker {
+    Turn { at: (f32, f32), remaining: f32 },
+    Junction((f32, f32)),
+}
+
+priv fn Placement.spot(place: Placement, spot: Spot) -> (f32, f32) {
+    let p = placed(place, spot.at)
+    (p.x, p.y)
+}
+
+/// A turn can become a missed junction while the fix stays put.
+pub fn Course.map_key(course: Course) -> (u64, u32, u32) {
+    let d = course.directions.view()
+    let turn = if nav_next(d.nav, d.turns.list) is .Some(t) { nav_corner(d.turns.list[t.index]) } else { 0u32 }
+    let junction = if d.nav.place is .Off(off) { off.junction.along_mm } else { std.u32.MAX }
+    (d.leg.next ?? 0, turn, junction)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Course.map_marker(course: Course, place: Placement) -> Option<MapMarker> {
+    let d = course.directions.view()
+    if !matcher_following(d.matcher) { return .None }
+    let guide = nav_guidance(d.nav, d.turns.list, course.last_ms, course.line)?
+    if guide.junction is .Some(junction) { return .Some(.Junction(place.spot(junction))) }
+    let (corner, _) = guide.turn?
+    let remaining = (course.total_m() - corner.along_mm.to_f32() / 1000.0).max(0.0)
+    .Some(.Turn { at: place.spot(corner), remaining })
+}
+
+pub fn Course.total_m(course: Course) -> f32 {
+    if course.loaded() { course.line[course.line.len() - 1].along } else { 0.0 }
+}
+
+/// Advance to the next vertex, cutting the last leg at the map's reach.
+pub fn Course.advance(course: Course, place: Placement, mut cursor: RouteStart, stop: f32) -> bool {
+    if cursor.remaining <= stop { return false }
+    let .Some(end) = course.vertex(place, cursor.next) else { return false }
+    let left = course.total_m() - course.line[cursor.next].along
+    if left < stop {
+        let t = (cursor.remaining - stop) / (cursor.remaining - left)
+        let a = cursor.point
+        cursor.point = (a.0 + t * (end.0 - a.0), a.1 + t * (end.1 - a.1))
+        cursor.remaining = stop
+    } else {
+        cursor.point = end
+        cursor.remaining = left
+    }
+    cursor.next += 1
+    true
+}
+
+pub fn Course.from_end(course: Course, place: Placement, metres: f32) -> (f32, f32) {
+    let total = course.total_m()
+    let end = next_vertex(course.line, total - metres)
+    let assert .Some(a) = course.vertex(place, end)
+    let assert .Some(b) = course.vertex(place, end - 1)
+    let start = total - course.line[end].along
+    let finish = total - course.line[end - 1].along
+    let t = if finish > start { ((metres - start) / (finish - start)).clamp(0.0, 1.0) } else { 0.0f32 }
+    (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
+}

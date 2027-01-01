@@ -1,0 +1,500 @@
+namespace vana.ui
+
+@derive(Copy, Eq)
+priv struct Band {
+    y: u32,
+    rows: u32,
+}
+
+@derive(Copy, Eq)
+priv struct CellRect {
+    left: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+}
+
+@derive(Copy, Eq)
+priv enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+priv fn band_end(band: Band) -> u32 {
+    band.y + band.rows
+}
+
+priv fn clamp_u32(v: u32, lo: u32, hi: u32) -> u32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn max_u32(a: u32, b: u32) -> u32 {
+    if a > b { a } else { b }
+}
+
+priv fn min_u32(a: u32, b: u32) -> u32 {
+    if a < b { a } else { b }
+}
+
+priv fn fill_bg(band: Band, mut pixels: [u16], color: u16) {
+    let total: u64 = band.rows.to_u64() * WIDTH.to_u64()
+    let limit = if total < pixels.len() { total } else { pixels.len() }
+    for i in 0..limit {
+        pixels[i] = color
+    }
+}
+
+priv fn fill_rect(band: Band, mut pixels: [u16], left: u32, top: u32, right: u32, bottom: u32, color: u16) {
+    if left >= right || top >= bottom {
+        return
+    }
+    let y0 = max_u32(top, band.y)
+    let y1 = min_u32(bottom, band_end(band))
+    if y0 >= y1 {
+        return
+    }
+    let x0 = clamp_u32(left, 0, WIDTH)
+    let x1 = clamp_u32(right, 0, WIDTH)
+    if x0 >= x1 {
+        return
+    }
+    for row in y0..y1 {
+        let base: u64 = (row - band.y).to_u64() * WIDTH.to_u64()
+        for x in x0..x1 {
+            pixels[base + x.to_u64()] = color
+        }
+    }
+}
+
+@inline(always)
+priv fn disc_cov(x: u32, y: u32, cx4: i32, cy4: i32, r4: i32) -> u8 {
+    let dx: i32 = 4 * x.to_i32() + 2 - cx4
+    let dy: i32 = 4 * y.to_i32() + 2 - cy4
+    let d2: i32 = dx * dx + dy * dy
+    let inner_r = if r4 > 2 { r4 - 2 } else { 0 }
+    let inner = inner_r * inner_r
+    let outer = (r4 + 2) * (r4 + 2)
+    if d2 <= inner {
+        15
+    } else if d2 >= outer {
+        0
+    } else {
+        (15 * (outer - d2) / (outer - inner)).to_u8()
+    }
+}
+
+priv fn fill_disc(band: Band, mut pixels: [u16], cx4: i32, cy4: i32, r4: i32, color: u16) {
+    let top_i = (cy4 - r4 - 4) / 4
+    let bot_i = (cy4 + r4 + 7) / 4
+    let left_i = (cx4 - r4 - 4) / 4
+    let right_i = (cx4 + r4 + 7) / 4
+    let top: u32 = if top_i < 0 { 0 } else { top_i.to_u32() }
+    let bot: u32 = if bot_i < 0 { 0 } else { bot_i.to_u32() }
+    let y0 = max_u32(top, band.y)
+    let y1 = min_u32(bot, band_end(band))
+    if y0 >= y1 {
+        return
+    }
+    let x0: u32 = if left_i < 0 { 0 } else { min_u32(left_i.to_u32(), WIDTH) }
+    let x1: u32 = if right_i < 0 { 0 } else { min_u32(right_i.to_u32(), WIDTH) }
+    for row in y0..y1 {
+        let base: u64 = (row - band.y).to_u64() * WIDTH.to_u64()
+        for x in x0..x1 {
+            let cov = disc_cov(x, row, cx4, cy4, r4)
+            if cov > 0 {
+                let idx = base + x.to_u64()
+                pixels[idx] = mix565(color, pixels[idx], cov)
+            }
+        }
+    }
+}
+
+priv fn fill_ring(band: Band, mut pixels: [u16], cx: u32, cy: u32, outer_r: u32, thickness: u32, color: u16) {
+    let inner_r = if outer_r > thickness { outer_r - thickness } else { 0 }
+    let top = if cy > outer_r + 1 { cy - outer_r - 1 } else { 0 }
+    let bot = cy + outer_r + 2
+    let y0 = max_u32(top, band.y)
+    let y1 = min_u32(bot, band_end(band))
+    if y0 >= y1 {
+        return
+    }
+    let x0 = if cx > outer_r + 1 { cx - outer_r - 1 } else { 0 }
+    let x1 = min_u32(cx + outer_r + 2, WIDTH)
+    let cx4: i32 = (4 * cx).to_i32()
+    let cy4: i32 = (4 * cy).to_i32()
+    let or4: i32 = (4 * outer_r).to_i32()
+    let ir4: i32 = (4 * inner_r).to_i32()
+    for row in y0..y1 {
+        let base: u64 = (row - band.y).to_u64() * WIDTH.to_u64()
+        for x in x0..x1 {
+            let oc = disc_cov(x, row, cx4, cy4, or4)
+            if oc > 0 {
+                let ic = disc_cov(x, row, cx4, cy4, ir4)
+                let cov = if oc > ic { oc - ic } else { 0 }
+                if cov > 0 {
+                    let idx = base + x.to_u64()
+                    pixels[idx] = mix565(color, pixels[idx], cov)
+                }
+            }
+        }
+    }
+}
+
+priv fn fill_rounded(
+    band: Band,
+    mut pixels: [u16],
+    left: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+    radius: u32,
+    color: u16,
+) {
+    if left >= right || top >= bottom {
+        return
+    }
+    let y0 = max_u32(top, band.y)
+    let y1 = min_u32(bottom, band_end(band))
+    if y0 >= y1 {
+        return
+    }
+    let x0 = clamp_u32(left, 0, WIDTH)
+    let x1 = clamp_u32(right, 0, WIDTH)
+    if x0 >= x1 {
+        return
+    }
+    let half_w = (right - left) / 2
+    let half_h = (bottom - top) / 2
+    let r = min_u32(radius, min_u32(half_w, half_h))
+    if r == 0 {
+        fill_rect(band, mut pixels, left, top, right, bottom, color)
+        return
+    }
+    let top_end = top + r
+    let bot_start = bottom - r
+    let left_end = left + r
+    let right_start = right - r
+    let r4: i32 = (4 * r).to_i32()
+    for row in y0..y1 {
+        let base: u64 = (row - band.y).to_u64() * WIDTH.to_u64()
+        let in_corner_y = row < top_end || row >= bot_start
+        if !in_corner_y {
+            for x in x0..x1 {
+                pixels[base + x.to_u64()] = color
+            }
+        } else {
+            let cy4: i32 = if row < top_end { (4 * top_end).to_i32() } else { (4 * bot_start).to_i32() }
+            let mid_x0 = clamp_u32(left_end, x0, x1)
+            let mid_x1 = clamp_u32(right_start, x0, x1)
+            for x in x0..mid_x0 {
+                let cov = disc_cov(x, row, (4 * left_end).to_i32(), cy4, r4)
+                if cov > 0 {
+                    let idx = base + x.to_u64()
+                    pixels[idx] = mix565(color, pixels[idx], cov)
+                }
+            }
+            for x in mid_x0..mid_x1 {
+                pixels[base + x.to_u64()] = color
+            }
+            for x in mid_x1..x1 {
+                let cov = disc_cov(x, row, (4 * right_start).to_i32(), cy4, r4)
+                if cov > 0 {
+                    let idx = base + x.to_u64()
+                    pixels[idx] = mix565(color, pixels[idx], cov)
+                }
+            }
+        }
+    }
+}
+
+priv fn fill_focused_card(
+    band: Band,
+    mut pixels: [u16],
+    left: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+    radius: u32,
+    fill: u16,
+    theme: Theme,
+    reach: u32 = 4,
+) {
+    let l0 = left.saturating_sub(reach)
+    let t0 = top.saturating_sub(reach)
+    let r0 = min_u32(right + reach, WIDTH)
+    let b0 = min_u32(bottom + reach, HEIGHT)
+    fill_rounded(band, mut pixels, l0, t0, r0, b0, radius + reach, theme.focus)
+    let l1 = if left >= 2 { left - 2 } else { 0 }
+    let t1 = if top >= 2 { top - 2 } else { 0 }
+    let r1 = min_u32(right + 2, WIDTH)
+    let b1 = min_u32(bottom + 2, HEIGHT)
+    fill_rounded(band, mut pixels, l1, t1, r1, b1, radius + 2, theme.bg)
+    fill_rounded(band, mut pixels, left, top, right, bottom, radius, fill)
+}
+
+priv fn draw_play_icon(band: Band, mut pixels: [u16], cx: u32, cy: u32, w: u32, h: u32, color: u16) {
+    let left = cx - w / 2 + 1
+    let top = cy - h / 2
+    let bottom = top + h
+    let y0 = max_u32(top, band.y)
+    let y1 = min_u32(bottom, band_end(band))
+    if y0 >= y1 {
+        return
+    }
+    let half_h: i32 = h.to_i32()
+    for row in y0..y1 {
+        let dy = (2 * (row - top).to_i32() + 1) - half_h
+        let abs_dy = if dy < 0 { -dy } else { dy }
+        let span = ((half_h - abs_dy) * w.to_i32() + half_h / 2) / half_h
+        if span > 0 {
+            let right = min_u32(left + span.to_u32(), WIDTH)
+            let base: u64 = (row - band.y).to_u64() * WIDTH.to_u64()
+            for x in left..right {
+                pixels[base + x.to_u64()] = color
+            }
+        }
+    }
+}
+
+priv fn draw_check_icon(band: Band, mut pixels: [u16], cx: u32, cy: u32, color: u16) {
+    let top = if cy >= 8 { cy - 8 } else { 0 }
+    let bot = cy + 8
+    let y0 = max_u32(top, band.y)
+    let y1 = min_u32(bot, band_end(band))
+    if y0 >= y1 {
+        return
+    }
+    let x0 = if cx >= 9 { cx - 9 } else { 0 }
+    let x1 = min_u32(cx + 9, WIDTH)
+    for row in y0..y1 {
+        let ry: i32 = row.to_i32() - cy.to_i32()
+        let base: u64 = (row - band.y).to_u64() * WIDTH.to_u64()
+        for x in x0..x1 {
+            let rx: i32 = x.to_i32() - cx.to_i32()
+            let hit1 = rx >= -7 && rx <= -1 && (rx + 6 - ry) >= -2 && (rx + 6 - ry) <= 2 && ry >= -1 && ry <= 5
+            let hit2 = rx >= -2 && rx <= 7 && (rx + ry - 2) >= -2 && (rx + ry - 2) <= 2 && ry >= -5 && ry <= 5
+            if hit1 || hit2 {
+                pixels[base + x.to_u64()] = color
+            }
+        }
+    }
+}
+
+priv fn draw_alert_icon(band: Band, mut pixels: [u16], cx: u32, cy: u32, color: u16) {
+    fill_rounded(band, mut pixels, cx - 2, cy - 8, cx + 2, cy + 2, 1, color)
+    fill_disc(band, mut pixels, (4 * cx).to_i32(), (4 * (cy + 6)).to_i32(), 8, color)
+}
+
+priv fn draw_chevron_left(band: Band, mut pixels: [u16], cx: u32, cy: u32, color: u16) {
+    let top = if cy >= 7 { cy - 7 } else { 0 }
+    let bot = cy + 7
+    let y0 = max_u32(top, band.y)
+    let y1 = min_u32(bot, band_end(band))
+    if y0 >= y1 {
+        return
+    }
+    for row in y0..y1 {
+        let dy: i32 = row.to_i32() - cy.to_i32()
+        let ady: u32 = if dy < 0 { (-dy).to_u32() } else { dy.to_u32() }
+        if ady <= 5 {
+            let px: u32 = cx - 3 + ady
+            let base: u64 = (row - band.y).to_u64() * WIDTH.to_u64()
+            if px < WIDTH {
+                pixels[base + px.to_u64()] = color
+            }
+            if px + 1 < WIDTH {
+                pixels[base + (px + 1).to_u64()] = color
+            }
+        }
+    }
+}
+
+priv fn draw_text_raw(
+    band: Band,
+    mut pixels: [u16],
+    face: Face,
+    box_x: u32,
+    box_y: u32,
+    box_w: u32,
+    align: Align,
+    color: u16,
+    text: str,
+) needs { Text } {
+    if text.is_empty() || box_y >= band_end(band) || box_y + face_header(face).height <= band.y {
+        return
+    }
+    let text_w = measure_str(face, text)
+    let draw_x: u32 = match align {
+        .Left => box_x
+        .Center => if box_w > text_w { box_x + (box_w - text_w) / 2 } else { box_x }
+        .Right => if box_w > text_w { box_x + box_w - text_w } else { box_x }
+    }
+    if box_y >= band.y { Text.run(draw_x, box_y, text) }
+    paint_glyphs(band, mut pixels, face, draw_x, box_y, color, text)
+}
+
+@inline(always)
+priv fn glyph_coverage(row: u64, col: u32) -> u8 {
+    let byte = font_byte(row + (col / 2).to_u64())
+    if (col & 1) == 0 { byte >> 4 } else { byte & 0x0f }
+}
+
+priv fn paint_glyphs(band: Band, mut pixels: [u16], face: Face, draw_x: u32,
+                     box_y: u32, color: u16, text: str) {
+    let pen_x: i32 = draw_x.to_i32()
+    // As in the Rust label painter, take the maximum coverage where two
+    // letters touch. These faces spill at most one column into the next
+    // cell. Defer that column without holding a buffer for the band.
+    let spill = GLYPH_NONE
+    for i in 0..text.len() {
+        let g = lookup_glyph(face, text.byte(i))
+        let first = std.num.max(0, -g.x).to_u32()
+        let defer_edge = i + 1 < text.len() && g.x + g.w.to_i32() > g.advance.to_i32()
+        let end = if defer_edge { g.w - 1 } else { g.w }
+        let overlap = spill.w > 0 && g.x <= 0
+        if spill.w > 0 && pen_x >= 0 && pen_x < WIDTH.to_i32() {
+            let from = max_u32(box_y + spill.y, band.y)
+            let to = min_u32(box_y + spill.y + spill.h, band_end(band))
+            for row in from..to {
+                let base = spill.offset + ((row - box_y - spill.y) * ((spill.w + 1) / 2)).to_u64()
+                let cov = glyph_coverage(base, spill.w - 1)
+                if overlap && first < g.w && row >= box_y + g.y && row < box_y + g.y + g.h {
+                    let next = g.offset + ((row - box_y - g.y) * ((g.w + 1) / 2)).to_u64()
+                    cov = std.num.max(cov, glyph_coverage(next, first))
+                }
+                let index = ((row - band.y) * WIDTH + pen_x.to_u32()).to_u64()
+                pixels[index] = mix565(color, pixels[index], cov)
+            }
+        }
+        if g.w > 0 && g.h > 0 {
+            let gy_top = box_y + g.y
+            let gy_bot = gy_top + g.h
+            let y0 = max_u32(gy_top, band.y)
+            let y1 = min_u32(gy_bot, band_end(band))
+            if y0 < y1 {
+                let stride: u64 = ((g.w + 1) / 2).to_u64()
+                let gx_start: i32 = pen_x + g.x
+                for row in y0..y1 {
+                    let gr: u64 = (row - gy_top).to_u64()
+                    let row_off: u64 = g.offset + gr * stride
+                    let pbase: u64 = (row - band.y).to_u64() * WIDTH.to_u64()
+                    let covered = overlap && row >= box_y + spill.y && row < box_y + spill.y + spill.h
+                    let start = if covered { first + 1 } else { first }
+                    for col in start..end {
+                        let px_i: i32 = gx_start + col.to_i32()
+                        if px_i >= 0 && px_i < WIDTH.to_i32() {
+                            let cov = glyph_coverage(row_off, col)
+                            if cov > 0 {
+                                let idx = pbase + px_i.to_u64()
+                                pixels[idx] = mix565(color, pixels[idx], cov)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        spill = if defer_edge { g } else { GLYPH_NONE }
+        pen_x += g.advance.to_i32()
+    }
+}
+
+priv fn draw_buf(
+    band: Band,
+    mut pixels: [u16],
+    face: Face,
+    box_x: u32,
+    box_y: u32,
+    box_w: u32,
+    align: Align,
+    color: u16,
+    buf: FmtBuf,
+) needs { Text } {
+    draw_text_raw(band, mut pixels, face, box_x, box_y, box_w, align, color, buf_to_str(buf))
+}
+
+priv fn draw_fit_buf(
+    band: Band,
+    mut pixels: [u16],
+    primary: Face,
+    fallback: Face,
+    box_x: u32,
+    box_y: u32,
+    box_w: u32,
+    align: Align,
+    color: u16,
+    buf: FmtBuf,
+) needs { Text } {
+    draw_fit_str(band, mut pixels, primary, fallback, box_x, box_y, box_w, align, color, buf_to_str(buf))
+}
+
+priv fn draw_fit_str(band: Band, mut pixels: [u16], primary: Face, fallback: Face,
+                     box_x: u32, box_y: u32, box_w: u32, align: Align, color: u16, s: str) needs { Text } {
+    if measure_str(primary, s) <= box_w {
+        draw_text_raw(band, mut pixels, primary, box_x, box_y, box_w, align, color, s)
+    } else {
+        let p_hdr = face_header(primary)
+        let f_hdr = face_header(fallback)
+        let shift = if p_hdr.top + p_hdr.cap > f_hdr.top + f_hdr.cap {
+            (p_hdr.top + p_hdr.cap) - (f_hdr.top + f_hdr.cap)
+        } else {
+            0
+        }
+        draw_text_raw(band, mut pixels, fallback, box_x, box_y + shift, box_w, align, color, s)
+    }
+}
+
+priv fn draw_battery(
+    band: Band,
+    mut pixels: [u16],
+    theme: Theme,
+    mid_y: u32,
+    screen: Screen,
+    right: u32 = 230,
+    label_above: u32 = 6,
+) needs { Text } {
+    let .Some(pct) = screen.battery else { return }
+    let clamped: u8 = if pct > 100 { 100 } else { pct }
+    let color = if screen.charge_step.is_some() {
+        theme.good
+    } else if clamped < 20 {
+        theme.bad
+    } else if clamped <= 30 {
+        theme.warn
+    } else {
+        theme.text
+    }
+    let body_w: u32 = 17
+    let body_h: u32 = 10
+    let nub_w: u32 = 2
+    let nub_h: u32 = 4
+    let left = right - body_w - nub_w
+    let top = mid_y - body_h / 2
+    fill_rounded(band, mut pixels, left, top, left + body_w, top + body_h, 3, theme.sub)
+    fill_rounded(band, mut pixels, left + 1, top + 1, left + body_w - 1, top + body_h - 1, 2, theme.bg)
+    fill_rect(band, mut pixels, left + body_w, mid_y - nub_h / 2, right, mid_y + nub_h / 2, theme.sub)
+    let inner_w: u32 = body_w - 4
+    let level = clamped.to_u32()
+    let fill = level + (100 - level) * (screen.charge_step ?? 0).to_u32() / 3
+    let fill_cols: u32 = (fill * inner_w + 99) / 100
+    if fill_cols > 0 {
+        fill_rounded(band, mut pixels, left + 2, top + 2, left + 2 + fill_cols, top + body_h - 2, 1, color)
+    }
+    if clamped < 20 && screen.charge_step.is_none() {
+        let pbuf = fmt_pct(clamped)
+        let s = buf_to_str(pbuf)
+        let pw = measure_str(.Tag, s)
+        let tx = if left > pw + 4 { left - pw - 4 } else { 0 }
+        draw_text_raw(band, mut pixels, .Tag, tx, mid_y - label_above, pw, .Left, theme.bad, s)
+    }
+}
+
+priv const NEWS_TOP: u32 = 288
+
+priv fn content_band(theme: Theme, y: u32, mut pixels: [u16]) -> Option<Band> {
+    if y >= HEIGHT || pixels.len() < WIDTH.to_u64() { return .None }
+    let rows = std.num.min(pixels.len() / WIDTH.to_u64(), (HEIGHT - y).to_u64())
+    let band = Band { y, rows: rows.to_u32() }
+    fill_bg(band, mut pixels, theme.bg)
+    .Some(band)
+}

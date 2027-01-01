@@ -1,0 +1,21 @@
+namespace vana.app
+
+@budget(max_heap_allocs: 0)
+priv fn apply_workout_ui(mut app: App, steps_before: u16) {
+    if !workout_active(app) || app.training.stats().steps_done <= steps_before { return }
+    let notice: vana.ui.Notice = if app.training.current() is .Some(played) {
+        .WorkoutStep(.{
+            intensity: played.step.intensity,
+            repetition: played.repetition,
+            repeats: played.of,
+            length: played.step.length,
+        })
+    } else {
+        if app.page == .Workout { app.page = .Main }
+        .WorkoutDone
+    }
+    let phase = app.summary().phase
+    if phase == .Recording || phase == .Paused || phase == .AutoPaused {
+        app.controls.feedback = .Some((app.last_ms, notice))
+    }
+}

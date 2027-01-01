@@ -1,0 +1,41 @@
+namespace vana.erase
+
+@derive(Copy, Eq, Show)
+pub enum Error { Io }
+
+/// Relative to Data, in 256-byte slots and 4096-byte erase sectors.
+pub service Data {
+    fn slots() -> u32
+    fn read(index: u32, mut slot: [u8]) fails { Error }
+    fn erase(sector: u32) fails { Error }
+}
+
+priv fn erased(sector: u32) -> bool needs { Data } fails { Error } {
+    let slot: [u8; 256] = [0; 256]
+    for i in 0..16 {
+        Data.read(sector * 16 + i.to_u32(), mut slot)?
+        if !std.slice.all(slot, { byte => byte == 255 }) { return false }
+    }
+    true
+}
+
+priv fn wipe_sector(index: u32, resumed: bool) -> bool needs { Data } fails { Error } {
+    let slots = Data.slots()
+    if slots % 16 != 0 || index >= slots / 16 { fail .Io }
+    // A cut erase can read blank while the cells are still weak.
+    if resumed { Data.erase(index)? }
+    if !erased(index)? {
+        Data.erase(index)?
+        if !erased(index)? { fail .Io }
+    }
+    index + 1 < slots / 16
+}
+
+// A missing, foreign or damaged FILES volume is left alone. Rust treats
+// a refused media operation as a failed wipe.
+priv fn forget_internal() -> bool needs { vana.card.Blocks, vana.card.Write } {
+    match try vana.workout.forget_internal() {
+        .Err(.Io) | .Err(.Range) => false,
+        _ => true,
+    }
+}

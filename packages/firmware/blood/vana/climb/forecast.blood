@@ -1,0 +1,144 @@
+namespace vana.climb
+
+priv const SAMPLES: u64 = 501
+priv const ON_CLIMB_MM: u64 = 60_000
+priv const FLAT_STEPS: u64 = WINDOW - 1
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct ClimbAhead {
+    pub summary: Summary,
+    /// The climb still rises at the end of the prediction.
+    pub open: bool,
+}
+
+pub fn ClimbAhead.end_mm(c: ClimbAhead) -> u64 { c.summary.start_mm + c.summary.length_mm }
+
+pub struct Forecast {
+    priv generation: u32 = 0,
+    priv samples: Vec<i16> = Vec.filled(SAMPLES, 0i16),
+    priv len: u64 = 0,
+    priv confidence: u8 = 0,
+    priv climbs: [Option<ClimbAhead>; 3] = [.None; 3],
+    priv riding: bool = false,
+    priv detector: Climbs = Climbs.new(),
+}
+
+pub fn Forecast.new() -> Forecast { .{} }
+
+/// Keep the generation so the old road cannot return after the pack goes away.
+@budget(max_heap_allocs: 0)
+pub fn Forecast.forget(mut f: Forecast) {
+    f.len = 0
+    f.confidence = 0
+    f.climbs = [.None; 3]
+    f.riding = false
+}
+
+pub fn Forecast.samples(f: Forecast) -> [i16] { f.samples[..f.len] }
+
+pub fn Forecast.usable(f: Forecast) -> bool { f.len >= 20 && f.confidence >= 50 }
+
+pub fn Forecast.current(f: Forecast) -> Option<ClimbAhead> {
+    let first = f.climbs[0]?
+    if first.summary.start_mm <= ON_CLIMB_MM { .Some(first) } else { .None }
+}
+
+pub fn Forecast.upcoming(f: Forecast) -> Option<ClimbAhead> {
+    for slot in f.climbs {
+        let c = slot?
+        if c.summary.start_mm > ON_CLIMB_MM { return .Some(c) }
+    }
+    .None
+}
+
+/// Relative decimetres every 20 m, starting at the rider in both directions.
+/// An empty prediction means no match. Only a usable one changes riding history.
+@budget(max_heap_allocs: 0)
+pub fn Forecast.update(mut f: Forecast, generation: u32, samples: [i16], behind: [i16],
+                       behind_m: f32, confidence: u8) -> bool {
+    if generation == f.generation { return false }
+    f.generation = generation
+    f.len = if samples.len() > 1 { std.num.min(samples.len(), SAMPLES) } else { 0 }
+    for i in 0..f.len { f.samples[i] = samples[i] }
+    f.confidence = confidence
+    f.climbs = [.None; 3]
+    if !f.usable() { return true }
+
+    f.detector.reset()
+    let found: u64 = 0
+    for i in 0..f.len {
+        let step = if i == 0 { 0u64 } else { STEP_MM }
+        if predicted(mut f.detector, step, samples[i]) is .Some(summary) {
+            f.climbs[found] = .Some(.{ summary, open: false })
+            found += 1
+            if found == f.climbs.len() { break }
+        }
+    }
+    if found < f.climbs.len() && f.detector.climbing() is .Some(summary) {
+        f.climbs[found] = .Some(.{ summary, open: true })
+    }
+
+    let road = samples[..f.len]
+    if f.current().is_none() && (f.riding || climbed_onto(mut f.detector, behind, behind_m, road)) {
+        if remainder(road) is .Some(rest) {
+            f.climbs[2] = f.climbs[1]
+            f.climbs[1] = f.climbs[0]
+            f.climbs[0] = .Some(rest)
+        }
+    }
+    f.riding = f.current().is_some()
+    true
+}
+
+priv fn climbed_onto(mut detector: Climbs, behind: [i16], behind_m: f32, road: [i16]) -> bool {
+    if behind.len() < 2 { return false }
+    let back = behind.len() - 1
+    let rider = (behind_m * 1000.0).to_u64()
+    let farthest = rider.saturating_sub((back - 1) * STEP_MM)
+    detector.reset()
+    let finished: Option<Summary> = .None
+    for i in 0..back + road.len() {
+        let dm = if i < back { behind[back - i] } else { road[i - back] }
+        let step = if i == 0 { 0u64 } else if i == 1 { farthest } else { STEP_MM }
+        finished = predicted(mut detector, step, dm)
+        if finished.is_some() { break }
+    }
+    if finished.is_none() { finished = detector.climbing() }
+    let .Some(c) = finished else { return false }
+    c.start_mm <= rider && rider < c.start_mm + c.length_mm
+}
+
+priv fn remainder(road: [i16]) -> Option<ClimbAhead> {
+    if road_grade(road, 0, FLAT_STEPS)? < END_TENTHS { return .None }
+    let top: u64 = 0
+    for i in 1..road.len() {
+        if road[i] > road[top] { top = i }
+        else if road[i].to_i32() < road[top].to_i32() - DROP_DM { break }
+        if i > FLAT_STEPS && road_grade(road, i - FLAT_STEPS, i)? < END_TENTHS { break }
+    }
+    if top == 0 { return .None }
+    let summary = Summary {
+        start_mm: 0, start_altitude_dm: road[0].to_i32(),
+        gain_dm: (road[top].to_i32() - road[0].to_i32()).to_u32(),
+        length_mm: top * STEP_MM, time_ms: 0, steepest_tenths: .None,
+    }
+    .Some(.{ summary, open: top + 1 == road.len() })
+}
+
+priv fn road_grade(road: [i16], from: u64, to: u64) -> Option<i32> {
+    let end = std.num.min(to, road.len().saturating_sub(1))
+    if end <= from { return .None }
+    .Some((road[end].to_i32() - road[from].to_i32()) * 5 / (end - from).to_i32())
+}
+
+priv fn local_grade(road: [i16], i: u64) -> Option<i32> {
+    road_grade(road, i.saturating_sub(5), i.saturating_add(5))
+}
+
+pub fn Forecast.grade(f: Forecast, from_mm: u64, to_mm: u64) -> Option<i32> {
+    road_grade(f.samples(), from_mm / STEP_MM, to_mm / STEP_MM)
+}
+
+pub fn Forecast.steepness(f: Forecast, index: u64) -> Steepness {
+    Steepness.of(local_grade(f.samples(), index) ?? 0)
+}

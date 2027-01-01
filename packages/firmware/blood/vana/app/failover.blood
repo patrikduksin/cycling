@@ -1,0 +1,32 @@
+namespace vana.app
+
+pub fn App.moved(app: App) -> bool { app.journal.carried_ms.is_some() }
+
+/// The outing keeps its totals and track. Only the new journal starts at zero.
+/// A failed START leaves the card as the last ride and bars a second attempt.
+@inline(never)
+priv fn continue_internal(mut j: Journal, summary: vana.ride.Summary, reason: MediaError) -> bool
+    needs { Storage } fails { MediaError } {
+    let .Inspected(status, id) = j.nor else { return false }
+    if status.issue.is_some() { return false }
+    let .Some(report) = j.startup else { return false }
+    report.fallback = .Some(reason)
+    let target = Journal.empty()
+    target.startup = .Some(report)
+    target.nor = j.nor
+    admit(mut target)
+    write_mark(mut target, .Some(.Start), .{}, .{}, []) catch {
+        error => {
+            status.issue = .Some(error)
+            j.nor = .Inspected(status, id)
+            j.uncertain = j.uncertain || target.uncertain
+            return false
+        }
+    }
+    target.carried_ms = .Some(summary.active_ms)
+    j = move target
+    if summary.phase != .Recording {
+        write_mark(mut j, .Some(.Pause), .{}, .{}, [])?
+    }
+    true
+}

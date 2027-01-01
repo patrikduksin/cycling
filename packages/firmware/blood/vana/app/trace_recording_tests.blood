@@ -1,0 +1,27 @@
+namespace vana.app
+
+test "a rejected first block never arms the trace" {
+    let app = App.empty()
+    provide { vana.trace.Buffer(10, false) } {
+        assert !app.start_trace(1)
+        assert !app.tracing() && app.stop_trace().is_none()
+    }
+}
+
+test "a full recorder stays failed until stopped and cannot publish a valid prefix" {
+    provide { vana.trace.Buffer(4200, true) } {
+        let app = App.empty()
+        assert app.start_trace(1)
+        assert !app.start_trace(2)
+        for t in 0u64..10000 { app.observe_trace(t, .Tick) }
+        assert trace_failed(app) && app.tracing()
+        assert sealed_bytes(app) > 4096 && sealed_bytes(app) <= 4200
+        assert app.stop_trace().is_none()
+        assert !trace_failed(app) && !app.tracing()
+        assert app.start_trace(3)
+        app.observe_trace(0, .Tick)
+        let assert .Some(fresh) = app.stop_trace()
+        assert fresh.len() < 200
+        assert app.stop_trace().is_none() && sealed_bytes(app) == 0
+    }
+}

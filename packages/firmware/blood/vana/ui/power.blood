@@ -1,0 +1,119 @@
+namespace vana.ui
+
+@derive(Copy, Eq)
+pub enum PowerPrompt { Confirm, SyncFirst(u8), Warning(u8), TurningOff(u16) }
+
+// C606 placements from compose/builtin/{power,format}. The line tile
+// reserves two spill columns. Ring labels centre the advance itself.
+priv fn sheet_line(band: Band, mut pixels: [u16], face: Face, top: u32, color: u16, text: str) needs { Text } {
+    draw_text_raw(band, mut pixels, face, 0, top, WIDTH - 2, .Center, color, text)
+}
+
+priv fn ring_label(band: Band, mut pixels: [u16], face: Face, base: u32, color: u16, text: str) needs { Text } {
+    let font = face_header(face)
+    draw_text_raw(band, mut pixels, face, 0, base - font.top - font.cap, WIDTH + 1, .Center, color, text)
+}
+
+// The C606 BACK key is on the left at 250/1000, ACT below at 783/1000.
+// Only the two corners facing into the panel round off.
+priv fn answer_cues(band: Band, mut pixels: [u16], back: u16, act: Option<u16>) {
+    for row in max_u32(band.y, 58)..min_u32(band_end(band), 102) {
+        let cy = 4 * clamp_u32(row, 65, 95).to_i32()
+        for x in 0u32..7 {
+            let i = ((row - band.y) * WIDTH + x).to_u64()
+            let cov = if row >= 65 && row < 95 { 15u8 } else { disc_cov(x, row, 0, cy, 28) }
+            pixels[i] = mix565(back, pixels[i], cov)
+        }
+    }
+    if act is .Some(color) {
+        fill_rounded(band, mut pixels, 165, 313, 209, 327, 7, color)
+    }
+}
+
+pub fn paint_power_prompt(prompt: PowerPrompt, light: bool, y: u32, mut pixels: [u16]) needs { Text } {
+    let band = Band { y, rows: (pixels.len() / WIDTH.to_u64()).to_u32() }
+    let theme = map_theme(light)
+    fill_bg(band, mut pixels, theme.bg)
+    match prompt {
+        .Confirm | .SyncFirst(_) => {
+            let sync = prompt is .SyncFirst(_)
+            let top = if sync { 74u32 } else { 71u32 }
+            let gap = TURN / 12
+            draw_arc(band, mut pixels, 123, top + 42, 32, 7, gap, TURN - 2 * gap, theme.text)
+            fill_rounded(band, mut pixels, 120, top, 127, top + 42, 3, theme.text)
+            sheet_line(band, mut pixels, .Title, top + 109, theme.text, "TURN OFF")
+            if prompt is .SyncFirst(count) {
+                let text = if count == 1 { "SYNC RIDE FIRST" } else { "SYNC RIDES FIRST" }
+                sheet_line(band, mut pixels, .Body, top + 155, theme.warn, text)
+                answer_cues(band, mut pixels, theme.sub, .None)
+            } else {
+                sheet_line(band, mut pixels, .Body, top + 155, theme.sub, "RIDES ARE SAVED")
+                answer_cues(band, mut pixels, theme.sub, .Some(theme.good))
+            }
+        },
+        .Warning(seconds) => {
+            let track = map_ink(mix565(DARK.warn, DARK.bg, 4), light)
+            let sweep = min_u32(seconds.to_u32(), 30) * TURN / 30
+            draw_arc(band, mut pixels, 120, 152, 70, 8, 0, TURN, track)
+            draw_arc(band, mut pixels, 120, 152, 70, 8, TURN - sweep, sweep, theme.warn)
+            let count = min_u32(seconds.to_u32(), 99)
+            sheet_line(band, mut pixels, .Body, 35, theme.warn, "TURNING OFF IN")
+            ring_label(band, mut pixels, .Hero, 174, theme.text, "$count")
+            ring_label(band, mut pixels, .BodyCaption, 196, theme.sub, "SECONDS")
+            sheet_line(band, mut pixels, .Body, 243, theme.sub, "PRESS ANY BUTTON")
+            sheet_line(band, mut pixels, .Body, 269, theme.sub, "TO STAY ON")
+        },
+        .TurningOff(progress) => {
+            let done = min_u32(progress.to_u32(), 1000)
+            let gone = done * TURN / 1000
+            let fade = (15 * (1000 - done) / 1000).to_u8()
+            let title = map_ink(mix565(DARK.text, DARK.bg, fade), light)
+            let quiet = map_ink(mix565(DARK.sub, DARK.bg, fade), light)
+            brand_mark(band, mut pixels, light, 140, gone, TURN - gone, title, fade)
+            ring_label(band, mut pixels, .Body, 258, quiet, "TURNING OFF")
+        },
+    }
+}
+
+priv fn brand_mark(band: Band, mut pixels: [u16], light: bool, cy: u32,
+                   start: u32, sweep: u32, title: u16, fade: u8) needs { Text } {
+    let accent = map_ink(mix565(DARK.focus, DARK.bg, fade), light)
+    draw_arc(band, mut pixels, 120, cy, 74, 6, start, sweep, map_theme(light).focus)
+    ring_label(band, mut pixels, .Title, cy + 13, title, "VANA")
+    ring_label(band, mut pixels, .BodyCaption, cy + 36, accent, "LABS")
+}
+
+pub fn paint_reveal(progress: u16, light: bool, y: u32, mut pixels: [u16]) needs { Text } {
+    let band = Band { y, rows: (pixels.len() / WIDTH.to_u64()).to_u32() }
+    let theme = map_theme(light)
+    fill_bg(band, mut pixels, theme.bg)
+    let done = min_u32(progress.to_u32(), 1000)
+    brand_mark(band, mut pixels, light, HEIGHT / 2, 0, done * TURN / 1000, theme.text, (15 * done / 1000).to_u8())
+}
+
+pub fn paint_standby(screen: Screen, y: u32, mut pixels: [u16]) needs { Text } {
+    let band = Band { y, rows: (pixels.len() / WIDTH.to_u64()).to_u32() }
+    let theme = map_theme(screen.light)
+    fill_bg(band, mut pixels, theme.bg)
+    let track = map_ink(mix565(DARK.good, DARK.bg, 4), screen.light)
+    draw_arc(band, mut pixels, 120, 137, 84, 14, 0, TURN, track)
+    let percent = min_u32((screen.battery ?? 0).to_u32(), 100)
+    if screen.battery.is_some() && percent < 100 && screen.charge_step is .Some(phase) {
+        let fill = percent + (100 - percent) * (phase % 4).to_u32() / 3
+        let climb = map_ink(mix565(DARK.good, DARK.bg, 8), screen.light)
+        draw_arc(band, mut pixels, 120, 137, 84, 14, 0, fill * TURN / 100, climb)
+    }
+    draw_arc(band, mut pixels, 120, 137, 84, 14, 0, percent * TURN / 100, theme.good)
+    let level = if screen.battery.is_some() { "$percent%" } else { "--" }
+    let face: Face = if measure_str(.Hero, level) + 2 <= 142 { .Hero } else { .Large }
+    ring_label(band, mut pixels, face, 157, theme.text, level)
+    let charging = screen.charge_step.is_some()
+    let state = if percent == 100 { "CHARGED" } else if charging { "CHARGING" } else { "ON USB POWER" }
+    let ink = if charging || percent == 100 { theme.good } else { theme.sub }
+    sheet_line(band, mut pixels, .Body, 259, ink, state)
+}
+
+pub fn paint_power_notice(text: str, light: bool, y: u32, mut pixels: [u16]) needs { Text } {
+    let band = Band { y, rows: (pixels.len() / WIDTH.to_u64()).to_u32() }
+    draw_toast(band, mut pixels, text, DARK.bad, light)
+}

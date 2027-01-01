@@ -1,0 +1,165 @@
+namespace vana.app
+
+priv struct Flight {
+    log: vana.trace.Block,
+    failed: bool = false,
+    pending: Option<u64> = .None,
+    sequence: u32 = 0,
+    channels: [TraceChannel; 6] = [TraceChannel {}; 6],
+    phase: str = "",
+    page: str = "",
+    shown_at: Option<u64> = .None,
+    clock: Option<(u64, u64)> = .None,
+    last_fix: Option<vana.sensors.GpsReading> = .None,
+}
+
+@inline(never)
+priv fn open_session() -> std.Box<Flight> { std.Box.new(Flight { log: vana.trace.Block.new() }) }
+
+priv fn state_name(phase: vana.ride.Phase) -> str {
+    match phase {
+        .Home => "ready", .Recording => "recording", .Paused | .Confirm => "paused",
+        .AutoPaused => "auto_paused", .Done => "saved",
+    }
+}
+
+priv fn current_page(app: App, phase: vana.ride.Phase) -> str {
+    if app.standby() != .Awake { return "standby" }
+    if app.phone_view().is_some() { return "phone" }
+    if app.sensor_view().is_some() { return "sensors" }
+    if app.sheet_open() { return "settings" }
+    match phase {
+        .Home => return "home",
+        .Confirm => return "end_ride",
+        .Done => return "ride_done",
+        .Paused | .AutoPaused if !inspecting(app) => return "ride/paused",
+        _ => {},
+    }
+    match app.page() {
+        .Main | .Detail => "ride/main", .Map => "ride/map",
+        .Climb => "ride/climb", .Workout => "ride/workout",
+    }
+}
+
+@inline(never)
+priv fn trace_values(mut b: vana.trace.Block, app: App) -> bool needs { vana.trace.Sink } {
+    let v = app.screen(.Volatile).readings()
+    let text = "time=${v.time} speed=${v.speed} power=${v.power} hr=${v.hr} cad=${v.cad} dist=${v.dist} grade=${v.grade}"
+    text.len() <= 96 && b.mark(.Display, text)
+}
+
+priv fn observe_pass(mut s: Flight, now: u64, event: Event, app: App) -> bool needs { vana.trace.Sink } {
+    if !pass_time(mut s, now) { return false }
+    if s.phase.is_empty() || event is .Idle { .. } || event is .Dim(_) {
+        let last_ms = app.controls.last
+        let seconds = app.dim_secs()
+        if last_ms != 0 || seconds != DEFAULT_DIM_SECS || !s.phase.is_empty() {
+            if !s.log.instrument(.Idle { last_ms, seconds, level: app.dim_brightness() }) { return false }
+        }
+        if s.phase.is_empty() && !s.log.instrument(.Automatic(app.automatic)) { return false }
+    }
+    if !record_input(mut s, now, event) { return false }
+    s.pending = .None
+    if app.utc(now) is .Some(utc) {
+        let fresh = if s.clock is .Some((at, base)) { base.saturating_add(now - at) != utc } else { true }
+        if fresh {
+            if !s.log.clock(utc) { return false }
+            s.clock = .Some((now, utc))
+        }
+    }
+    let fix = app.sensors.observation()
+    if s.last_fix != fix {
+        s.last_fix = fix
+        let sent = match fix {
+            .Some(value) => s.log.gps(value.at, .Fix {
+                position: value.position, epoch_ms: value.epoch, good: value.good,
+                speed_mm_s: value.speed, utc_ms: .None,
+            }),
+            .None => s.log.gps(now, .Lost),
+        }
+        if !sent { return false }
+    }
+    let phase = app.summary().phase
+    let name = state_name(phase)
+    let page = current_page(app, phase)
+    let changed = name != s.phase || page != s.page
+    if name != s.phase && !s.log.mark(.Ride, name) { return false }
+    if page != s.page && !s.log.mark(.Page, page) { return false }
+    s.phase = name
+    s.page = page
+    if phase == .Recording || phase == .Paused || phase == .AutoPaused {
+        if changed || s.shown_at.is_none() || now - s.shown_at.unwrap_or(now) >= 1000 {
+            if !trace_values(mut s.log, app) { return false }
+            s.shown_at = .Some(now)
+        }
+    }
+    true
+}
+
+pub fn App.start_trace(mut app: App, boot: u32, staging: bool = false) -> bool needs { vana.trace.Sink } {
+    if app.flight.is_some() { return false }
+    let boxed = open_session()
+    let slot = boxed.view_of_mut()
+    if !slot[0].log.begin(boot, staging) { return false }
+    // At Home the odometer already ticks once a second. Its most recent
+    // pass anchors the first distance and grade interval after capture.
+    let anchor = app.elevation.last_ms
+    if anchor > 0 && !slot[0].log.pass(anchor) { return false }
+    app.flight = .Some(move boxed)
+    true
+}
+
+pub fn App.tracing(app: App) -> bool { app.flight.is_some() }
+
+@derive(Copy)
+priv enum TraceSeal { Handoff, Periodic, Power }
+
+priv fn flush_trace(mut app: App, seal: TraceSeal) -> bool needs { vana.trace.Sink } {
+    let .Some(boxed) = app.flight.take() else { return false }
+    let slot = boxed.view_of_mut()
+    let ok = !slot[0].failed && match seal {
+        .Handoff => slot[0].log.handoff(),
+        .Periodic => slot[0].log.flush(),
+        .Power => slot[0].log.flush(true),
+    }
+    app.flight = .Some(move boxed)
+    ok
+}
+
+priv fn trace_failed(app: App) -> bool {
+    if app.flight is .Some(boxed) { boxed.view_of()[0].failed } else { false }
+}
+
+priv fn sealed_bytes(app: App) -> u64 {
+    if app.flight is .Some(boxed) { boxed.view_of()[0].log.sealed() } else { 0 }
+}
+
+@derive(Copy)
+priv enum Receipt { Report(vana.companion.Event), Link(u8, vana.trace.AntLink) }
+
+priv fn trace_received(mut app: App, now: u64, event: Receipt) needs { vana.trace.Sink } {
+    let .Some(boxed) = app.flight.take() else { return }
+    let slot = boxed.view_of_mut()
+    if !slot[0].failed {
+        let ok = match event {
+            .Report(report) => received_event(mut slot[0], now, report),
+            .Link(kind, link) => trace_channel(mut slot[0], now, kind, link).is_some(),
+        }
+        slot[0].failed = !ok
+    }
+    app.flight = .Some(move boxed)
+}
+
+pub fn App.observe_trace(mut app: App, now: u64, event: Event) needs { vana.trace.Sink } {
+    let .Some(boxed) = app.flight.take() else { return }
+    let slot = boxed.view_of_mut()
+    if !slot[0].failed && !observe_pass(mut slot[0], now, event, app) { slot[0].failed = true }
+    app.flight = .Some(move boxed)
+}
+
+pub fn App.stop_trace(mut app: App) -> Option<Vec<u8>> needs { vana.trace.Sink } {
+    let .Some(boxed) = app.flight.take() else { return .None }
+    let slot = boxed.view_of_mut()
+    if slot[0].failed { return .None }
+    slot[0].log.finish()
+}

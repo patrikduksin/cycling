@@ -1,0 +1,263 @@
+namespace vana.ui
+
+test "a radar shifts the workout tap box and excludes the rail from turn signs" {
+    assert on_remaining(10, 150, false) && !on_remaining(10, 150, true)
+    assert !on_remaining(27, 140, true) && on_remaining(28, 140, true)
+    assert on_remaining(239, 171, true) && !on_remaining(152, 172, true)
+    assert !on_remaining(144, 149, false) && !on_remaining(151, 182, false)
+    assert on_sign(10, 60, false) && !on_sign(27, 60, true) && on_sign(28, 60, true)
+}
+
+priv fn radar_unavailable() -> vana.radar.Snapshot {
+    vana.radar.Radar.new().snapshot(0)
+}
+
+priv fn radar_clear() -> vana.radar.Snapshot {
+    let r = vana.radar.Radar.new()
+    r.receive([0x30, 0, 0, 0, 0, 0, 0, 0], 0)
+    r.snapshot(0)
+}
+
+priv fn radar_error() -> vana.radar.Snapshot {
+    let r = vana.radar.Radar.new()
+    r.receive([0x57, 0, 0, 0, 0, 0, 0, 0], 0)
+    r.snapshot(0)
+}
+
+priv fn radar_reserved() -> vana.radar.Snapshot {
+    let r = vana.radar.Radar.new()
+    r.receive([0x31, 0xc0, 0, 0, 0, 0, 0, 0], 0)
+    r.snapshot(0)
+}
+
+priv fn radar_threats() -> vana.radar.Snapshot {
+    let r = vana.radar.Radar.new()
+    let ranges: u32 = 1u32 | (63u32 << 6)
+    r.receive([
+        0x30,
+        0x05,
+        0x00,
+        (ranges & 0xff).to_u8(),
+        ((ranges >> 8) & 0xff).to_u8(),
+        ((ranges >> 16) & 0xff).to_u8(),
+        0x11,
+        0x00,
+    ], 0)
+    r.snapshot(0)
+}
+
+priv fn radar_overlap() -> vana.radar.Snapshot {
+    let r = vana.radar.Radar.new()
+    let ranges: u32 = 10u32 | (10u32 << 6)
+    r.receive([
+        0x30,
+        0x05,
+        0x00,
+        (ranges & 0xff).to_u8(),
+        ((ranges >> 8) & 0xff).to_u8(),
+        ((ranges >> 16) & 0xff).to_u8(),
+        0x01,
+        0x00,
+    ], 0)
+    r.snapshot(0)
+}
+
+priv fn assert_text_clears_radar(hits: [TextHit]) {
+    assert_no_duplicate_hits(hits)
+    for i in 0..hits.len() {
+        let h = hits[i]
+        if h.y >= RADAR_TOP && h.y < NEWS_TOP {
+            assert h.x >= RADAR_WIDTH
+        }
+    }
+}
+
+test "radar strip matches Rust arrow, track status colors, target priority and toast clearance in day and night" {
+    for light in [false, true] {
+        let theme = theme_for(light)
+        let statuses: [(vana.radar.Snapshot, u16); 4] = [
+            (radar_clear(), theme.info),
+            (radar_unavailable(), theme.warn),
+            (radar_error(), theme.bad),
+            (radar_reserved(), theme.bad),
+        ]
+        for (snap, expected_track) in statuses {
+            let screen = sample_recording(.Ready, false, light)
+            screen.radar = .Some(snap)
+            let (px, hits) = capture_frame(screen, 8)
+            assert_text_clears_radar(hits.view_of())
+
+            for dy in 0u32..11 {
+                let row = RADAR_ARROW_TOP + dy
+                let half = dy / 2
+                for x in 0u32..RADAR_WIDTH {
+                    let inside = x >= RADAR_CENTRE - half && x <= RADAR_CENTRE + half
+                    let expected = if inside { theme.text } else { theme.bg }
+                    assert px[row.to_u64() * WIDTH.to_u64() + x.to_u64()] == expected
+                }
+            }
+            for row in [RADAR_TRACK_TOP, 160u32, RADAR_TRACK_BOTTOM] {
+                for x in 0u32..RADAR_WIDTH {
+                    let on_track = x >= RADAR_CENTRE - 1 && x <= RADAR_CENTRE + 1
+                    let expected = if on_track { expected_track } else { theme.bg }
+                    assert px[row.to_u64() * WIDTH.to_u64() + x.to_u64()] == expected
+                }
+            }
+            for row in RADAR_TOP..NEWS_TOP {
+                assert px[row.to_u64() * WIDTH.to_u64() + 26] == theme.bg
+                assert px[row.to_u64() * WIDTH.to_u64() + 27] == theme.bg
+            }
+        }
+
+        let threat_screen = sample_recording(.Ready, false, light)
+        threat_screen.radar = .Some(radar_threats())
+        let (tpx, thits) = capture_frame(threat_screen, 8)
+        assert_text_clears_radar(thits.view_of())
+        let close_y = radar_target_y(3125)
+        let far_y = radar_target_y(196875)
+        assert far_y + RADAR_RADIUS < NEWS_TOP
+        assert tpx[close_y.to_u64() * WIDTH.to_u64() + RADAR_CENTRE.to_u64()] == theme.bad
+        assert tpx[far_y.to_u64() * WIDTH.to_u64() + RADAR_CENTRE.to_u64()] == radar_far_color(theme, light)
+        assert tpx[far_y.to_u64() * WIDTH.to_u64() + (RADAR_CENTRE + 5).to_u64()] == radar_far_color(theme, light)
+        assert tpx[far_y.to_u64() * WIDTH.to_u64() + (RADAR_CENTRE + 6).to_u64()] == theme.bg
+        assert tpx[(far_y + 1).to_u64() * WIDTH.to_u64() + (RADAR_CENTRE + 5).to_u64()] == theme.bg
+        assert tpx[(far_y + 1).to_u64() * WIDTH.to_u64() + (RADAR_CENTRE + 4).to_u64()] == radar_far_color(theme, light)
+        for x in 0u32..RADAR_WIDTH {
+            assert tpx[NEWS_TOP.to_u64() * WIDTH.to_u64() + x.to_u64()] == theme.bg
+        }
+
+        let ov_screen = sample_recording(.Ready, false, light)
+        ov_screen.radar = .Some(radar_overlap())
+        let (opx, _) = capture_frame(ov_screen, 8)
+        let ov_y = radar_target_y(31250)
+        assert opx[ov_y.to_u64() * WIDTH.to_u64() + RADAR_CENTRE.to_u64()] == theme.bad
+    }
+}
+
+test "non-ride screens ignore radar snapshot and keep pixels identical to unpaired" {
+    let phases: [vana.ride.Phase; 4] = [.Home, .Paused, .Confirm, .Done]
+    for phase in phases {
+        let base = Screen {
+            ride: vana.ride.Summary { phase, active_ms: 900_000, distance_mm: 8_500_000, laps: 2, paused_ms: 95_000 },
+            motion: .Measured(.Gps, 8500),
+            heart_bpm: .Some(150),
+            cadence_rpm: .Some(88),
+            power_w: .Some(230),
+            battery: .Some(70),
+        }
+        let with_radar = base
+        with_radar.radar = .Some(radar_threats())
+        let (px_none, _) = capture_frame(base, 8)
+        let (px_some, _) = capture_frame(with_radar, 8)
+        assert px_none == px_some
+    }
+}
+
+priv fn capture_ride_page(screen: Screen, detail: bool, rows: u32) -> (Vec<u16>, Vec<TextHit>) {
+    if detail { return capture_stats(screen, sample_stats(), rows) }
+    capture_frame(screen, rows)
+}
+
+test "Main with and without zones retile beside radar with signs, notices, storage pills and band parity" {
+    let band: [u16; 1920] = [0; 1920]
+    for light in [false, true] {
+        for detail in [false, true] {
+            let screen = sample_recording(.Volatile, detail, light)
+            screen.radar = .Some(radar_threats())
+            screen.sign = .Turn(.Right, vana.course.Distance.from_mm(120_000))
+            screen.notice = .Some(.Lap(.{ number: 3, time_secs: 312, avg_power: .Some(248) }))
+            if detail { paint_stats_all_bands_zero_alloc(screen, sample_stats(), mut band) } else { paint_all_bands_silent_zero_alloc(screen, mut band) }
+
+            let (px8, hits8) = capture_ride_page(screen, detail, 8)
+            let (px_full, hits_full) = capture_ride_page(screen, detail, HEIGHT)
+            let (px17, _) = capture_ride_page(screen, detail, 17)
+            assert px8 == px_full && px8 == px17
+            assert hits8.len() == hits_full.len()
+            assert_text_clears_radar(hits8.view_of())
+
+            let hv = hits8.view_of()
+            assert !has_text(hv, "248") && !has_text(hv, "154") && has_text(hv, "GRADE")
+            assert has_text(hv, "120") && has_text(hv, "M")
+            assert has_text(hv, "LAP 3 05:12 248W")
+            assert has_text(hv, "NP W") && has_text(hv, "DIST KM")
+            assert px8[160 * 240 + 12] == radar_track_color(.Ready, theme_for(light))
+            assert px8[60 * 240 + 28] == TURN_FILL
+        }
+    }
+}
+
+test "map and workout pages retile beside radar in day and night with zero heap allocations" {
+    let band: [u16; 1920] = [0; 1920]
+    let training = active_vo2_view(280)
+    let empty_training = vana.workout.Workout.new().view()
+    let dw = vana.workout.Workout.from_preset(.FtpRamp)
+    let _ = dw.skip()
+    let _ = dw.skip()
+    let done_training = dw.view()
+
+    let views: [vana.workout.View; 3] = [training, empty_training, done_training]
+
+    for light in [false, true] {
+        let theme = theme_for(light)
+        let screen = sample_recording(.Ready, false, light)
+        screen.radar = .Some(radar_threats())
+        screen.notice = .Some(.AutoResume)
+
+        screen.sign = .Turn(.Right, vana.course.Distance.from_mm(120000))
+        let (cpx8, chits) = capture_map(screen, MapFrame.new(), .Some(riding_map()))
+        assert has_text(chits, "REC") && has_text(chits, "120") && has_text(chits, "AUTO RESUME")
+        assert cpx8[radar_target_y(3125).to_u64() * 240 + 12] == theme.bad
+        assert cpx8[160 * 240 + 12] == theme.info
+
+        for vi in 0..views.len() {
+            paint_workout_all_bands_zero_alloc(screen, views[vi], mut band)
+            let (wpx8, whits) = capture_workout_frame(screen, views[vi], 8)
+            let (wpx_full, _) = capture_workout_frame(screen, views[vi], HEIGHT)
+            assert wpx8 == wpx_full
+            assert_text_clears_radar(whits.view_of())
+            assert has_text(whits.view_of(), "AUTO RESUME")
+            assert wpx8[radar_target_y(3125).to_u64() * 240 + 12] == theme.bad
+            assert wpx8[160 * 240 + 12] == theme.info
+        }
+    }
+}
+
+test "extreme metrics, off-course signs and waiting course stay clear of radar strip" {
+    let extreme = Screen {
+        ride: vana.ride.Summary {
+            phase: .Recording,
+            active_ms: 359_999_000,
+            distance_mm: 999_900_000,
+            laps: 99,
+            paused_ms: 3_661_000,
+        },
+        motion: .Measured(.Wheel, 33_333),
+        heart_bpm: .Some(220),
+        cadence_rpm: .Some(180),
+        power_w: .Some(1999),
+        battery: .Some(15),
+        storage: .Full,
+        sign: .OffCourse(vana.course.Distance.from_mm(12_340_000)),
+        radar: .Some(radar_threats()),
+        grade_tenths: .Some(-400),
+    }
+    for detail in [false, true] {
+        extreme.pages = .{ index: if detail { 1 } else { 0 }, count: 6 }
+        let (_, hits) = capture_ride_page(extreme, detail, 8)
+        let hv = hits.view_of()
+        assert_text_clears_radar(hv)
+        if !detail { assert has_text(hv, "-40%") }
+        assert !has_text(hv, "1999") && !has_text(hv, "220")
+        assert has_text(hv, "999.9") && has_text(hv, "NP W")
+        assert has_text(hv, "TURN BACK") && has_text(hv, "12")
+    }
+    extreme.ride.phase = .Paused
+    extreme.inspecting = true
+    let (ppx, phits) = capture_ride_page(extreme, true, 8)
+    assert_text_clears_radar(phits.view_of())
+    assert ppx[radar_target_y(3125).to_u64() * 240 + 12] == DARK.bad
+
+    let (_, whits) = capture_map(extreme, MapFrame.new(), .None)
+    assert_text_clears_radar(whits)
+    assert has_text(whits, "NO GPS YET") && has_text(whits, "MAP STARTS WITH GPS")
+}

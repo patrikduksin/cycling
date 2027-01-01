@@ -1,0 +1,73 @@
+namespace vana.clock
+
+@derive(Copy, Eq, Show)
+pub enum Zone { Chile, Fixed(i8) }
+
+pub fn Zone.label(zone: Zone) -> str {
+    let .Fixed(quarters) = zone else { return "CHILE" }
+    let sign = if quarters < 0 { "-" } else { "+" }
+    let n = if quarters < 0 { -quarters.to_i16() } else { quarters.to_i16() }
+    let fraction = match n % 4 { 1 => ":15", 2 => ":30", 3 => ":45", _ => "" }
+    "UTC$sign${n / 4}$fraction"
+}
+
+pub fn plausible_utc(ms: u64) -> bool { ms >= 1767225600000 && ms < 4102444800000 }
+
+@derive(Copy, Eq)
+pub struct Local {
+    pub weekday: u8,
+    pub day: u8,
+    pub month: u8,
+    pub hour: u8,
+    pub minute: u8,
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Zone.decode(kind: u8, quarters: u8) -> Option<Zone> {
+    if kind == 0 && quarters == 0 { return .Some(.Chile) }
+    if kind != 1 { return .None }
+    let east = if quarters >= 128 { quarters.to_i16() - 256 } else { quarters.to_i16() }
+    if east < -48 || east > 56 { return .None }
+    .Some(.Fixed(east.to_i8()))
+}
+
+pub fn Zone.parse(text: str) -> Option<Zone> {
+    if text == "CHILE" { return .Some(.Chile) }
+    let raw = std.text.strip_prefix(text, "UTC") ?? ""
+    let hours = std.num.parse_i16(raw) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    if hours < -12 || hours > 14 { return .None }
+    .Some(.Fixed((hours * 4).to_i8()))
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Zone.local(zone: Zone, utc_ms: u64) -> Option<Local> {
+    if !plausible_utc(utc_ms) { return .None }
+    let utc = (utc_ms / 60000).to_i64()
+    let offset = match zone {
+        .Chile => chile_minutes(utc),
+        .Fixed(quarters) => quarters.to_i64() * 15,
+    }
+    let minutes = utc + offset
+    let days = minutes / 1440
+    let date = std.time.civil_from_days(days)
+    .Some(Local {
+        weekday: ((days + 4) % 7).to_u8(),
+        day: date.day,
+        month: date.month,
+        hour: (minutes / 60 % 24).to_u8(),
+        minute: (minutes % 60).to_u8(),
+    })
+}
+
+priv fn chile_minutes(utc: i64) -> i64 {
+    let year = std.time.civil_from_days(utc / 1440).year
+    let ends = first_sunday_after_first(year, std.time.Month(4), 3)
+    let starts = first_sunday_after_first(year, std.time.Month(9), 4)
+    if utc < ends || utc >= starts { -180 } else { -240 }
+}
+
+priv fn first_sunday_after_first(year: i32, month: std.time.Month, hour: i64) -> i64 {
+    let second = std.time.days_from_civil(std.time.Date { year, month, day: std.time.Day(2) })
+    let weekday = (second + 4) % 7
+    (second + (7 - weekday) % 7) * 1440 + hour * 60
+}

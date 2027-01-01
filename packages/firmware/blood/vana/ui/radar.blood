@@ -1,0 +1,104 @@
+namespace vana.ui
+
+pub const RADAR_WIDTH: u32 = 28
+priv const RADAR_TOP: u32 = 25
+priv const RADAR_ARROW_TOP: u32 = 24 + 8
+priv const RADAR_TRACK_TOP: u32 = 24 + 22
+priv const RADAR_RADIUS: u32 = 5
+priv const RADAR_TRACK_BOTTOM: u32 = 280 - 1 - RADAR_RADIUS
+priv const RADAR_CENTRE: u32 = 12
+priv const RADAR_RANGE_MM: u32 = 200_000
+
+@derive(Copy)
+priv struct GridLayout {
+    left: u32,
+    x0: u32,
+    right: u32,
+    mid: u32,
+}
+
+priv fn radar_left(screen: Screen) -> u32 {
+    if screen.radar.is_some() { RADAR_WIDTH } else { 0 }
+}
+
+priv fn grid_layout(screen: Screen) -> GridLayout {
+    let left = radar_left(screen)
+    GridLayout { left, x0: left + 10, right: 230, mid: left + (WIDTH - left - 1) / 2 }
+}
+
+priv fn radar_track_color(status: vana.radar.Status, theme: Theme) -> u16 {
+    match status {
+        .Ready => theme.info,
+        .Error | .ReservedThreat => theme.bad,
+        .Unavailable => theme.warn,
+    }
+}
+
+priv fn radar_far_color(theme: Theme, light: bool) -> u16 {
+    if light { rgb565(114, 73, 0) } else { theme.power }
+}
+
+priv fn radar_target_y(range_mm: u32) -> u32 {
+    let span = RADAR_TRACK_BOTTOM - RADAR_TRACK_TOP
+    RADAR_TRACK_TOP + min_u32(range_mm, RADAR_RANGE_MM) * span / RADAR_RANGE_MM
+}
+
+pub fn radar_rows(motion: vana.radar.Motion, now: u64) -> [Option<u16>; 8] {
+    let rows: [Option<u16>; 8] = [.None; 8]
+    for i in 0..rows.len() {
+        if motion.marker_mm(i, now) is .Some(mm) { rows[i] = .Some(radar_target_y(mm).to_u16()) }
+    }
+    rows
+}
+
+priv fn paint_radar(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) {
+    let .Some(snapshot) = screen.radar else { return }
+    let y0 = max_u32(RADAR_ARROW_TOP, band.y)
+    let y1 = min_u32(NEWS_TOP, band_end(band))
+    if y0 >= y1 { return }
+
+    let arrow_y0 = max_u32(RADAR_ARROW_TOP, y0)
+    let arrow_y1 = min_u32(RADAR_ARROW_TOP + 11, y1)
+    for row in arrow_y0..arrow_y1 {
+        let half = (row - RADAR_ARROW_TOP) / 2
+        let base = (row - band.y).to_u64() * WIDTH.to_u64()
+        for x in (RADAR_CENTRE - half)..(RADAR_CENTRE + 1 + half) {
+            pixels[base + x.to_u64()] = theme.text
+        }
+    }
+
+    let track_color = radar_track_color(snapshot.status, theme)
+    let track_y0 = max_u32(RADAR_TRACK_TOP, y0)
+    let track_y1 = min_u32(RADAR_TRACK_BOTTOM + 1, y1)
+    for row in track_y0..track_y1 {
+        let base = (row - band.y).to_u64() * WIDTH.to_u64()
+        for x in (RADAR_CENTRE - 1)..(RADAR_CENTRE + 2) {
+            pixels[base + x.to_u64()] = track_color
+        }
+    }
+
+    let far_color = radar_far_color(theme, screen.light)
+    let r2 = (RADAR_RADIUS * RADAR_RADIUS).to_i32()
+    for rev in 0u64..8 {
+        let slot = 7 - rev
+        let .Some(target) = snapshot.target(slot) else { continue }
+        let ty = if screen.radar_rows[slot] is .Some(row) { row.to_u32() } else { radar_target_y(target.range_mm) }
+        let color = if target.close() { theme.bad } else { far_color }
+        let dy0 = max_u32(ty - RADAR_RADIUS, y0)
+        let dy1 = min_u32(ty + RADAR_RADIUS + 1, y1)
+        for row in dy0..dy1 {
+            let dy = row.to_i32() - ty.to_i32()
+            let rem = r2 - dy * dy
+            let half: i32 = 0
+            while (half + 1) * (half + 1) <= rem {
+                half += 1
+            }
+            let base = (row - band.y).to_u64() * WIDTH.to_u64()
+            let x0 = (RADAR_CENTRE.to_i32() - half).to_u32()
+            let x1 = (RADAR_CENTRE.to_i32() + 1 + half).to_u32()
+            for x in x0..x1 {
+                pixels[base + x.to_u64()] = color
+            }
+        }
+    }
+}

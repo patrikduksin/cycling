@@ -1,0 +1,138 @@
+namespace vana.wifi
+
+@derive(Copy, Eq, Show)
+pub enum ApState { Off, Starting, Up, Stopping, Failed }
+
+// Waiting owns the credentials only until STA_STOP. After AP mode starts,
+// only AP_STOP permits restoring the station and reusing the radio.
+priv enum Ap {
+    Off, Waiting(Network), Starting, Addressing, Up([u8; 4]), Stopping,
+    Failed, Aborting, StopFailed, RestoreFailed,
+}
+
+pub fn Client.ap_state(c: Client) -> ApState {
+    match c.ap {
+        .Off => .Off,
+        .Waiting(_) | .Starting | .Addressing => .Starting,
+        .Up(_) => .Up,
+        .Stopping => .Stopping,
+        .Failed | .Aborting | .StopFailed | .RestoreFailed => .Failed,
+    }
+}
+
+pub fn Client.ap_ipv4(c: Client, id: u64) -> Option<[u8; 4]> {
+    if id == c.session && c.ap is .Up(ip) { .Some(ip) } else { .None }
+}
+
+pub fn Client.station_ipv4(c: Client) -> Option<[u8; 4]> {
+    if c.state.link == .Address && c.ap is .Off { c.ipv4 } else { .None }
+}
+
+/// Accept one rider session. The caller retains its id through stop.
+pub fn Client.start_ap(mut c: Client, now: u64, ssid: [u8], password: [u8]) -> Option<u64> needs { Radio, Access } {
+    if c.suspended || !(c.ap is .Off) || pending(c.op) || c.scan.active() ||
+        c.state.link == .Blocked || (c.state.link == .Idle && c.active()) { return .None }
+    let .Some(network) = Network.new(ssid, password, false) else { return .None }
+    if c.session == std.u64.MAX { return .None }
+    c.session += 1
+    c.ap = .Waiting(move network)
+    c.state.requested = false
+    if c.state.link == .Retrying { c.state = Connection {} }
+    if !(c.scan.station is .Setup(_)) { end_link(mut c, .None, now) }
+    .Some(c.session)
+}
+
+priv fn Client.resume_station(mut c: Client, now: u64) needs { Radio, Access } {
+    c.ap = .Off
+    if c.suspended || (c.temporary.is_none() && c.saved.is_none()) { return }
+    if c.state.link == .Idle { request_link(mut c, now, c.automatic) }
+    else { c.state.requested = true }
+}
+
+priv fn Client.restore(mut c: Client, now: u64, closed: bool) needs { Radio, Access } {
+    if !Access.restore() { c.ap = .RestoreFailed }
+    else if closed { c.resume_station(now) }
+    else { c.ap = .Failed }
+}
+
+/// Retry a failed release with the same id. Only Off confirms station ownership.
+pub fn Client.stop_ap(mut c: Client, now: u64, id: u64) -> bool needs { Radio, Access } {
+    if id != c.session { return false }
+    match c.ap {
+        .Off => return false,
+        .Waiting(_) | .Failed => c.resume_station(now),
+        .RestoreFailed => c.restore(now, true),
+        .Stopping => {},
+        .Aborting => c.ap = .Stopping,
+        .Starting | .Addressing | .Up(_) | .StopFailed => {
+            if !Radio.stop() { c.ap = .StopFailed; return false }
+            c.ap = .Stopping
+            c.due = now.saturating_add(5000)
+        },
+    }
+    !(c.ap is .RestoreFailed)
+}
+
+priv fn Client.launch(mut c: Client, now: u64) needs { Radio, Access } {
+    let .Waiting(n) = c.ap else { return }
+    c.ap = .Failed
+    if !prepare(mut c.scan.station) || !Access.ap_mode() { return }
+    if !Access.configure_ap(n.ssid[..n.name_len.to_u64()], n.password[..n.pass_len.to_u64()]) ||
+        !Radio.setup(.Start) {
+        c.restore(now, false)
+        return
+    }
+    c.ap = .Starting
+    c.due = now.saturating_add(START_TIMEOUT_MS)
+}
+
+pub fn Client.poll(mut c: Client, now: u64) needs { Radio, Access } {
+    match c.ap {
+        .Off | .Failed => poll_station(mut c, now),
+        .Waiting(_) => {
+            poll_station(mut c, now)
+            if c.state.link == .Idle { c.launch(now) }
+            else if c.state.link == .Blocked { c.ap = .Failed }
+        },
+        .RestoreFailed => {},
+        .Starting | .Addressing | .Up(_) | .Stopping | .Aborting | .StopFailed => {
+            let event = Radio.event()
+            if event == .ApStopped {
+                c.restore(now, c.ap is .Stopping)
+                return
+            }
+            if c.ap is .Stopping {
+                if now >= c.due { c.ap = .StopFailed }
+                return
+            }
+            if c.ap is .Aborting || c.ap is .StopFailed { return }
+            if c.ap is .Starting && event == .ApStarted { c.ap = .Addressing }
+            if c.ap is .Up(_) && now < c.inspect_at { return }
+            if !(c.ap is .Starting) && Access.address(true) is .Some(ip) {
+                c.ap = .Up(ip)
+                c.inspect_at = now.saturating_add(1000)
+                return
+            }
+            if !(c.ap is .Up(_)) && now < c.due { return }
+            c.ap = if Radio.stop() { .Aborting } else { .StopFailed }
+            c.due = now.saturating_add(5000)
+        },
+    }
+}
+
+/// Close admission before shutdown. Keep polling until active() is false.
+pub fn Client.suspend(mut c: Client, now: u64) -> bool needs { Radio, Access } {
+    c.suspended = true
+    c.temporary = .None
+    c.state.requested = false
+    if !(c.ap is .Off) { return c.stop_ap(now, c.session) }
+    if c.op is .Joining(_) || c.op is .Forgetting { c.op = .Failed(.ConnectionEnded) }
+    if c.scan.active() && !(c.op is .Scanning) {
+        let _ = cancel(mut c.scan.station, now)
+        c.scan.phase = .Cancelled
+    }
+    if c.state.link == .Retrying { c.state = Connection {} }
+    if c.state.link == .Stopping { return true }
+    if c.state.link != .Idle || !(c.scan.station is .Setup(_)) { end_link(mut c, .None, now) }
+    c.state.link != .Blocked
+}

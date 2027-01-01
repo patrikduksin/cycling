@@ -1,0 +1,180 @@
+namespace vana.erase
+
+priv fn check_empty() needs { vana.card.Blocks } {
+    let assert .Ok(.Volumes(t)) = try vana.card.layout()
+    assert t.count == 4 && t.planned == SIZE.to_u64()
+    assert t.entries[0].start == START && t.entries[1].start == DIRECTORY
+    assert t.entries[2].start == PACK && t.entries[3].start == STORE
+    let assert .Ok(log) = try vana.card.Log.open()
+    assert log.slots() == 0 && log.rides() == 0 && log.next_ride_id() == 1
+    let assert .Ok(files) = try vana.card.file_directory()
+    assert files.entries.len() == 0 && files.id != 0
+    let assert .Ok(.Some(store)) = try vana.card.store_scan()
+    assert store.chunks == (SIZE - STORE - 128) / 512 && store.chunk_sectors == 512
+    let entries: [vana.card.StoreEntry; 8] = [vana.card.StoreEntry {}; 8]
+    while !store.done() { let assert .Ok(0) = try store.step(mut entries) }
+    let h = probe(true, .Current, .Current)
+    assert h.table == .Current && h.rides == .Current && h.files == .Current
+        && h.records == .Current && h.traces == .Current && h.foreign() == 0
+}
+
+priv fn install_foreign(at: u32, name: [u8]) needs { CardControl } {
+    let b: [u8; 512] = [0; 512]
+    let _ = std.slice.copy_bytes(mut b, name)
+    b[16] = 77
+    let crc = std.hash.crc32(b[..508])
+    std.bytes.store_u32_le_slice(mut b, 508, crc)
+    CardControl.put(at, b)
+}
+
+test "a foreign table is only an offer and an explicit wipe installs the Rust plan" {
+    provide { Device } {
+        let f = Format.boot()
+        assert probe(true, .Blank, .Current).table == .Blank
+        install_foreign(0, b"CYCLING-VOLUMES")
+        let h = probe(true, .Blank, .Current)
+        assert h.foreign() == TABLE && h.files == .Unusable && h.rides == .Unusable
+        assert CardControl.writes() == 0 && IntentControl.writes() == 0
+        assert f.confirm(h.foreign(), false, false)
+        assert run(mut f, true) == .Restart && f.state() == .Done
+        check_empty()
+        assert FlashControl.data_mask() == 3 && SettingsControl.erased() == 0
+        assert Format.boot().state() == .Idle
+    }
+}
+
+test "a cut during each card write restarts from durable intent and yields writable journals" {
+    let writes: u32 = 0
+    provide { Device } {
+        let f = Format.boot()
+        assert f.confirm(TABLE, false, false)
+        assert run(mut f, true) == .Restart
+        writes = CardControl.writes()
+        assert writes > 16
+    }
+    for cut in 1..=writes.to_u64() {
+        provide { Device } {
+            let f = Format.boot()
+            CardControl.interrupt(cut.to_u32())
+            assert f.confirm(TABLE, false, false)
+            for _ in 0..5 {
+                assert f.service(true, 4, 17) == .Stay
+                if CardControl.writes() == cut.to_u32() { break }
+            }
+            assert CardControl.writes() == cut.to_u32() && vana.intent.scan() == .Pending(TABLE)
+            f = Format.boot()
+            assert f.state() == .Resuming && f.scope() == TABLE
+            f.resume(true)
+            assert run(mut f, true) == .Restart && vana.intent.scan() == .Clear
+            check_empty()
+        }
+    }
+}
+
+test "scoped wipes preserve other volumes while retiring foreign headers" {
+    provide { Device } {
+        let f = Format.boot()
+        assert f.confirm(TABLE, false, false) && run(mut f, true) == .Restart
+        let log = vana.card.inspect()?
+        let files = vana.card.file_directory()?
+        let assert .Some(store) = vana.card.store_scan()?
+        install_foreign(DIRECTORY + 32, b"CYCLING-FILES")
+        install_foreign(STORE + 64, b"CYCLING-STORE")
+        install_foreign(PACK, b"CYCLING-PACK")
+        let h = probe(true, .Current, .Current)
+        assert h.foreign() == (FILES | TRACES)
+        f = Format.boot()
+        assert f.confirm(RECORDS, false, false) && run(mut f, true) == .Restart
+        assert vana.card.inspect()?.store == log.store
+        assert vana.card.file_directory()?.generation == 1 && files.generation == 1
+        assert probe(true, .Current, .Current).foreign() == TRACES
+        let assert .Err(.Foreign) = try vana.card.TerrainPack.status()
+        f = Format.boot()
+        assert f.confirm(TABLE, false, false) && run(mut f, true) == .Restart
+        let assert .Some(after) = vana.card.store_scan()?
+        assert after.generation == 1 && store.generation == 1
+        assert vana.card.inspect()?.generation == log.generation + 1
+        assert vana.card.file_directory()?.generation == 2
+        assert vana.card.TerrainPack.status()?.header.is_none()
+        check_empty()
+    }
+}
+
+test "the small-media plan and each empty RIDES sector match the Rust fixture" {
+    provide { Device } {
+        CardControl.small()
+        let f = Format.boot()
+        assert f.confirm(TABLE, false, false)
+        for _ in 0..6 { let _ = f.service(true, 1234, 17) }
+        assert f.state() == .Done
+        let expected = fixtures.card([], true)
+        let actual: [u8; 512] = [0; 512]
+        for i in 0..12 {
+            vana.card.Blocks.read(i.to_u32(), mut actual)?
+            assert actual[..] == expected[i * 512..i * 512 + 512]
+        }
+        let b: [u8; 512] = [0; 512]
+        for i in 0..25 {
+            fixtures.sector(i.to_u32(), mut b)
+            CardControl.put(i.to_u32(), b)
+        }
+        assert vana.card.inspect()?.rides == 2
+        f = Format.boot()
+        assert f.confirm(RIDES, false, false) && run(mut f, true) == .Restart
+        assert vana.card.Log.open()?.rides() == 0
+        for i in 18..25 {
+            fixtures.sector(i.to_u32(), mut b)
+            vana.card.Blocks.read(i.to_u32(), mut actual)?
+            assert actual == b
+        }
+    }
+}
+
+priv fn put(name: [u8], data: [u8]) needs { vana.card.Blocks, vana.card.Write } fails { vana.card.FileError } {
+    let w = vana.card.file_begin(name, data.len().to_u32())?
+    w.write(data)?
+    let _ = vana.card.FileWriter.commit(move w, std.hash.crc32(data))?
+}
+
+test "internal clear forgets only its own workout history and stops at a foreign record" {
+    provide { Device } {
+        let f = Format.boot()
+        assert f.confirm(TABLE, false, false) && run(mut f, true) == .Restart
+        put(b"rides/i1.workout", b"damaged")?
+        put(b"rides/b1.workout", b"kept")?
+        put(b"rides/i2.workout", b"VWKOx")?
+        put(b"rides/i1.fit", b"other")?
+        assert probe(true, .Current, .Current).foreign() == RECORDS
+        f = Format.boot()
+        assert f.confirm(INTERNAL, false, false) && run(mut f, true) == .JournalEmptied
+        assert vana.card.file_directory()?.entries.len() == 4
+        vana.card.file_delete(b"rides/i2.workout")?
+        assert probe(true, .Current, .Current).foreign() == 0
+        assert f.confirm(INTERNAL, false, false) && run(mut f, true) == .JournalEmptied
+        assert vana.card.file_directory()?.entries.len() == 2
+        assert vana.card.file_stat(b"rides/b1.workout")?.length == 4
+        assert vana.card.file_stat(b"rides/i1.fit")?.length == 5
+    }
+}
+
+test "a fresh request cannot repair or write through split table replicas" {
+    provide { Device } {
+        let f = Format.boot()
+        assert f.confirm(TABLE, false, false) && run(mut f, true) == .Restart
+        let writes = CardControl.writes()
+        CardControl.put(0, [0; 512])
+        f = Format.boot()
+        assert f.confirm(TABLE, false, false) && run(mut f, true) == .Failed
+        assert CardControl.writes() == writes && vana.intent.scan() == .Clear
+        let b: [u8; 512] = [0; 512]
+        vana.card.Blocks.read(1, mut b)?
+        b[24] += 1
+        let crc = std.hash.crc32(b[..508])
+        std.bytes.store_u32_le_slice(mut b, 508, crc)
+        CardControl.put(0, b)
+        assert vana.intent.begin(TABLE)? == TABLE
+        f = Format.boot()
+        f.resume(true)
+        assert run(mut f, true) == .Failed && CardControl.writes() == writes
+    }
+}

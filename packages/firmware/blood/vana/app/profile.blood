@@ -1,0 +1,59 @@
+namespace vana.app
+
+pub fn App.rider(app: App) -> vana.ride.Rider { app.rider }
+
+@budget(max_heap_allocs: 0)
+pub fn App.kcal(app: App) -> Option<u32> {
+    app.stats.view().totals.kcal_for(app.rider)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn App.watts_per_kg_tenths(app: App, watts: Option<u16>) -> Option<u32> {
+    app.rider.watts_per_kg_tenths(watts?.to_u32())
+}
+
+priv fn profile_event(app: App, command: str) -> Option<Event> {
+    let pair = std.text.split_once(command[8..], " ") ?? return .None
+    let value = pair.after
+    let body = app.rider.encode()
+    match pair.before {
+        "FTP" | "LTHR" => {
+            let profile = app.training.profile()
+            let n = std.num.parse_u16(value) ?? return .None
+            if pair.before == "FTP" { profile.ftp_watts = n } else { profile.lthr_bpm = n }
+            return .Some(.Profile(vana.workout.Profile.new(profile.ftp_watts, profile.lthr_bpm)?))
+        },
+        "WEIGHT" => body[0] = std.num.parse_u8(value) ?? return .None,
+        "AGE" => body[1] = std.num.parse_u8(value) ?? return .None,
+        "SEX" => body[2] = match value { "M" => 1, "F" => 2, "-" => 0, _ => return .None },
+        _ => return event(command),
+    }
+    .Some(.Rider(vana.ride.Rider.decode(body)?))
+}
+
+@derive(Copy)
+priv enum Persistence { Locked, Saved, Pending, Failed }
+
+priv fn persistence(app: App, last: Option<vana.preferences.Save>) -> Persistence {
+    match last {
+        _ if app.locked || app.intent != .Clear => .Locked,
+        _ if !app.edited() => .Saved,
+        .None | .Some(.Saved) | .Some(.Unchanged) => .Pending,
+        _ => .Failed,
+    }
+}
+
+pub fn App.profile_report(app: App, source: vana.preferences.Status, last: Option<vana.preferences.Save>) -> str {
+    let profile = app.training.profile()
+    let body = app.rider.encode()
+    let sex = match app.rider.sex() { .Some(.Male) => "m", .Some(.Female) => "f", .None => "-" }
+    let stored = match source {
+        .Current => "current",
+        .Empty | .Interrupted | .ShellOnly => "missing",
+        .Foreign | .ForeignApp | .ReadError => "foreign",
+    }
+    let status = match persistence(app, last) {
+        .Locked => "locked", .Saved => "saved", .Pending => "pending", .Failed => "failed",
+    }
+    "ftp=${profile.ftp_watts} lthr=${profile.lthr_bpm} weight=${body[0]} age=${body[1]} sex=$sex stored=$stored persistence=$status"
+}

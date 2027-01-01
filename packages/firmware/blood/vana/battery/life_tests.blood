@@ -1,0 +1,114 @@
+namespace vana.battery
+
+priv fn feed(mut m: Monitor, minute: u64, percent: u8, phase: vana.ride.Phase = .Home) {
+    m.report(minute * MINUTE, .Level { percent, millivolts: .None })
+    m.tick(minute * MINUTE, phase, vana.workout.Workout.new())
+}
+
+priv fn discharge(start: u8) -> Monitor {
+    let m = Monitor.new()
+    m.report(0, .Power(7))
+    for i in 0..=6 {
+        feed(mut m, i * 8, start - i.to_u8())
+        if i < 6 { assert m.status(i * 8 * MINUTE).minutes_left.is_none() }
+    }
+    m
+}
+
+test "six falls over forty minutes establish a rate, a stale estimate lapses and charging resets it" {
+    let m = discharge(86)
+    let now = 48 * MINUTE
+    let s = m.status(now)
+    assert s.minutes_left == .Some(640) && s.fresh && !s.power_fresh
+    m.tick(now + 5000, .Home, vana.workout.Workout.new())
+    assert m.status(now + 65_000).minutes_left == .Some(640)
+    assert m.status(now + 65_001).minutes_left.is_none()
+    feed(mut m, 50, 80)
+    assert m.status(50 * MINUTE).minutes_left == .Some(640)
+    feed(mut m, 80, 80)
+    assert m.status(80 * MINUTE).minutes_left == .Some(1280)
+    m.report(81 * MINUTE, .Power(0))
+    assert m.status(81 * MINUTE).minutes_left.is_none()
+    m.report(82 * MINUTE, .Power(1))
+    feed(mut m, 82, 79)
+    assert m.status(82 * MINUTE).minutes_left.is_none()
+}
+
+test "unknown power, a short span and a long gap cannot promise battery life" {
+    let m = Monitor.new()
+    for i in 0..=8 { feed(mut m, i * 8, 90 - i.to_u8()) }
+    assert m.status(64 * MINUTE).minutes_left.is_none()
+    m.report(65 * MINUTE, .Power(1))
+    for i in 0..=6 { feed(mut m, 65 + i * 7, 82 - i.to_u8()) }
+    assert m.status(107 * MINUTE).minutes_left.is_none()
+    feed(mut m, 115, 75)
+    assert m.status(115 * MINUTE).minutes_left.is_some()
+    feed(mut m, 296, 74)
+    assert m.status(296 * MINUTE).minutes_left.is_none()
+}
+
+test "a faster recent drain wins, the last forty percent gets a discount and jumps restart learning" {
+    let m = discharge(46)
+    assert m.status(48 * MINUTE).minutes_left == .Some(320)
+    feed(mut m, 56, 39)
+    assert m.status(56 * MINUTE).minutes_left == .Some(218)
+    feed(mut m, 64, 36)
+    assert m.status(64 * MINUTE).minutes_left == .Some(143)
+    feed(mut m, 65, 15)
+    assert m.status(65 * MINUTE).minutes_left.is_none()
+}
+
+test "a flicker keeps the estimate, a sustained two-step rise starts a new discharge" {
+    let m = discharge(86)
+    feed(mut m, 49, 82)
+    feed(mut m, 50, 80)
+    feed(mut m, 51, 82)
+    feed(mut m, 52, 82)
+    assert m.status(52 * MINUTE).minutes_left == .Some(640)
+    feed(mut m, 53, 82)
+    assert m.status(53 * MINUTE).minutes_left.is_none()
+}
+
+test "a short estimate warns only after five uninterrupted recording minutes, once per ride" {
+    let m = discharge(18)
+    assert m.status(48 * MINUTE).minutes_left == .Some(67)
+    for i in 49..54 { feed(mut m, i, 12, .Recording) }
+    feed(mut m, 54, 12, .Paused)
+    for i in 55..60 {
+        feed(mut m, i, 12, .Recording)
+        assert m.status(i * MINUTE).news.is_none()
+    }
+    feed(mut m, 60, 12, .Recording)
+    assert m.status(60 * MINUTE).news == .Some(.Left { minutes: 67 })
+    assert m.status(60 * MINUTE + 2000).news.is_none()
+    for i in 61..70 {
+        feed(mut m, i, 11, .Recording)
+        assert m.status(i * MINUTE).news.is_none()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fast_drain() -> Option<u16> {
+    let m = Monitor.new()
+    m.report(0, .Power(1))
+    for i in 0..=20 { feed(mut m, i * 3, 90 - i.to_u8()) }
+    m.status(HOUR).minutes_left
+}
+
+test "thinning a fast discharge preserves its time span without heap storage" {
+    assert fast_drain() == .Some(210)
+}
+
+test "a level toast holds a due ride warning back for thirty seconds without restarting its wait" {
+    let m = discharge(18)
+    for i in 48..53 { feed(mut m, i, 12, .Recording) }
+    feed(mut m, 53, 10, .Recording)
+    let now = 53 * MINUTE
+    assert m.status(now + 3999).news == .Some(.Critical { percent: 10 })
+    assert m.status(now + 4000).news.is_none()
+    let workout = vana.workout.Workout.new()
+    m.tick(now + 29_999, .Recording, workout)
+    assert m.status(now + 29_999).news.is_none()
+    m.tick(now + 30_000, .Recording, workout)
+    assert m.status(now + 30_000).news is .Some(.Left { .. })
+}

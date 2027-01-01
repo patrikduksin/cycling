@@ -1,0 +1,54 @@
+namespace sim
+
+priv fn transfer_card() -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let image = training_card()
+    let start = image.len() / 512
+    let name = if std.sys.Env.var("BLOOD_TEST_STORE") is .Some(path) {
+        let store = read_image(path, MAX_CARD_BYTES - image.len())?
+        if store.is_empty() || store.len() % 512 != 0 { fail Bad { reason: "expected whole STORE sectors" } }
+        image.push_bytes(store)
+        "STORE"
+    } else {
+        image.resize_u8((start + PACK_DATA + 512) * 512, 0)
+        "TERRAIN"
+    }
+    let size = image.len() / 512 - start
+    for i in 0..2 {
+        let table = image.slice_mut(i * 512, (i + 1) * 512)
+        std.bytes.store_u16_le_slice(mut table, 18, 3)
+        std.bytes.store_u64_le_slice(mut table, 32, start + size)
+        let _ = std.slice.copy_bytes(mut table[128..136], name)
+        std.bytes.store_u64_le_slice(mut table, 144, start)
+        std.bytes.store_u64_le_slice(mut table, 152, size)
+        let crc = std.hash.crc32(table[..508])
+        std.bytes.store_u32_le_slice(mut table, 508, crc)
+    }
+    image
+}
+
+priv fn transfer_test() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Bad, std.sys.IoError } {
+    provide { CardImage } {
+        let card = transfer_card()?
+        Image.swap(mut card)
+        let session = vana.transfer.Session.new()
+        let input = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut input)? > 0 {
+            if !session.active() {
+                let reply = session.command(0, "VOLUME TRANSFER", true)
+                if !session.active() { fail Bad { reason: "transfer refused: ${reply.data}" } }
+            }
+            for byte in input.view_of() { session.push(0, byte) }
+            input.clear()
+            for _ in 0..vana.card.PACK_MAX_VERIFY_SECTORS.to_u64() {
+                if !session.processing() { break }
+                session.pump(0)
+            }
+            if session.processing() { fail Bad { reason: "transfer exceeded verification budget" } }
+            if !session.pending().is_empty() {
+                std.sys.Stdio.write_out(session.pending())?
+                session.sent(session.pending().len())
+            }
+        }
+        if session.active() { fail Bad { reason: "transfer ended before END" } }
+    }
+}

@@ -1,0 +1,588 @@
+namespace vana.course
+
+priv fn match_push_vertex(mut line: Vec<Vertex>, at: Point) {
+    if line.is_empty() {
+        line.push(Vertex { at, along: 0.0 })
+        return
+    }
+    let prev = line[line.len() - 1]
+    let along = prev.along + distance(prev.at, at)
+    line.push(Vertex { at, along })
+}
+
+priv fn match_polyline(corners: [(f32, f32)], spacing: f32) -> Vec<Vertex> {
+    let line: Vec<Vertex> = []
+    if corners.is_empty() { return line }
+    let first = Point { x: corners[0].0, y: corners[0].1 }
+    match_push_vertex(mut line, first)
+    for i in 1..corners.len() {
+        let a = Point { x: corners[i - 1].0, y: corners[i - 1].1 }
+        let b = Point { x: corners[i].0, y: corners[i].1 }
+        let seg = distance(a, b)
+        let steps = if spacing > 0.0 && seg > spacing {
+            (seg / spacing).ceil().to_u64()
+        } else {
+            1
+        }
+        for s in 1..=steps {
+            let t = s.to_f32() / steps.to_f32()
+            let p = Point { x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) }
+            match_push_vertex(mut line, p)
+        }
+    }
+    line
+}
+
+priv fn match_steps(corners: [(f32, f32)], step_m: f32) -> Vec<Point> {
+    let pts: Vec<Point> = []
+    if corners.is_empty() { return pts }
+    pts.push(Point { x: corners[0].0, y: corners[0].1 })
+    for i in 1..corners.len() {
+        let a = Point { x: corners[i - 1].0, y: corners[i - 1].1 }
+        let b = Point { x: corners[i].0, y: corners[i].1 }
+        let seg = distance(a, b)
+        let steps = if step_m > 0.0 && seg > step_m {
+            (seg / step_m).ceil().to_u64()
+        } else {
+            1
+        }
+        for s in 1..=steps {
+            let t = s.to_f32() / steps.to_f32()
+            pts.push(Point { x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) })
+        }
+    }
+    pts
+}
+
+priv fn match_riding_brute(line: [Vertex], p: Point, heading: u16) -> MatchRiding {
+    let riding = MatchRiding.Away
+    for end in 1..line.len() {
+        let a = line[end - 1].at
+        let b = line[end].at
+        if match_off_segment(p, a, b) >= MATCH_ON_M { continue }
+        let diff = match_heading_diff(heading, match_bearing(a, b))
+        if diff < MATCH_DEG45_LO || diff > MATCH_DEG45_HI {
+            return .Along(end)
+        }
+        if diff >= MATCH_DEG135_LO && diff < MATCH_DEG135_HI {
+            riding = .Against
+        } else if riding == .Away {
+            riding = .Across
+        }
+    }
+    riding
+}
+
+@budget(max_heap_allocs: 0)
+priv fn match_zero_alloc_ride(line: [Vertex]) {
+    let m = Matcher {}
+    let now: u64 = 1000
+    for i in 0..5 {
+        let p = Point { x: i.to_f32() * 10.0, y: 0.0 }
+        let res = match_fix(mut m, line, now, p, .Some(1024), true, .Some(5000))
+        if i < 4 {
+            assert res.is_none()
+        } else {
+            let assert .Some(hit) = res
+            assert hit.joined && !hit.arrived && hit.forward && hit.off_m < 0.01
+        }
+        now += 1000
+    }
+    now += 6000
+    let assert .Some(after_gap) = match_fix(mut m, line, now, Point { x: 180.0, y: 50.0 }, .Some(1024), true, .None)
+    assert !after_gap.joined && !after_gap.arrived && after_gap.off_m > 49.0
+    now += 1000
+    let assert .Some(done) = match_fix(mut m, line, now, Point { x: 280.0, y: 0.0 }, .Some(1024), true, .None)
+    assert done.arrived && matcher_arrived(m)
+    assert match_fix(mut m, line, now + 1000, Point { x: 290.0, y: 0.0 }, .Some(1024), true, .None).is_none()
+}
+
+test "matcher hot path allocates nothing and stays compact" {
+    assert std.mem.size_of<Matcher>() <= 64
+    assert std.mem.size_of<Match>() <= 32
+    let line = match_polyline([(0.0, 0.0), (300.0, 0.0)], 20.0)
+    match_zero_alloc_ride(line.view_of())
+}
+
+test "bearing, projection and moving thresholds match Rust follow" {
+    let o = Point { x: 0.0, y: 0.0 }
+    assert match_bearing(o, Point { x: 0.0, y: 10.0 }) == 0
+    assert match_bearing(o, Point { x: 10.0, y: 0.0 }) == 1024
+    assert match_bearing(o, Point { x: 0.0, y: -10.0 }) == 2048
+    assert match_bearing(o, Point { x: -10.0, y: 0.0 }) == 3072
+    assert match_bearing(o, o) == 0
+
+    let (p0, t0) = match_project(Point { x: 5.0, y: 5.0 }, o, o)
+    assert p0.x == 0.0 && p0.y == 0.0 && t0 == 0.0
+
+    assert !match_fix_moving(.None, .None)
+    assert !match_fix_moving(.Some(1.99), .None)
+    assert match_fix_moving(.Some(2.0), .None)
+    assert !match_fix_moving(.Some(5.0), .Some(1387))
+    assert match_fix_moving(.Some(5.0), .Some(1388))
+}
+
+test "joining requires 5 moving aligned fixes within 25 m and tracks turn around" {
+    let line = match_polyline([(0.0, 0.0), (1000.0, 0.0)], 10.0)
+    let v = line.view_of()
+    let m = Matcher {}
+    assert matcher_last_fix_ms(m).is_none()
+
+    for i in 0..6 {
+        assert match_fix(mut m, v, (i + 1) * 1000, Point { x: i.to_f32() * 10.0, y: 25.0 }, .Some(1024), true, .None).is_none()
+    }
+    assert matcher_joining(m) && matcher_last_fix_ms(m) == .Some(6000)
+    for i in 0..6 {
+        assert match_fix(mut m, v, 7000 + i * 1000, Point { x: i.to_f32() * 10.0, y: 0.0 }, .Some(1024 + 512), true, .None).is_none()
+    }
+    assert matcher_joining(m)
+
+    let now: u64 = 20000
+    for i in 0..4 {
+        assert match_fix(mut m, v, now, Point { x: 100.0 + i.to_f32() * 10.0, y: 24.9 }, .Some(1024 + 511), true, .None).is_none()
+        now += 1000
+    }
+    assert match_fix(mut m, v, now, Point { x: 140.0, y: 0.0 }, .None, true, .None).is_none()
+    now += 1000
+    for i in 0..4 {
+        assert match_fix(mut m, v, now, Point { x: 150.0 + i.to_f32() * 10.0, y: 0.0 }, .Some(1024 - 511), true, .None).is_none()
+        now += 1000
+    }
+    assert match_fix(mut m, v, now, Point { x: 180.0, y: 0.0 }, .None, false, .None).is_none()
+    now += 1000
+    let assert .Some(joined) = match_fix(mut m, v, now, Point { x: 190.0, y: 0.0 }, .Some(1024), true, .None)
+    assert joined.joined && !joined.arrived && joined.forward
+    assert (joined.point.along - 190.0).abs() < 0.1
+    assert matcher_following(m) && !matcher_turn_around(m, now)
+    let assert .Some(second) = match_fix(mut m, v, now + 1000, Point { x: 200.0, y: 0.0 }, .Some(1024), true, .None)
+    assert !second.joined && !second.arrived && second.forward
+}
+
+test "riding against while moving raises turn around and clears on away, stale or join" {
+    let line = match_polyline([(0.0, 0.0), (1000.0, 0.0)], 10.0)
+    let v = line.view_of()
+    let m = Matcher {}
+
+    assert match_fix(mut m, v, 1000, Point { x: 600.0, y: 2.0 }, .Some(3072), true, .None).is_none()
+    assert matcher_against_fixes(m) == 0 && !matcher_turn_around(m, 1000)
+
+    assert match_fix(mut m, v, 2000, Point { x: 590.0, y: 2.0 }, .Some(3072), true, .Some(1000)).is_none()
+    assert match_fix(mut m, v, 3000, Point { x: 589.0, y: 2.0 }, .Some(3072), true, .None).is_none()
+    assert matcher_against_fixes(m) == 0
+
+    assert match_fix(mut m, v, 4000, Point { x: 580.0, y: 2.0 }, .Some(3072), true, .Some(2000)).is_none()
+    assert matcher_against_fixes(m) == 1 && !matcher_turn_around(m, 4000)
+    assert match_fix(mut m, v, 5000, Point { x: 570.0, y: 2.0 }, .Some(3072), true, .None).is_none()
+    assert matcher_against_fixes(m) == 2 && !matcher_turn_around(m, 5000)
+    assert match_fix(mut m, v, 6000, Point { x: 560.0, y: 2.0 }, .Some(3072), true, .None).is_none()
+    assert matcher_against_fixes(m) == 3 && matcher_turn_around(m, 6000)
+
+    assert match_fix(mut m, v, 7000, Point { x: 560.0, y: 2.0 }, .Some(3072), false, .None).is_none()
+    assert matcher_turn_around(m, 7000)
+    assert match_fix(mut m, v, 8000, Point { x: 560.0, y: 2.0 }, .None, true, .None).is_none()
+    assert matcher_turn_around(m, 8000)
+    assert match_fix(mut m, v, 9000, Point { x: 560.0, y: 10.0 }, .Some(0), true, .None).is_none()
+    assert matcher_turn_around(m, 9000)
+
+    assert matcher_turn_around(m, 14000)
+    assert !matcher_turn_around(m, 14001)
+
+    assert match_fix(mut m, v, 15000, Point { x: 560.0, y: 40.0 }, .Some(3072), true, .None).is_none()
+    assert matcher_against_fixes(m) == 0 && !matcher_turn_around(m, 15000)
+}
+
+test "explicit start follows immediately from anywhere on the course without joining" {
+    let demo = Course.demo()
+    let line = demo.line.view_of()
+    let m = Matcher {}
+    start_matching(mut m)
+    assert matcher_following(m) && !matcher_joining(m)
+
+    let assert .Some(a) = match_fix(mut m, line, 10, Point { x: 0.0, y: 100.0 }, .None, true, .None)
+    assert !a.joined && !a.arrived && !a.forward && a.end == 1
+    assert (a.point.along - 100.0).abs() < 0.5 && a.off_m < 0.5
+
+    let assert .Some(b) = match_fix(mut m, line, 20, Point { x: 100.0, y: 200.0 }, .Some(1024), true, .None)
+    assert !b.joined && !b.arrived && b.forward && b.end == 2
+    assert (b.point.along - 300.0).abs() < 1.0
+
+    let assert .Some(c) = match_fix(mut m, line, 30, Point { x: 300.0, y: 300.0 }, .Some(0), true, .None)
+    assert !c.arrived && c.forward && c.end == 3
+    assert (c.point.along - 600.0).abs() < 1.0
+
+    let assert .Some(d) = match_fix(mut m, line, 40, Point { x: 300.0, y: 378.0 }, .Some(0), true, .None)
+    assert d.arrived && !d.joined && matcher_arrived(m) && !matcher_following(m)
+    assert match_fix(mut m, line, 50, Point { x: 300.0, y: 390.0 }, .Some(0), true, .None).is_none()
+
+    reset_matcher(mut m)
+    assert matcher_joining(m) && !matcher_arrived(m)
+}
+
+test "out and back stays on the ridden leg and arrives cleanly at finish" {
+    let line = match_polyline([(0.0, 0.0), (0.0, 2500.0), (4.0, 2500.0), (4.0, 0.0)], 10.0)
+    let v = line.view_of()
+    let m = Matcher {}
+    let now: u64 = 0
+    let joined_count: u64 = 0
+    let arrived_count: u64 = 0
+    let last_along: f32 = 0.0
+
+    let out = match_steps([(0.0, 0.0), (0.0, 2500.0)], 7.0)
+    for i in 0..out.len() {
+        now += 1000
+        let h: Option<u16> = if i > 0 { .Some(match_bearing(out[i - 1], out[i])) } else { .None }
+        if match_fix(mut m, v, now, out[i], h, true, .Some(7000)) is .Some(hit) {
+            if hit.joined { joined_count += 1 }
+            if hit.arrived { arrived_count += 1 }
+            assert hit.point.along + 30.0 >= last_along
+            assert hit.point.along <= 2505.0
+            last_along = hit.point.along
+        }
+    }
+    assert joined_count == 1 && arrived_count == 0
+
+    let back = match_steps([(4.0, 2500.0), (4.0, 0.0)], 7.0)
+    for i in 0..back.len() {
+        now += 1000
+        let h: Option<u16> = if i > 0 { .Some(match_bearing(back[i - 1], back[i])) } else { .Some(2048) }
+        if match_fix(mut m, v, now, back[i], h, true, .Some(7000)) is .Some(hit) {
+            if hit.joined { joined_count += 1 }
+            if hit.arrived { arrived_count += 1 }
+            assert hit.point.along + 30.0 >= last_along
+            last_along = hit.point.along
+        }
+    }
+    assert joined_count == 1 && arrived_count == 1 && matcher_arrived(m)
+}
+
+test "figure of eight stays on the current pass and gaps respect 500 m reach" {
+    let line = match_polyline([
+        (0.0, 0.0), (0.0, 400.0), (-80.0, 400.0), (-80.0, 320.0), (2.0, 320.0), (2.0, 400.0), (400.0, 400.0),
+    ], 10.0)
+    let v = line.view_of()
+    let m = Matcher {}
+    let now: u64 = 0
+    let pts = match_steps([
+        (0.0, 0.0), (0.0, 400.0), (-80.0, 400.0), (-80.0, 320.0), (2.0, 320.0), (2.0, 400.0), (400.0, 400.0),
+    ], 7.0)
+    let prev_along: f32 = 0.0
+    let arrived = false
+    for i in 0..pts.len() {
+        now += 1000
+        let h: Option<u16> = if i > 0 { .Some(match_bearing(pts[i - 1], pts[i])) } else { .None }
+        if match_fix(mut m, v, now, pts[i], h, true, .Some(7000)) is .Some(hit) {
+            assert hit.point.along + 25.0 >= prev_along
+            assert hit.off_m <= 25.0
+            prev_along = hit.point.along
+            if hit.arrived { arrived = true }
+        }
+    }
+    assert arrived
+
+    let ob = match_polyline([(0.0, 0.0), (0.0, 600.0), (400.0, 600.0), (400.0, 608.0), (8.0, 608.0), (8.0, 0.0)], 10.0)
+    let obv = ob.view_of()
+    let mg = Matcher {}
+    start_matching(mut mg)
+    let assert .Some(first) = match_fix(mut mg, obv, 1000, Point { x: 0.0, y: 100.0 }, .Some(0), true, .None)
+    assert (first.point.along - 100.0).abs() < 1.0
+    let assert .Some(after_time_gap) = match_fix(mut mg, obv, 8000, Point { x: 4.0, y: 250.0 }, .Some(0), true, .None)
+    assert (after_time_gap.point.along - 250.0).abs() < 2.0
+}
+
+test "off course hysteresis searches whole course and forward reflects heading" {
+    let line = match_polyline([(0.0, 0.0), (0.0, 1000.0)], 5.0)
+    let v = line.view_of()
+    let m = Matcher {}
+    start_matching(mut m)
+
+    let assert .Some(s0) = match_fix(mut m, v, 1000, Point { x: 0.0, y: 5.0 }, .Some(0), true, .None)
+    assert s0.forward && s0.end == 1
+
+    let assert .Some(s1) = match_fix(mut m, v, 2000, Point { x: 45.0, y: 400.0 }, .Some(1024), true, .None)
+    assert (s1.point.along - 400.0).abs() < 1.0 && (s1.off_m - 45.0).abs() < 0.5
+    assert !s1.forward
+
+    let assert .Some(s2) = match_fix(mut m, v, 3000, Point { x: 30.0, y: 800.0 }, .Some(1023), true, .None)
+    assert (s2.point.along - 800.0).abs() < 1.0 && s2.forward
+
+    let assert .Some(too_far_off) = match_fix(mut m, v, 4000, Point { x: 26.0, y: 985.0 }, .Some(0), true, .None)
+    assert !too_far_off.arrived
+    let assert .Some(too_early) = match_fix(mut m, v, 5000, Point { x: 0.0, y: 970.0 }, .Some(0), true, .None)
+    assert !too_early.arrived
+    let assert .Some(fin) = match_fix(mut m, v, 6000, Point { x: 25.0, y: 971.0 }, .Some(0), true, .None)
+    assert fin.arrived && matcher_arrived(m)
+}
+
+test "joining near the finish reports both joined and arrived on the same fix" {
+    let line = match_polyline([(0.0, 0.0), (100.0, 0.0)], 10.0)
+    let v = line.view_of()
+    let m = Matcher {}
+    for i in 0..4 {
+        assert match_fix(mut m, v, (i + 1) * 1000, Point { x: 60.0 + i.to_f32() * 4.0, y: 0.0 }, .Some(1024), true, .None).is_none()
+    }
+    let assert .Some(hit) = match_fix(mut m, v, 5000, Point { x: 76.0, y: 0.0 }, .Some(1024), true, .None)
+    assert hit.joined && hit.arrived && matcher_arrived(m)
+    assert match_fix(mut m, v[..1], 6000, Point { x: 76.0, y: 0.0 }, .Some(1024), true, .None).is_none()
+}
+
+test "box pruned riding agrees with brute force across offset and self-crossing lines" {
+    let courses: Vec<Vec<Vertex>> = [
+        match_polyline([(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)], 10.0),
+        match_polyline([(200000.0, -150000.0), (200200.0, -150000.0), (200200.0, -149996.0), (200000.0, -149996.0)], 10.0),
+        match_polyline([(-5000.0, 5000.0), (-5000.0, 5200.0), (-4900.0, 5200.0), (-4900.0, 5100.0), (-5100.0, 5100.0)], 10.0),
+    ]
+    let headings: [u16; 8] = [0, 511, 512, 1024, 1536, 1537, 2048, 3585]
+    let offsets: [(f32, f32); 6] = [(0.0, 0.0), (12.0, 12.0), (24.5, 0.0), (25.5, 0.0), (-20.0, 15.0), (80.0, -80.0)]
+    let compared: u64 = 0
+    for c in courses {
+        let v = c.view_of()
+        let step: u64 = std.num.max(v.len() / 8, 1)
+        let idx: u64 = 0
+        while idx < v.len() {
+            let base = v[idx].at
+            for off in offsets {
+                let p = Point { x: base.x + off.0, y: base.y + off.1 }
+                for h in headings {
+                    assert match_riding(v, p, h) == match_riding_brute(v, p, h)
+                    compared += 1
+                }
+            }
+            idx += step
+        }
+    }
+    assert compared > 0
+}
+
+test "slipping against current leg switches to forward pass within jump reach" {
+    let line = match_polyline([(0.0, 0.0), (0.0, 300.0), (10.0, 300.0), (10.0, 0.0)], 20.0)
+    let v = line.view_of()
+    let m = Matcher {}
+    start_matching(mut m)
+
+    let assert .Some(on_out) = match_fix(mut m, v, 1000, Point { x: 0.0, y: 200.0 }, .Some(0), true, .Some(5000))
+    assert (on_out.point.along - 200.0).abs() < 0.5 && on_out.forward
+
+    let assert .Some(switched) = match_fix(mut m, v, 2000, Point { x: 2.0, y: 180.0 }, .Some(2048), true, .Some(5000))
+    assert (switched.point.along - 430.0).abs() < 1.0
+    assert (switched.off_m - 8.0).abs() < 0.5
+    assert switched.forward && !switched.arrived
+}
+
+@budget(max_heap_allocs: 0)
+priv fn match_max_points_step(line: [Vertex]) {
+    let m = Matcher {}
+    start_matching(mut m)
+    let assert .Some(a) = match_fix(mut m, line, 1000, Point { x: 100.0, y: 0.0 }, .Some(1024), true, .Some(7000))
+    assert (a.point.along - 100.0).abs() < 0.5 && a.end == 20
+    let assert .Some(b) = match_fix(mut m, line, 2000, Point { x: 110.0, y: 0.0 }, .Some(1024), true, .Some(7000))
+    assert (b.point.along - 110.0).abs() < 0.5 && b.end == 22
+}
+
+test "2048-vertex course matches cleanly without allocating" {
+    let line: Vec<Vertex> = []
+    line.reserve(2048)
+    for i in 0..2048 {
+        let x = i.to_f32() * 5.0
+        line.push(Vertex { at: Point { x, y: 0.0 }, along: x })
+    }
+    assert line.len() == 2048
+    match_max_points_step(line.view_of())
+}
+
+@derive(Copy, Eq, Hash)
+priv enum MatchModelTag { Joining, Starting, Following, Arrived, Stopped }
+
+@derive(Copy, Eq, Hash)
+priv struct MatchModelState {
+    priv tag: MatchModelTag = .Joining,
+    priv fixes: u8 = 0,
+    priv against_fixes: u8 = 0,
+    priv has_fix: bool = false,
+    priv stale: bool = false,
+    priv whole: bool = false,
+    priv broken: bool = false,
+}
+
+@derive(Copy, Eq, Show)
+priv enum MatchModelInput {
+    Along,
+    AgainstMoving,
+    AgainstStill,
+    Across,
+    Away,
+    NoHeading,
+    Unmoved,
+    OffCourse,
+    Rejoin,
+    Finish,
+    Gap,
+    Start,
+    Reset,
+}
+
+@derive(Copy)
+priv enum MatchModelMutant { None, EmitAfterArrived }
+
+@derive(Copy)
+priv struct MatchModel {
+    priv mutant: MatchModelMutant = .None,
+}
+
+impl verify.Named<MatchModelInput> for MatchModel {
+    fn action_name(_m: Self, input: MatchModelInput) -> str { "$input" }
+}
+
+priv fn match_model_line() -> [Vertex; 2] {
+    [
+        Vertex { at: Point { x: 0.0, y: 0.0 }, along: 0.0 },
+        Vertex { at: Point { x: 200.0, y: 0.0 }, along: 200.0 },
+    ]
+}
+
+priv fn match_model_reconstruct(s: MatchModelState) -> Matcher {
+    let phase: MatchPhase = match s.tag {
+        .Joining => .Joining(MatchJoining { fixes: s.fixes, against_fixes: s.against_fixes }),
+        .Starting => .Starting,
+        .Following => .Following(MatchFollowing {
+            segment: 1,
+            matched_fix: if s.stale { .None } else { .Some(Point { x: 50.0, y: 0.0 }) },
+            along_m: 50.0,
+            furthest_along_m: 50.0,
+            search_whole_course: s.whole,
+        }),
+        .Arrived => .Arrived,
+        .Stopped => .Stopped,
+    }
+    Matcher {
+        phase,
+        last_fix: if s.has_fix { .Some(Point { x: 50.0, y: 0.0 }) } else { .None },
+        last_fix_ms: 10000,
+    }
+}
+
+priv fn match_model_tag(m: Matcher) -> MatchModelTag {
+    match m.phase {
+        .Joining(_) => .Joining,
+        .Starting => .Starting,
+        .Following(_) => .Following,
+        .Arrived => .Arrived,
+        .Stopped => .Stopped,
+    }
+}
+
+impl verify.Model<MatchModelState, MatchModelInput> for MatchModel {
+    fn init(_m: Self, mut out: Vec<MatchModelState>) {
+        out.push(MatchModelState {})
+        out.push(MatchModelState { tag: .Stopped })
+    }
+
+    fn actions(_m: Self, _s: MatchModelState, mut out: Vec<MatchModelInput>) {
+        let all: [MatchModelInput; 13] = [
+            .Along, .AgainstMoving, .AgainstStill, .Across, .Away,
+            .NoHeading, .Unmoved, .OffCourse, .Rejoin, .Finish, .Gap, .Start, .Reset,
+        ]
+        for a in all { out.push(a) }
+    }
+
+    fn step(model: Self, s: MatchModelState, input: MatchModelInput) -> Option<MatchModelState> {
+        let m = match_model_reconstruct(s)
+        let line = match_model_line()
+        let before = s.tag
+        if input == .Start {
+            start_matching(mut m)
+            return .Some(MatchModelState {
+                tag: match_model_tag(m),
+                broken: !matcher_following(m) || matcher_turn_around(m, 11000),
+            })
+        }
+        if input == .Reset {
+            reset_matcher(mut m)
+            return .Some(MatchModelState {
+                tag: match_model_tag(m),
+                broken: !matcher_joining(m) || matcher_turn_around(m, 11000),
+            })
+        }
+        let now: u64 = if input == .Gap { 16000 } else { 11000 }
+        let (here, heading, moved, speed): (Point, Option<u16>, bool, Option<u32>) = match input {
+            .Along => (Point { x: 60.0, y: 0.0 }, .Some(1024), true, .Some(5000)),
+            .AgainstMoving => (Point { x: 60.0, y: 0.0 }, .Some(3072), true, .Some(5000)),
+            .AgainstStill => (Point { x: 50.5, y: 0.0 }, .Some(3072), true, .Some(500)),
+            .Across => (Point { x: 60.0, y: 0.0 }, .Some(0), true, .Some(5000)),
+            .Away => (Point { x: 60.0, y: 40.0 }, .Some(3072), true, .Some(5000)),
+            .NoHeading => (Point { x: 60.0, y: 0.0 }, .None, true, .Some(5000)),
+            .Unmoved => (Point { x: 50.0, y: 0.0 }, .Some(3072), false, .None),
+            .OffCourse => (Point { x: 60.0, y: 50.0 }, .Some(1024), true, .Some(5000)),
+            .Rejoin => (Point { x: 60.0, y: 10.0 }, .Some(1024), true, .Some(5000)),
+            .Finish => (Point { x: 185.0, y: 0.0 }, .Some(1024), true, .Some(5000)),
+            .Gap => (Point { x: 60.0, y: 0.0 }, .Some(1024), true, .Some(5000)),
+            .Start | .Reset => (Point { x: 60.0, y: 0.0 }, .None, false, .None),
+        }
+        let res = match_fix(mut m, line, now, here, heading, moved, speed)
+        if model.mutant is .EmitAfterArrived && before == .Arrived {
+            res = .Some(Match {})
+        }
+        let after = match_model_tag(m)
+        let ok = match res {
+            .None => after == .Joining || before == .Arrived || (before == .Stopped && after == .Stopped),
+            .Some(hit) => {
+                let joined_ok = hit.joined == (before == .Joining)
+                let arrived_ok = hit.arrived == (after == .Arrived)
+                let active = before != .Arrived && before != .Stopped
+                let end_ok = hit.end >= 1 && hit.end < line.len()
+                joined_ok && arrived_ok && active && end_ok
+            }
+        }
+        let ta_ok = if after == .Joining {
+            matcher_turn_around(m, now) == (matcher_against_fixes(m) >= MATCH_TURN_AROUND_FIXES)
+        } else {
+            !matcher_turn_around(m, now)
+        }
+        let (fixes, against_fixes, whole): (u8, u8, bool) = match m.phase {
+            .Joining(j) => (
+                std.num.min(j.fixes, MATCH_JOIN_FIXES),
+                std.num.min(j.against_fixes, MATCH_TURN_AROUND_FIXES),
+                false,
+            ),
+            .Following(f) => (0, 0, f.search_whole_course),
+            .Starting | .Stopped | .Arrived => (0, 0, false),
+        }
+        .Some(MatchModelState {
+            tag: after,
+            fixes,
+            against_fixes,
+            has_fix: m.last_fix.is_some(),
+            stale: input == .Gap && after == .Following,
+            whole,
+            broken: !ok || !ta_ok,
+        })
+    }
+
+    fn check(_m: Self, s: MatchModelState, mut broken: Vec<verify.FailureId>) {
+        if s.broken {
+            broken.push(verify.FailureId.invariant("matcher", .Custom("illegal matcher transition")))
+        }
+    }
+}
+
+test "matcher state transitions satisfy safety invariants across all reachable phases" {
+    let spec = verify.spec<MatchModel, MatchModelState, MatchModelInput>(MatchModel {})
+    let graph = spec.try_explore(.{ deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted()
+    let tags = Set.new<MatchModelTag>()
+    for i in 0..graph.space.states_len() {
+        let assert .Some(st) = graph.space.get_cloned(i)
+        tags.insert(st.tag)
+    }
+    assert tags.len() == 5
+}
+
+test "emitting a match after arrival yields a concrete counterexample" {
+    let mutant = verify.spec<MatchModel, MatchModelState, MatchModelInput>(
+        MatchModel { mutant: .EmitAfterArrived },
+    )
+    let graph = mutant.try_explore(.{ deadlock: true })
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = graph.verdict
+    assert id.op == "matcher" && id.kind == .Custom("illegal matcher transition")
+    assert steps.len() > 0
+}

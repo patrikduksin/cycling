@@ -1,0 +1,253 @@
+namespace vana.app
+
+@derive(Copy, Eq, Hash)
+priv enum CueInput { Act, Back, Tick, Toggle, Alarm }
+
+@derive(Copy, Eq, Hash)
+priv struct CueHistory {
+    steps: [CueInput; 5] = [.Tick; 5],
+    count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct CueModel { skip_muted: bool = false }
+
+impl verify.Model<CueHistory, CueInput> for CueModel {
+    fn init(_m: Self, mut out: Vec<CueHistory>) { out.push(.{}) }
+
+    fn actions(_m: Self, h: CueHistory, mut out: Vec<CueInput>) {
+        if h.count == h.steps.len() { return }
+        out.push(.Act)
+        out.push(.Back)
+        out.push(.Tick)
+        out.push(.Toggle)
+        out.push(.Alarm)
+    }
+
+    fn step(_m: Self, h: CueHistory, input: CueInput) -> Option<CueHistory> {
+        let next = h
+        next.steps[h.count] = input
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: CueHistory, mut broken: Vec<verify.FailureId>) {
+        provide { Ram(16), Storage.Ram } {
+            if !(plays_marks(h, m.skip_muted) ?? false) {
+                broken.push(verify.FailureId.invariant("cues", .Custom("unexpected ride note")))
+            }
+        }
+    }
+}
+
+priv fn plays_marks(h: CueHistory, skip_muted: bool) -> bool needs { Storage } fails { MediaError } {
+    let app = App.empty()
+    let cues = Cues.new()
+    let player = vana.sound.Player.new()
+    let enabled = true
+    let notes: Vec<u8> = []
+    let free_at: u64 = 0
+    for i in 0..h.count {
+        let now = i * 250
+        let event: Event = match h.steps[i] {
+            .Act => .Button(.Act),
+            .Back => .Button(.Back),
+            .Tick | .Alarm => .Tick,
+            .Toggle => {
+                enabled = !enabled
+                .Sounds(enabled)
+            },
+        }
+        let mark = app.pass(now, event)?
+        let held = !notes.is_empty() && notes[0] == 22
+        if h.steps[i] == .Alarm {
+            notes = [22]
+        } else if !enabled && !held {
+            notes.clear()
+        } else if !held && mark is .Some(change) {
+            match change {
+                .Start => notes = [0, 10],
+                .Pause => notes = [10, 0],
+                .Resume => notes = [10],
+                .Lap => notes = [0],
+                .Finish => notes = [21, 0, 10],
+                .Sample => {},
+            }
+        }
+        if enabled || !skip_muted { cues.observe(mut app, mut player, now) }
+        if h.steps[i] == .Alarm {
+            schedule(mut cues, .Some(.Radar(.Appeared)), .None, { _ => false }, mut player, now, true, enabled)
+        }
+        let command = player.poll(now)
+        if notes.is_empty() || now < free_at {
+            if command.is_some() { return false }
+        } else {
+            let .Some(.Play(note)) = command else { return false }
+            if note.id != notes[0] { return false }
+            notes = notes.slice(1, notes.len())
+            free_at = now + (if note.id == 22 { 700 } else { 500 })
+            player.submitted(.Play(note), now, true)
+        }
+    }
+    true
+}
+
+test "a pending traffic alarm survives muting and other ride cues under the buzzer guard" {
+    let graph = verify.spec<CueModel, CueHistory, CueInput>(CueModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 3906
+    let broken = verify.spec<CueModel, CueHistory, CueInput>(CueModel { skip_muted: true }).try_explore(.{})
+    verify.breaks("skipped observation while muted", broken.verdict,
+        op: .Some("cues"), kind: .Some(.Custom("unexpected ride note"))).assert_caught()
+}
+
+@derive(Copy, Eq, Hash)
+priv enum NavStep { Off, Turn, Lap, Alarm, Mute, Drop, Busy }
+
+@derive(Copy, Eq, Hash)
+priv struct NavHistory {
+    steps: [NavStep; 4] = [.Off; 4],
+    count: u64 = 0,
+}
+
+@derive(Copy, Eq)
+priv enum ActiveKind { None, Alarm, Ride, Nav(NavCue) }
+
+@derive(Copy)
+priv struct NavQueueModel { ignore_due: bool = false }
+
+impl verify.Model<NavHistory, NavStep> for NavQueueModel {
+    fn init(_m: Self, mut out: Vec<NavHistory>) { out.push(.{}) }
+
+    fn actions(_m: Self, h: NavHistory, mut out: Vec<NavStep>) {
+        if h.count == h.steps.len() { return }
+        let choices: [NavStep; 7] = [.Off, .Turn, .Lap, .Alarm, .Mute, .Drop, .Busy]
+        for choice in choices { out.push(choice) }
+    }
+
+    fn step(_m: Self, h: NavHistory, input: NavStep) -> Option<NavHistory> {
+        let next = h
+        next.steps[h.count] = input
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: NavHistory, mut broken: Vec<verify.FailureId>) {
+        if !matches_nav_queue(h, m.ignore_due) {
+            broken.push(verify.FailureId.invariant("nav_cues", .Custom("unexpected nav note")))
+        }
+    }
+}
+
+priv fn model_notes(cue: Cue) -> Vec<u8> {
+    match cue {
+        .Radar(.Appeared) => [22],
+        .Lap => [0],
+        .Nav(.OffCourse) => [10, 21],
+        .Nav(.TurnNow) => [10],
+        _ => [],
+    }
+}
+
+priv fn matches_nav_queue(h: NavHistory, ignore_due: bool) -> bool {
+    let cues = Cues.new()
+    let player = vana.sound.Player.new()
+    let enabled = true
+    let due = true
+    let notes: Vec<u8> = []
+    let kind = ActiveKind.None
+    let heard = false
+    let waiting: [bool; 5] = [false; 5]
+    let free_at: u64 = 0
+    let due_at: u64 = 0
+    for step in 0u64..18 {
+        let now = step * 250
+        let change: Option<Cue> = .None
+        let nav_event: Option<vana.course.NavEvent> = .None
+        let busy = false
+        if step < h.count {
+            match h.steps[step] {
+                .Off => nav_event = .Some(.OffCourse),
+                .Turn => nav_event = .Some(.TurnNow),
+                .Lap => change = .Some(.Lap),
+                .Alarm => change = .Some(.Radar(.Appeared)),
+                .Mute => enabled = !enabled,
+                .Drop => due = false,
+                .Busy => busy = true,
+            }
+        }
+        if notes.is_empty() {
+            kind = .None
+            heard = false
+        }
+        if !enabled {
+            waiting = [false; 5]
+        } else if nav_event is .Some(event) {
+            waiting[nav_slot(nav_from_event(event))] = true
+        }
+        let alarm = change is .Some(.Radar(_))
+        if alarm || kind != .Alarm {
+            if !enabled && !alarm {
+                notes.clear()
+                kind = .None
+                heard = false
+            } else if change is .Some(cue) {
+                if enabled && kind is .Nav(nav) { waiting[nav_slot(nav)] = true }
+                notes = model_notes(cue)
+                kind = if alarm { .Alarm } else { .Ride }
+                heard = false
+                due_at = now
+            } else {
+                if kind is .Nav(_) && !heard && !due {
+                    notes.clear()
+                    kind = .None
+                }
+                if notes.is_empty() && now >= free_at {
+                    for nav in NAV_URGENCY {
+                        let slot = nav_slot(nav)
+                        if !waiting[slot] { continue }
+                        waiting[slot] = false
+                        if due {
+                            notes = model_notes(.Nav(nav))
+                            kind = .Nav(nav)
+                            heard = false
+                            due_at = now
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        let check_due = if ignore_due { true } else { due }
+        schedule(mut cues, change, nav_event, { _ => check_due }, mut player, now, true, enabled)
+        if busy { continue }
+        if !notes.is_empty() && now > due_at.saturating_add(1000) {
+            notes.clear()
+            kind = .None
+            heard = false
+        }
+        let command = player.poll(now)
+        if notes.is_empty() || now < free_at {
+            if command.is_some() { return false }
+        } else {
+            let .Some(.Play(note)) = command else { return false }
+            if note.id != notes[0] { return false }
+            notes = notes.slice(1, notes.len())
+            heard = true
+            let guard: u64 = if note.id == 22 { 700 } else { 500 }
+            free_at = now + guard
+            due_at = now + guard
+            player.submitted(.Play(note), now, true)
+        }
+    }
+    true
+}
+
+test "navigation queue interleavings match urgency, interruption, muting and expiry under the buzzer guard" {
+    let graph = verify.spec<NavQueueModel, NavHistory, NavStep>(NavQueueModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 2801
+    let broken = verify.spec<NavQueueModel, NavHistory, NavStep>(NavQueueModel { ignore_due: true }).try_explore(.{})
+    verify.breaks("ignored still_due lets stale navigation cue sound", broken.verdict,
+        op: .Some("nav_cues"), kind: .Some(.Custom("unexpected nav note"))).assert_caught()
+}

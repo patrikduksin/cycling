@@ -1,0 +1,209 @@
+namespace vana.card
+
+priv fn file_disk(fault: FileFault) -> std.sync.Mutex<Disk> {
+    let disk = Disk {}
+    provide { Files(fault) } {
+        for i in 0..100 {
+            let b: [u8; 512] = [0; 512]
+            let assert .Ok(_) = try Blocks.read(i.to_u32(), mut b)
+            disk.sectors.push(b)
+        }
+    }
+    std.sync.Mutex.new(move disk)
+}
+
+priv layer FileMedia(fault: FileFault): Blocks, Write, Probe {
+    let state: std.sync.Mutex<Disk> = file_disk(fault)
+    fn sectors() -> u32 { 100 }
+    fn read(sector: u32, mut out: [u8]) fails { Error } {
+        assert sector < 100 && out.len() == 512
+        state.with({ mut disk =>
+            for i in 0..512 { out[i] = disk.sectors[sector.to_u64()][i] }
+            if disk.mismatch {
+                out[0] ^= 1
+                disk.mismatch = false
+            }
+        })
+    }
+    fn write(sector: u32, data: [u8]) fails { Error } {
+        assert data.len() == 512 && sector < 100
+        assert (sector >= 2 && sector <= 18) || (sector >= 34 && sector <= 50) || sector >= 66
+        let cut = state.with({ mut disk =>
+            disk.writes += 1
+            let hit: Cut = if disk.writes == disk.at { disk.fault } else { .Clean }
+            disk.mismatch = hit == .BadReadback
+            let n: u64 = if hit == .Cancel { 0 } else if hit == .Torn { 48 } else { 512 }
+            for i in 0..n { disk.sectors[sector.to_u64()][i] = data[i] }
+            hit
+        })
+        if cut != .Clean && cut != .BadReadback { fail .Io }
+    }
+    fn interrupt(after: u32, cut: Cut) {
+        state.with({ mut disk =>
+            disk.at = disk.writes + after + 1
+            disk.fault = cut
+        })
+    }
+    fn writes() -> u32 { state.with({ mut disk => disk.writes }) }
+    fn damage(sector: u32) { state.with({ mut disk => disk.sectors[sector.to_u64()][17] ^= 1 }) }
+}
+
+priv fn put_file(name: [u8], data: [u8]) -> FileEntry needs { Blocks, Write } fails { FileError } {
+    let w = file_begin(name, data.len().to_u32())?
+    w.write(data)?
+    FileWriter.commit(move w, std.hash.crc32(data))?
+}
+
+test "FILES streams a replacement, preserves sparse slots and reads across sector boundaries" {
+    provide { FileMedia(.{}) } {
+        let assert .Ok(old) = try file_directory()
+        assert old.id == 1 && old.generation == 2 && old.data == 34 && old.entries.len() == 3
+        let assert .Err(.Full) = try file_begin(b"course.dat", 1)
+        let assert .Ok(_) = try file_delete(b"course.dat")
+        let assert .Err(.NotFound) = try file_delete(b"course.dat")
+        let assert .Ok(sparse) = try file_directory()
+        assert sparse.entries.len() == 2 && sparse.entries[0].slot == 1 && sparse.entries[1].slot == 2
+        let assert .Ok(w) = try file_begin(b"workouts/today.vw", 515)
+        let data: [u8; 515] = [99; 515]
+        data[512] = 100
+        let assert .Ok(_) = try w.write(data[..512])
+        assert w.written() == 512
+        let assert .Ok(_) = try w.write(data[512..])
+        let assert .Ok(.Some(before)) = try read_kept("workouts/today.vw", 2)
+        assert before.view_of() == b"VW"
+        let crc = std.hash.crc32(data)
+        let assert .Ok(entry) = try FileWriter.commit(move w, crc)
+        let assert .Ok(stat) = try file_stat(b"workouts/today.vw")
+        assert entry == stat && stat.slot == 1 && stat.length == 515 && stat.revision == 4 && stat.crc == crc
+        let buf: [u8; 9] = [42; 9]
+        let assert .Ok((n, checksum)) = try file_read(b"workouts/today.vw", 510, mut buf)
+        assert n == 5 && checksum == crc && buf[..5] == data[510..] && buf[5] == 42
+        let assert .Ok((0, _)) = try file_read(b"workouts/today.vw", 515, mut buf)
+        let assert .Err(.Range) = try file_read(b"workouts/today.vw", std.u64.MAX, mut buf)
+        let assert .Ok(empty) = try put_file(b"new", b"")
+        assert empty.slot == 0 && empty.length == 0 && empty.crc == 0 && empty.revision == 5
+        let assert .Ok(.Some(after)) = try read_kept("workouts/today.vw", 515)
+        assert after.view_of() == data[..]
+
+        let b: [u8; 512] = [0; 512]
+        for (at, seal) in [(2u32, 0x8a57c539u32), (34, 0x4c15d789)] {
+            let assert .Ok(_) = try Blocks.read(at, mut b)
+            assert sealed(b) && std.bytes.load_u32_le(b, 508) == seal
+        }
+        for (at, sum) in [(3u32, 0x8c19a7b9u32), (35, 0x7d4704f4), (66, 0x9bce175f), (67, 0xcb5bc03b)] {
+            let assert .Ok(_) = try Blocks.read(at, mut b)
+            assert std.hash.crc32(b) == sum
+        }
+    }
+}
+
+test "FILES fills the last slot, replaces in place and reuses the first hole" {
+    provide { FileMedia(.{ second: 3 }) } {
+        for i in 0..128 {
+            let assert .Ok(entry) = try put_file(std.bytes.of_str("file-$i"), b"")
+            assert entry.slot == i
+        }
+        let assert .Err(.Full) = try file_begin(b"new", 0)
+        let assert .Ok(last) = try put_file(b"file-127", b"tail")
+        assert last.slot == 127
+        let assert .Ok(_) = try file_delete(b"file-8")
+        let assert .Ok(fill) = try put_file(b"1234567890123456789012345678901234567890", b"insert")
+        assert fill.slot == 8
+        let assert .Ok(full) = try file_directory()
+        assert full.entries.len() == 128 && full.entries[8] == fill && full.entries[127] == last
+        let assert .Ok(.Some(tail)) = try read_kept("file-127", 4)
+        assert tail.view_of() == b"tail"
+    }
+}
+
+test "FILES requires a fresh writer after a lost data acknowledgement" {
+    provide { FileMedia(.{ second: 3 }) } {
+        let assert .Ok(w) = try file_begin(b"x", 3)
+        Probe.interrupt(0, .LostReply)
+        let assert .Err(.Io) = try w.write(b"old")
+        let assert .Err(.Stale) = try w.write(b"new")
+        let assert .Err(.Stale) = try FileWriter.commit(move w, std.hash.crc32(b"old"))
+        assert Probe.writes() == 1
+        let assert .Err(.NotFound) = try file_stat(b"x")
+        let assert .Ok(_) = try put_file(b"x", b"new")
+        let assert .Ok(.Some(value)) = try read_kept("x", 3)
+        assert value.view_of() == b"new"
+    }
+}
+
+test "a missing table replica permits inspection only, including after staging" {
+    for replica in [0u32, 1] {
+        provide { FileMedia(.{ second: 3 }) } {
+            let assert .Ok(pending) = try file_begin(b"new", 1)
+            let assert .Ok(ready) = try file_begin(b"new", 0)
+            Probe.damage(replica)
+            let assert .Err(.Corrupt) = try file_begin(b"new", 1)
+            let assert .Err(.Corrupt) = try pending.write(b"x")
+            let assert .Err(.Corrupt) = try FileWriter.commit(move ready, 0)
+            let assert .Err(.Corrupt) = try file_delete(b"empty")
+            let assert .Ok(_) = try file_directory()
+            assert Probe.writes() == 0
+        }
+    }
+}
+
+test "FILES never writes on foreign or corrupt metadata and rejects invalid requests" {
+    for fault in [FileFault { header: 16 }, .{ flip: 3 }, .{ flip: 18 }, .{ duplicate: true },
+        .{ count: 2 }, .{ flip: 2, header: 508 }, .{ entry: 108 }] {
+        provide { FileMedia(fault) } {
+            assert (try put_file(b"empty", b"")).is_err()
+            assert (try file_delete(b"empty")).is_err()
+            assert Probe.writes() == 0
+        }
+    }
+    provide { FileMedia(.{ second: 3 }) } {
+        for name in ["", "a?", "a b", "a\0", "é", "12345678901234567890123456789012345678901"] {
+            let assert .Err(.Name) = try file_begin(std.bytes.of_str(name), 0)
+        }
+        let assert .Err(.TooLarge) = try file_begin(b"x", MAX_FILE + 1)
+        let assert .Err(.Full) = try file_begin(b"x", MAX_FILE)
+        let assert .Ok(short) = try file_begin(b"x", 10)
+        let assert .Err(.Range) = try short.write(b"ab")
+        let assert .Err(.Range) = try short.write(b"12345678901")
+        let assert .Err(.Range) = try FileWriter.commit(move short, 0)
+        assert Probe.writes() == 0
+        let assert .Ok(wrong) = try file_begin(b"x", 1)
+        let assert .Ok(_) = try wrong.write(b"x")
+        let assert .Err(.Mismatch) = try FileWriter.commit(move wrong, 0)
+        assert Probe.writes() == 1
+        let assert .Err(.NotFound) = try file_stat(b"x")
+    }
+}
+
+test "FILES retries an interrupted replacement with an unusable alternate header" {
+    provide { FileMedia(.{ second: 3 }) } {
+        let assert .Ok(_) = try put_file(b"name", b"before")
+        Probe.interrupt(2, .Torn)
+        let assert .Err(.Io) = try put_file(b"name", b"interrupted")
+        let assert .Ok(.Some(before)) = try read_kept("name", 6)
+        assert before.view_of() == b"before"
+        let assert .Ok(_) = try put_file(b"name", b"after")
+        let assert .Ok(.Some(after)) = try read_kept("name", 5)
+        assert after.view_of() == b"after"
+    }
+}
+
+test "FILES stale or overlapping writers cannot publish another writer's bytes" {
+    provide { FileMedia(.{ second: 3 }) } {
+        let assert .Ok(stale) = try file_begin(b"first", 4)
+        let assert .Ok(waiting) = try file_begin(b"second", 4)
+        let assert .Ok(_) = try waiting.write(b"old!")
+        let assert .Ok(other) = try file_begin(b"third", 4)
+        let assert .Ok(_) = try other.write(b"old!")
+        let assert .Ok(winner) = try file_begin(b"winner", 4)
+        let assert .Ok(_) = try winner.write(b"new!")
+        let assert .Err(.Mismatch) = try FileWriter.commit(move other, std.hash.crc32(b"old!"))
+        let assert .Ok(_) = try FileWriter.commit(move winner, std.hash.crc32(b"new!"))
+        let count = Probe.writes()
+        let assert .Err(.Stale) = try stale.write(b"oops")
+        let assert .Err(.Stale) = try FileWriter.commit(move waiting, std.hash.crc32(b"old!"))
+        assert Probe.writes() == count
+        let assert .Ok(.Some(value)) = try read_kept("winner", 4)
+        assert value.view_of() == b"new!"
+    }
+}

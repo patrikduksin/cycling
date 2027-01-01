@@ -1,0 +1,102 @@
+namespace vana.card
+
+@derive(Copy, Eq, Hash)
+priv enum SaveStage { Saving(bool, u32), Old, New, Unsafe }
+
+@derive(Copy, Eq, Show)
+priv enum SaveAction { Write(Cut), Replaced }
+
+@derive(Copy)
+priv struct SaveCuts { priv lose_reservation: bool = false }
+
+priv fn reboot_trace(m: SaveCuts, bytes: [u8], published: bool) -> bool
+    needs { Blocks, PackDiskCtl } fails { Error } {
+    // Remove the reservation from the reboot image to simulate a writer
+    // that only advances next_id in the final directory publication.
+    if m.lose_reservation && store_scan()? is .Some(reserved) && reserved.generation == 7 {
+        PackDiskCtl.raw_write(reserved.base, [0; 512])
+    }
+    let .Some(s) = store_scan()? else { return false }
+    let h = PackDiskCtl.raw_read(s.base)
+    let first = PackDiskCtl.raw_read(TEST_DATA + 256)
+    if first[..4] == b"CSRD" {
+        if std.bytes.load_u32_le(h, 40) <= std.bytes.load_u32_le(first, 12) { return false }
+    }
+    let .Some(keep) = trace_contents(b"kept/3")? else { return false }
+    if keep.view_of() != b"kept/3" { return false }
+    let old = trace_contents(OLD_TRACE)?
+    let new = trace_contents(NEW_TRACE)?
+    if published {
+        let .Some(data) = new else { return false }
+        return s.generation == 8 && old.is_none() && data.view_of() == bytes
+    }
+    let .Some(prior) = old else { return false }
+    (s.generation == 6 || s.generation == 7) && new.is_none() && prior.view_of() == OLD_TRACE[..]
+}
+
+// Replay the real cooperative writer to the chosen boundary. Reboot after
+// every successful write too, including a cut between the two commits.
+priv fn save_cut(m: SaveCuts, flip: bool, after: u32, action: SaveAction) -> SaveStage
+    needs { Blocks, Write, PackDiskCtl } fails { Error } {
+    let bytes = make_payload(973, 19)
+    let w = StoreWriter.start(0x1af, bytes.len(), true)?
+    if action is .Write(cut) { PackDiskCtl.interrupt(after, cut) }
+    for _ in 0..100 {
+        if action == .Replaced && PackDiskCtl.writes() == after { PackDiskCtl.set_total_sectors(419) }
+        let result = try w.step(bytes)
+        let writes = PackDiskCtl.writes()
+        if result is .Ok(.More) && writes <= after { continue }
+        if action == .Replaced {
+            PackDiskCtl.set_total_sectors(420)
+            if result.is_ok() || writes != after { return .Unsafe }
+        } else {
+            if writes != after + 1 || result.is_ok() != (action == .Write(.Clean)) { return .Unsafe }
+        }
+        let published = result is .Ok(.Saved) || ((action == .Write(.LostReply)
+            || action == .Write(.BadReadback)) && writes == 11)
+        if !reboot_trace(m, bytes, published)? { return .Unsafe }
+        if published { return .New }
+        if result.is_err() { return .Old }
+        return .Saving(flip, writes)
+    }
+    .Unsafe
+}
+
+impl verify.Named<SaveAction> for SaveCuts {
+    fn action_name(_m: Self, a: SaveAction) -> str { "$a" }
+}
+
+impl verify.Model<SaveStage, SaveAction> for SaveCuts {
+    fn init(_m: Self, mut out: Vec<SaveStage>) {
+        for flip in [false, true] { out.push(.Saving(flip, 0)) }
+    }
+
+    fn actions(_m: Self, stage: SaveStage, mut out: Vec<SaveAction>) {
+        if stage is .Saving(_, _) {
+            for cut in [Cut.Clean, .Cancel, .Torn, .LostReply, .BadReadback] { out.push(.Write(cut)) }
+            out.push(.Replaced)
+        }
+    }
+
+    fn step(m: Self, stage: SaveStage, action: SaveAction) -> Option<SaveStage> {
+        let .Saving(flip, after) = stage else { return .None }
+        provide { PackMem(trace_disk(true, flip)) } {
+            .Some(save_cut(m, flip, after, action) ?? .Unsafe)
+        }
+    }
+
+    fn check(_m: Self, stage: SaveStage, mut broken: Vec<verify.FailureId>) {
+        if stage == .Unsafe {
+            broken.push(verify.FailureId.invariant("STORE", .Custom("unsafe file or reusable record ID")))
+        }
+    }
+}
+
+test "STORE rotation keeps old or complete trace and never reuses a written ID across cuts" {
+    let graph = verify.spec<SaveCuts, SaveStage, SaveAction>(SaveCuts {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 24
+    let broken = verify.spec<SaveCuts, SaveStage, SaveAction>(SaveCuts { lose_reservation: true }).try_explore(.{})
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = broken.verdict
+    assert id.op == "STORE" && steps.len() == 4
+}

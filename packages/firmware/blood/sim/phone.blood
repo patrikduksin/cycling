@@ -1,0 +1,40 @@
+namespace sim
+
+priv layer Pipe: vana.phone.Channel needs { std.sys.Stdio } {
+    fn send(frame: [u8]) -> bool {
+        std.sys.Stdio.write_out(frame) catch { std.sys.IoError { .. } => return false }
+        true
+    }
+}
+
+priv fn phone(mut app: vana.app.App, selected: vana.phone.Session, slots: u32, capacity: u32,
+              mut m: Machine, start: u64)
+    needs { vana.fit.Source, vana.phone.Plans, std.sys.Stdio, AccessPoint, vana.wifi.Radio, vana.wifi.Access,
+            vana.preferences.Reader, vana.preferences.Writer } fails { std.sys.IoError, Bad } {
+    let session = selected
+    let info = app.phone_snapshot(slots, capacity)
+    let product = vana.fit.Product { name: "VANA C606", fit_id: 606 }
+    let wire = vana.phone.Wire.new()
+    let input = std.bytes.Bytes.new()
+    let now = start
+    let writable = app.can_save()
+    AccessPoint.automatic()
+    provide { Pipe } {
+        while std.sys.Stdio.read_in(mut input)? > 0 {
+            let received = wire.receive(mut session, .Paired, product, input.view_of(), info) { op =>
+                let .Network(request) = op else { return (405, "") }
+                for _ in 0..10 {
+                    now = now.saturating_add(10)
+                    m.wifi.poll(now)
+                }
+                vana.app.phone_wifi(mut m.wifi, mut m.settings, now, writable, mut m.saved, request)
+            }
+            if !received {
+                fail Bad { reason: "phone channel closed during exchange" }
+            }
+            app.sync_phone_time(mut session)
+            input.clear()
+        }
+    }
+    if !wire.idle() { fail Bad { reason: "incomplete phone request" } }
+}

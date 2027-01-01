@@ -1,0 +1,269 @@
+namespace vana.wifi
+
+priv fn home() -> Option<Network> { Network.new(b"stored", b"test-only", false) }
+
+@budget(max_heap_allocs: 0)
+priv fn linked() -> Client needs { Radio, Access, Control } {
+    let c = Client.new()
+    assert c.phone_configure(0, home()) == .Some(1)
+    Control.send(.Started, 0)
+    c.poll(1)
+    Control.send(.Joined, 0)
+    c.poll(2)
+    let d = Control.snapshot()
+    d.has_address = true
+    Control.set(d)
+    c.poll(3)
+    assert c.status().link == .Address && !c.busy()
+    c
+}
+
+test "only the phone sees escaped saved names and signal follows the current association" {
+    provide { Bench } {
+        let c = Client.new(Network.new("café\"\\\n", "never-shown", false))
+        assert c.phone_status() == "{\"configured\":\"café\\\"\\\\\\n\",\"state\":\"idle\",\"online\":false,\"rssi\":null,\"op\":{\"seq\":0,\"pending\":false,\"error\":null},\"networks\":[]}"
+        assert !c.command("WIFI STATUS", 0).data.contains("café")
+        assert c.phone_configure(0, home()) == .Some(1)
+        assert c.busy() && c.phone_scan(0).is_none() && c.phone_configure(0, .None).is_none()
+        Control.send(.Started, 0)
+        c.poll(1)
+        assert c.phone_status().contains("\"online\":false,\"rssi\":null")
+        Control.send(.Joined, 0)
+        c.poll(2)
+        assert c.phone_status() == "{\"configured\":\"stored\",\"state\":\"joining\",\"online\":true,\"rssi\":-63,\"op\":{\"seq\":1,\"pending\":true,\"error\":null},\"networks\":[]}"
+        let d = Control.snapshot()
+        d.has_address = true
+        d.signal = .Some(-51)
+        Control.set(d)
+        c.poll(3)
+        assert c.phone_status() == "{\"configured\":\"stored\",\"state\":\"connected\",\"online\":true,\"rssi\":-51,\"op\":{\"seq\":1,\"pending\":false,\"error\":null},\"networks\":[]}"
+        d.signal = .None
+        Control.set(d)
+        c.poll(1003)
+        assert c.phone_status().contains("\"rssi\":null")
+        Control.send(.Left(200), 0)
+        c.poll(1004)
+        assert c.phone_status().contains("\"error\":\"link_lost\"")
+        assert !c.command("WIFI STATUS", 1005).data.contains("stored")
+    }
+}
+
+test "phone scans share a live association, forget old results and fail on loss" {
+    provide { Bench } {
+        let c = linked()
+        assert c.command("WIFI SCAN", 4).status == "BUSY"
+        assert c.phone_scan(4) == .Some(2)
+        assert c.busy() && c.phone_configure(5, .None).is_none()
+        Control.send(.Done, 5)
+        c.poll(6)
+        assert c.busy() && c.phone_status().contains("\"networks\":[]")
+        c.poll(7)
+        assert !c.busy() && c.phone_status().contains("\"ssid\":\"First\"")
+        assert c.phone_status().contains("\"state\":\"connected\"") && !Control.snapshot().overlap
+        assert !c.command("WIFI STATUS", 7).data.contains("First")
+        assert c.phone_scan(8) == .Some(3)
+        assert !c.phone_status().contains("First")
+        Control.send(.Left(201), 0)
+        c.poll(9)
+        Control.send(.Done, 1)
+        c.poll(10)
+        assert c.busy() && c.phone_status().contains("\"seq\":3,\"pending\":false,\"error\":\"link_lost\"")
+        Control.send(.Stopped, 0)
+        c.poll(11)
+        assert !c.busy() && c.phone_status().contains("\"networks\":[]")
+        assert Control.snapshot().cleared == 1
+    }
+}
+
+test "replace and delete wait for stop and never reuse a stale lease or result" {
+    provide { Bench } {
+        let c = linked()
+        assert c.phone_configure(4, Network.new("guest", "synthetic", true)) == .Some(2)
+        assert c.phone_status().contains("\"configured\":\"guest\",\"state\":\"joining\",\"online\":false,\"rssi\":null")
+        for event in [Event.Joined, .Started, .Done, .Left(202)] {
+            Control.send(event, 0)
+            c.poll(5)
+            assert c.busy() && c.phone_scan(6).is_none() && Control.snapshot().joins == 1
+        }
+        Control.send(.Stopped, 0)
+        c.poll(7)
+        assert Control.snapshot().cleared == 1 && !Control.snapshot().configured
+        Control.send(.Started, 0)
+        c.poll(8)
+        assert Control.snapshot().temporary && Control.snapshot().joins == 2 && !Control.snapshot().overlap
+        Control.send(.Joined, 0)
+        c.poll(9)
+        c.poll(10)
+        assert c.busy() && c.phone_status().contains("\"rssi\":-63")
+        let d = Control.snapshot()
+        d.has_address = true
+        Control.set(d)
+        c.poll(260)
+        assert c.phone_status().contains("\"seq\":2,\"pending\":false,\"error\":null")
+        assert c.phone_configure(261, .None) == .Some(3)
+        assert c.busy() && c.phone_status().contains("\"configured\":null")
+        Control.send(.Stopped, 0)
+        c.poll(262)
+        assert !c.busy() && Control.snapshot().cleared == 2 && !Control.snapshot().configured
+        assert c.phone_status() == "{\"configured\":null,\"state\":\"off\",\"online\":false,\"rssi\":null,\"op\":{\"seq\":3,\"pending\":false,\"error\":null},\"networks\":[]}"
+        assert c.command("WIFI CONNECT", 263).status == "UNCONFIGURED"
+    }
+}
+
+test "phone refusal settles immediately without retry and USB still retries" {
+    for code in [202u8, 201u8, 200u8] {
+        provide { Bench } {
+            let c = Client.new()
+            assert c.phone_configure(0, home()) == .Some(1)
+            Control.send(.Started, 0)
+            c.poll(1)
+            Control.send(.Left(code), 0)
+            c.poll(2)
+            let word = match code { 202 => "wrong_password", 201 => "network_not_found", _ => "connect_failed" }
+            assert c.phone_status().contains("\"seq\":1,\"pending\":false,\"error\":\"$word\"")
+            Control.send(.Stopped, 0)
+            c.poll(3)
+            c.poll(40000)
+            assert !c.active() && c.phone_status().contains(word) && Control.snapshot().joins == 1
+            assert c.command("WIFI CONNECT", 40001).status == "OK"
+            Control.send(.Started, 0)
+            c.poll(40002)
+            Control.send(.Left(code), 0)
+            c.poll(40003)
+            Control.send(.Stopped, 0)
+            c.poll(40004)
+            c.poll(41004)
+            assert c.status().link == .Starting
+        }
+    }
+}
+
+test "phone timeouts include cleanup and DHCP and late stop cannot restart an expired join" {
+    provide { Bench } {
+        let c = linked()
+        assert c.phone_configure(4, home()) == .Some(2)
+        c.poll(5004)
+        assert c.phone_status().contains("\"pending\":false,\"error\":\"disconnect_timeout\"")
+        Control.send(.Stopped, 0)
+        c.poll(5005)
+        assert !c.active() && Control.snapshot().joins == 1
+    }
+    provide { Bench } {
+        let c = Client.new()
+        assert c.phone_configure(0, home()) == .Some(1)
+        Control.send(.Started, 0)
+        c.poll(100)
+        Control.send(.Joined, 0)
+        c.poll(20000)
+        c.poll(29000)
+        assert c.phone_status().contains("\"pending\":false,\"error\":\"connect_timeout\"")
+    }
+}
+
+test "an immediate radio refusal preserves saved settings and consumes no sequence" {
+    provide { Bench } {
+        let c = Client.new()
+        Control.set(.{ fail_at: .Some(.Start) })
+        assert c.phone_scan(0).is_none()
+        assert c.phone_configure(1, home()).is_none()
+        assert c.phone_status().contains("\"configured\":\"stored\"")
+        Control.set(.{})
+        assert c.phone_configure(2, .None) == .Some(1)
+        assert c.phone_scan(3) == .Some(2)
+        Control.send(.Started, 0)
+        c.poll(4)
+        Control.send(.Failed, 0)
+        c.poll(5)
+        assert c.phone_status().contains("\"pending\":false,\"error\":\"scan_failed\"")
+    }
+}
+
+test "USB temporary credentials never become the phone network" {
+    provide { Bench } {
+        let c = stored()
+        let before = c.phone_status()
+        assert c.command(TEMPORARY, 0).status == "OK"
+        Control.send(.Started, 0)
+        c.poll(1)
+        Control.send(.Joined, 0)
+        c.poll(2)
+        let d = Control.snapshot()
+        d.has_address = true
+        Control.set(d)
+        c.poll(3)
+        assert c.busy() && c.phone_status() == before
+        assert c.phone_configure(4, .None).is_none() && c.phone_scan(5).is_none()
+        assert c.command("WIFI DISCONNECT", 6).status == "OK"
+        Control.send(.Stopped, 0)
+        c.poll(7)
+        assert !c.busy() && c.phone_status() == before
+    }
+}
+
+test "a timed out connected scan fences its callbacks until stop before the next scan" {
+    provide { Bench } {
+        let c = linked()
+        assert c.phone_scan(4) == .Some(2)
+        c.poll(12004)
+        assert c.phone_status().contains("\"pending\":false,\"error\":\"scan_timeout\"")
+        Control.send(.Done, 1)
+        c.poll(12005)
+        assert c.phone_scan(12006).is_none() && c.phone_status().contains("\"networks\":[]")
+        Control.send(.Stopped, 0)
+        c.poll(12007)
+        assert c.phone_scan(12008) == .Some(3)
+        Control.send(.Started, 0)
+        c.poll(12009)
+        Control.send(.Done, 1)
+        c.poll(12010)
+        assert c.phone_status().contains("\"ssid\":\"Next\"") && !Control.snapshot().overlap
+    }
+}
+
+test "refused station stop or key removal cannot start a replacement" {
+    for fail_stop in [true, false] {
+        provide { Bench } {
+            let c = linked()
+            let d = Control.snapshot()
+            d.stop_fails = fail_stop
+            d.forget_fails = !fail_stop
+            Control.set(d)
+            let accepted = c.phone_configure(4, Network.new("guest", "synthetic", true))
+            if fail_stop {
+                assert accepted.is_none() && c.phone_status().contains("disconnect_failed")
+            } else {
+                assert accepted == .Some(2)
+                Control.send(.Stopped, 0)
+                c.poll(5)
+                assert c.phone_status().contains("configuration_failed")
+            }
+            assert c.phone_status().contains("\"configured\":\"guest\"") && c.busy()
+            assert c.phone_status().contains("\"pending\":false") && Control.snapshot().joins == 1
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct ScanReply { pub networks: Vec<NetworkReply> }
+
+@derive(std.Json)
+priv struct NetworkReply { pub ssid: str, pub rssi: i32, pub secure: bool }
+
+test "escaped scan entries stop on a complete network within the companion reply budget" {
+    let c = Client.new(Network.new([1u8; 32], b"test-only", false))
+    c.scan.phase = .Done
+    for i in 0..8 {
+        let name: [u8; 32] = [1; 32]
+        name[0] = 65u8 + i.to_u8()
+        keep(mut c.scan.found, name, .{ channel: 6, rssi: -30 - i.to_i32(), auth: .Wpa2 })
+    }
+    let body = c.phone_status()
+    assert body.len() <= 1120
+    let list = std.json.decode<ScanReply>(body)?
+    assert !list.networks.is_empty() && list.networks.len() < 8
+    for i in 0..list.networks.len() {
+        let row = list.networks[i]
+        assert row.ssid.len() == 32 && row.ssid.byte(0) == 65u8 + i.to_u8()
+        assert row.rssi == -30 - i.to_i32() && row.secure
+    }
+}

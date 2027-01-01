@@ -1,0 +1,269 @@
+namespace vana.ui
+
+priv fn capture_workout_frame(screen: Screen, training: vana.workout.View, band_rows: u32) -> (Vec<u16>, Vec<TextHit>) {
+    let hits = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    let frame = provide { CaptureText(hits) } {
+        paint_bands(band_rows, { y, mut buf => paint_workout(screen, training, .{}, y, mut buf) })
+    }
+    (frame, unwrap_hits(move hits))
+}
+
+priv fn active_vo2_view(watts: u16) -> vana.workout.View {
+    let w = vana.workout.Workout.from_preset(.Vo2Max)
+    let _ = w.set_profile(vana.workout.Profile { ftp_watts: 250, lthr_bpm: 170 })
+    let _ = w.step(vana.ride.Summary { phase: .Recording }, .Some(.Start))
+    let _ = w.skip()
+    for t in 1u64..=30 {
+        let _ = w.step_with(
+            vana.ride.Summary { phase: .Recording, active_ms: t * 1000, distance_mm: t * 8000 },
+            .Some(.Sample),
+            vana.workout.Reading { power_w: .Some(watts), heart_bpm: .Some(162), cadence_rpm: .Some(94) },
+        )
+    }
+    w.view()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint_workout_band_zero_alloc(screen: Screen, training: vana.workout.View, y: u32, mut pixels: [u16]) {
+    provide { Text.Silent } {
+        paint_workout(screen, training, .{}, y, mut pixels)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint_workout_all_bands_zero_alloc(screen: Screen, training: vana.workout.View, mut band: [u16]) {
+    provide { Text.Silent } {
+        let y: u32 = 0
+        while y < HEIGHT {
+            paint_workout(screen, training, .{}, y, mut band)
+            y += 8
+        }
+    }
+}
+
+test "workout paint enforces bounds safety on empty, short, partial and out-of-range bands" {
+    let screen = sample_recording(.Ready, false, false)
+    let training = active_vo2_view(280)
+
+    let empty: [u16; 0] = []
+    paint_workout_band_zero_alloc(screen, training, 0, mut empty)
+
+    let short: [u16; 100] = [0x1234; 100]
+    paint_workout_band_zero_alloc(screen, training, 0, mut short)
+    assert short[0] == 0x1234 && short[99] == 0x1234
+
+    let oob: [u16; 1920] = [0x5555; 1920]
+    let hits_shared = std.sync.Shared.new_mutex<Vec<TextHit>>([])
+    provide { CaptureText(hits_shared) } {
+        paint_workout(screen, training, .{}, HEIGHT, mut oob)
+        paint_workout(screen, training, .{}, 900, mut oob)
+    }
+    assert oob[0] == 0x5555 && oob[1919] == 0x5555
+    assert unwrap_hits(move hits_shared).len() == 0
+
+    let bottom: [u16; 1920] = [0x7777; 1920]
+    paint_workout_band_zero_alloc(screen, training, 316, mut bottom)
+    assert bottom[0] == DARK.bg && bottom[4 * 240] == 0x7777 && bottom[1919] == 0x7777
+}
+
+test "workout 8-row bands match full-frame and 1-row bands bit-for-bit with unique text runs" {
+    let screen = sample_recording(.Volatile, false, false)
+    let training = active_vo2_view(280)
+    let (px8, hits8) = capture_workout_frame(screen, training, 8)
+    let (px_full, hits_full) = capture_workout_frame(screen, training, HEIGHT)
+    let (px1, hits1) = capture_workout_frame(screen, training, 1)
+
+    assert px8.len() == px_full.len() && px8.len() == px1.len()
+    for i in 0u64..px8.len() {
+        assert px8[i] == px_full[i] && px8[i] == px1[i]
+    }
+    assert hits8.len() == hits_full.len() && hits8.len() == hits1.len() && hits8.len() > 8
+    assert_no_duplicate_hits(hits8.view_of())
+}
+
+test "workout active screen shows target band, compliance, countdown, next step and chart" {
+    let screen = sample_recording(.Ready, false, false)
+    let on_target = active_vo2_view(280)
+    let (px, hits) = capture_workout_frame(screen, on_target, 8)
+    let hv = hits.view_of()
+    assert_no_duplicate_hits(hv)
+    assert count_non_bg(px.view_of(), DARK.bg) > 3500
+    for text in ["W", "3s", "300", "265", "280", "2:30", "LEFT", "NEXT", "3:00", "RECOVER"] {
+        assert has_text(hv, text)
+    }
+    assert !has_text(hv, "ON TARGET") && !has_text(hv, "ADD 1 MIN")
+    let (low, _) = capture_workout_frame(screen, active_vo2_view(210), 8)
+    let (high, _) = capture_workout_frame(screen, active_vo2_view(340), 8)
+    assert low[129 * 240 + 20] == DARK.text && high[129 * 240 + 220] == DARK.text
+    assert px[129 * 240 + 112] == DARK.text
+
+    let light_screen = sample_recording(.Ready, false, true)
+    let (lpx, lhits) = capture_workout_frame(light_screen, on_target, 8)
+    assert_no_duplicate_hits(lhits.view_of())
+    assert lpx[0] == LIGHT.bg && count_non_bg(lpx.view_of(), LIGHT.bg) > 3500
+}
+
+test "workout screen renders empty, ready, paused, done, open, heart, cadence and storage alerts" {
+    let screen = sample_recording(.Ready, false, false)
+
+    let (_, empty_hits) = capture_workout_frame(screen, vana.workout.Workout.new().view(), 8)
+    assert_no_duplicate_hits(empty_hits.view_of())
+    assert has_text(empty_hits.view_of(), "No workout")
+    assert has_text(empty_hits.view_of(), "248")
+
+    let ready_view = vana.workout.Workout.from_preset(.Vo2Max).view()
+    let (_, ready_hits) = capture_workout_frame(screen, ready_view, 8)
+    assert_no_duplicate_hits(ready_hits.view_of())
+    assert has_text(ready_hits.view_of(), "READY")
+    assert has_text(ready_hits.view_of(), "248")
+
+    let pw = vana.workout.Workout.from_preset(.Vo2Max)
+    let _ = pw.step(vana.ride.Summary { phase: .Recording }, .Some(.Start))
+    let _ = pw.step(vana.ride.Summary { phase: .Paused, active_ms: 10_000 }, .Some(.Pause))
+    let (_, pause_hits) = capture_workout_frame(sample_recording(.Volatile, false, false), pw.view(), 8)
+    assert_no_duplicate_hits(pause_hits.view_of())
+    assert has_text(pause_hits, "LEFT") && !has_text(pause_hits, "ACT RESUME")
+    assert has_text(pause_hits.view_of(), "RAM ONLY")
+
+    let dw = vana.workout.Workout.from_preset(.FtpRamp)
+    let _ = dw.skip()
+    let _ = dw.skip()
+    let (_, done_hits) = capture_workout_frame(screen, dw.view(), 8)
+    assert_no_duplicate_hits(done_hits.view_of())
+    assert has_text(done_hits.view_of(), "WORKOUT DONE")
+    assert !has_text(done_hits, "NEXT") && has_text(done_hits, "3s")
+
+    let alongside = screen.clone()
+    alongside.radar = .Some(radar_threats())
+    let (frame, _) = capture_workout_frame(alongside, dw.view(), 8)
+    for y in 34..60 {
+        let edge = frame[y * 240 + 239]
+        for x in 234..240 { assert frame[y * 240 + x] == edge }
+    }
+
+    let assert .Ok(mix) = try vana.workout.Plan.build("MIX", [
+        vana.workout.Step { intensity: .Work, length: .Open, target: .HeartZone(3) },
+        vana.workout.Step { intensity: .Work, length: .Distance(1500), target: .Cadence { low: 85, high: 95 } },
+    ], [], .None)
+    let mw = vana.workout.Workout.new()
+    let assert .Ok(_) = try mw.load(mix)
+    let _ = mw.step(vana.ride.Summary { phase: .Recording }, .Some(.Start))
+    let (_, hr_hits) = capture_workout_frame(screen, mw.view(), 8)
+    assert has_text(hr_hits.view_of(), "BPM")
+    assert has_text(hr_hits.view_of(), "LAP TO END")
+    assert has_text(hr_hits, "1.5") && has_text(hr_hits, "KM WORK")
+    let _ = mw.skip()
+    let (_, cad_hits) = capture_workout_frame(screen, mw.view(), 8)
+    assert has_text(cad_hits.view_of(), "RPM")
+    assert has_text(cad_hits.view_of(), "KM LEFT")
+    assert has_text(cad_hits.view_of(), "FINISH")
+}
+
+test "paint_workout allocates zero heap memory across all states, storage modes and themes" {
+    let band: [u16; 1920] = [0; 1920]
+    let storages: [Storage; 4] = [.Ready, .Volatile, .Full, .Fault]
+    let empty_v = vana.workout.Workout.new().view()
+    let ready_v = vana.workout.Workout.from_preset(.Vo2Max).view()
+    let run_v = active_vo2_view(280)
+    let dw = vana.workout.Workout.from_preset(.FtpRamp)
+    let _ = dw.skip()
+    let _ = dw.skip()
+    let done_v = dw.view()
+
+    for si in 0u64..4 {
+        let light = (si % 2) == 1
+        let s = sample_recording(storages[si], false, light)
+        paint_workout_all_bands_zero_alloc(s, empty_v, mut band)
+        paint_workout_all_bands_zero_alloc(s, ready_v, mut band)
+        paint_workout_all_bands_zero_alloc(s, run_v, mut band)
+        paint_workout_all_bands_zero_alloc(s, done_v, mut band)
+        assert band[0] == (if light { LIGHT.bg } else { DARK.bg })
+    }
+}
+
+test "workout step and completion notices format like Rust, use info/good tones and preserve guidance" {
+    let band: [u16; 1920] = [0; 1920]
+    let cases: [(Notice, str, bool); 7] = [
+        (.WorkoutStep(.{ intensity: .Warmup, repetition: 0, repeats: 1, length: .Time(720) }), "WARM UP 12:00", false),
+        (.WorkoutStep(.{ intensity: .Work, repetition: 1, repeats: 5, length: .Time(180) }), "WORK 2/5 3:00", false),
+        (.WorkoutStep(.{ intensity: .Recovery, repetition: 4, repeats: 5, length: .Time(30) }), "RECOVER 5/5 0:30", false),
+        (.WorkoutStep(.{ intensity: .Cooldown, repetition: 0, repeats: 1, length: .Distance(2000) }), "COOL DOWN 2.0KM", false),
+        (.WorkoutStep(.{ intensity: .Work, repetition: 1, repeats: 3, length: .Distance(1590) }), "WORK 2/3 1.5KM", false),
+        (.WorkoutStep(.{ intensity: .Test, repetition: 0, repeats: 1, length: .Open }), "TEST", false),
+        (.WorkoutDone, "WORKOUT DONE", true),
+    ]
+    let training = active_vo2_view(280)
+    for light in [false, true] {
+        for (notice, label, good) in cases {
+            let screen = sample_recording(.Ready, false, light)
+            screen.notice = .Some(notice)
+            screen.sign = .Turn(.Right, vana.course.Distance.from_mm(120_000))
+            paint_all_bands_silent_zero_alloc(screen, mut band)
+            paint_workout_all_bands_zero_alloc(screen, training, mut band)
+            let (whole, hits) = capture_frame(screen, HEIGHT)
+            let (partial, _) = capture_frame(screen, 17)
+            assert whole == partial
+            assert has_text(hits.view_of(), label)
+            assert has_text(hits.view_of(), "120") && has_text(hits.view_of(), "M")
+            let left = (WIDTH - (measure_str(.Body, label) + 40)) / 2
+            let dot = whole[297 * 240 + left.to_u64() + 16]
+            assert dot == map_ink(if good { DARK.good } else { DARK.info }, light)
+            let (_, workout_hits) = capture_workout_frame(screen, training, 8)
+            assert has_text(workout_hits.view_of(), label)
+        }
+    }
+}
+
+test "chart widths follow played steps, recovery zones, ramps and completion" {
+    let w = vana.workout.Workout.from_preset(.Vo2Max)
+    let _ = w.step(vana.ride.Summary { phase: .Recording }, .Some(.Start))
+    let assert .Some(first) = w.played_at(1)
+    let assert .Some(second) = w.played_at(3)
+    assert first.step == second.step && first.repetition == 0 && second.repetition == 1
+    assert w.played_at(w.view().steps.to_u64()).is_none()
+    let warmup = WorkoutChart.prepare(w, w.view(), false)
+    assert warmup.now == 1 && warmup.next_zone == first.step.target.zone_of(w.profile(), 0)
+    let _ = w.skip()
+    let work = WorkoutChart.prepare(w, w.view(), false)
+    assert work.now > 40 && work.columns[work.now.to_u64() - 1] == 0
+    assert (work.columns[1] & 0x800) != 0 && (work.columns[work.now.to_u64()] & 0x800) == 0
+    let assert .Some(recovery) = w.played_at(2)
+    assert work.next_zone == recovery.step.target.zone_of(w.profile(), 0)
+    let s = sample_recording(.Ready, false, false)
+    let view = w.view()
+    provide { Text.Silent } {
+        let bands = paint_bands(8, { y, mut buf => paint_workout(s, view, work, y, mut buf) })
+        let full = paint_bands(HEIGHT, { y, mut buf => paint_workout(s, view, work, y, mut buf) })
+        assert bands == full
+        assert full[230 * 240 + 10 + work.now.to_u64()] == DARK.text
+    }
+    let ramp = vana.workout.Workout.from_preset(.FtpRamp)
+    let _ = ramp.step(vana.ride.Summary { phase: .Recording }, .Some(.Start))
+    let _ = ramp.skip()
+    let start = WorkoutChart.prepare(ramp, ramp.view(), true)
+    let _ = ramp.step(vana.ride.Summary { phase: .Recording, active_ms: 90000 }, .Some(.Sample))
+    let later = WorkoutChart.prepare(ramp, ramp.view(), true)
+    assert later.now > start.now && (later.columns[191] & 255) > (later.columns[50] & 255)
+    let _ = ramp.skip()
+    let done = WorkoutChart.prepare(ramp, ramp.view(), true)
+    assert done.now == 190 && (done.columns[191] & 0x800) != 0
+}
+
+test "a free twenty minute effort shows the measured average only during the test" {
+    let assert .Ok(plan) = try vana.workout.Plan.build("FTP", [
+        vana.workout.Step { intensity: .Test, length: .Time(1200), target: .Free },
+    ], [], .Some(.Twenty))
+    let w = vana.workout.Workout.new()
+    let assert .Ok(_) = try w.load(plan)
+    let s = sample_recording(.Ready, false, false)
+    let _ = w.step(.{ phase: .Recording }, .Some(.Start))
+    assert w.view().test_readout.is_none()
+    for seconds in 1u64..=4 {
+        let watts: u16 = if seconds == 1 { 200 } else { 300 }
+        let _ = w.step_with(.{ phase: .Recording, active_ms: seconds * 1000 }, .Some(.Sample), .{ power_w: .Some(watts) })
+    }
+    let (_, labels) = capture_workout_frame(s, w.view(), 8)
+    assert has_text(labels, "AVG") && has_text(labels, "275") && has_text(labels, "300")
+    let _ = w.skip()
+    assert w.view().test_readout.is_none()
+}

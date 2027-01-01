@@ -1,0 +1,23 @@
+namespace vana.ui
+
+/// C606 touch targets for the BACK and ACT tabs, as in vana-draw's Cue::target.
+pub fn answer_at(x: u16, y: u16) -> Option<vana.ride.Action> {
+    if x < 40 && y >= 50 && y < 110 { return .Some(.Back) }
+    if x >= 157 && x < 217 && y >= 280 && y < 320 { return .Some(.Act) }
+    .None
+}
+
+pub fn paint_lose_rides(unsaved: u8, light: bool, y: u32, mut pixels: [u16]) needs { Text } {
+    let band = Band { y, rows: (pixels.len() / WIDTH.to_u64()).to_u32() }
+    let theme = map_theme(light)
+    let (question, warning) = if unsaved == 1 {
+        ("RIDE?", "IT CANNOT COME BACK")
+    } else {
+        ("RIDES?", "THEY CANNOT COME BACK")
+    }
+    fill_bg(band, mut pixels, theme.bg)
+    sheet_line(band, mut pixels, .Body, 114, theme.text, "LOSE $unsaved UNSAVED")
+    sheet_line(band, mut pixels, .Title, 140, theme.text, question)
+    sheet_line(band, mut pixels, .BodyCaption, 186, theme.sub, warning)
+    answer_cues(band, mut pixels, theme.sub, .Some(theme.bad))
+}

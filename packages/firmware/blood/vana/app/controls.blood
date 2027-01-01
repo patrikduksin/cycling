@@ -1,0 +1,183 @@
+namespace vana.app
+
+pub const DEFAULT_BRIGHTNESS: u8 = 100
+pub const DEFAULT_DIM_SECS: u16 = 30
+pub const DEFAULT_DIM_BRIGHTNESS: u8 = 10
+pub const MIN_BRIGHTNESS: u8 = 5
+pub const MAX_BRIGHTNESS: u8 = 100
+pub const MAX_DIM_SECS: u16 = 3600
+priv const DEFAULT_DIM_MS: u64 = DEFAULT_DIM_SECS.to_u64() * 1000
+
+pub fn valid_brightness(level: u8) -> bool {
+    level >= MIN_BRIGHTNESS && level <= MAX_BRIGHTNESS
+}
+
+pub fn valid_idle(seconds: u16, level: u8) -> bool {
+    seconds <= MAX_DIM_SECS && valid_brightness(level)
+}
+
+pub struct Controls {
+    priv last: u64 = 0,
+    priv pressed: Option<MovePress> = .None,
+    priv marks: u16 = 0,
+    priv feedback: Option<(u64, vana.ui.Notice)> = .None,
+    priv brightness: u8 = DEFAULT_BRIGHTNESS,
+    priv dim: u8 = DEFAULT_DIM_BRIGHTNESS,
+    priv timeout: u64 = DEFAULT_DIM_MS,
+    priv touch: Touch = Touch {},
+    priv waking: bool = false,
+    priv sheet: bool = false,
+    priv sensor_request: bool = false,
+}
+
+pub fn App.configure(mut app: App, settings: vana.preferences.Settings) {
+    app.phone.foreign = settings.status is .Foreign | .ForeignApp
+    app.phone.row = if settings.bond_present { .Paired } else { .NotPaired }
+    app.radar_paired = settings.saved.active(40).is_some()
+    if valid_brightness(settings.brightness) { app.controls.brightness = settings.brightness }
+    if valid_idle(settings.dim_secs, settings.dim_brightness) {
+        app.controls.dim = settings.dim_brightness
+        app.controls.timeout = settings.dim_secs.to_u64() * 1000
+    }
+    app.light = settings.day
+    app.display_mode = settings.display
+    let schedule = app.schedule.view_of_mut()
+    schedule[0] = FrameSchedule {}
+    app.zone = settings.zone
+    app.rider = settings.rider
+    app.automatic = settings.auto_pause
+    app.auto_lap = settings.auto_lap
+    app.sounds = settings.sounds
+    app.limits = settings.alerts
+    app.edits = vana.preferences.Changes {}
+    app.deferred = .{}
+    app.wheel = .{ mm: settings.wheel_mm, manual: settings.manual }
+    app.locked = match settings.status { .Empty | .Interrupted | .Current => false, _ => true }
+    app.sensors.reset_calibration()
+    let _ = app.training.set_profile(.{ ftp_watts: settings.ftp_watts, lthr_bpm: settings.lthr_bpm })
+}
+
+pub fn App.sheet_open(app: App) -> bool { app.controls.sheet }
+
+pub fn App.take_sensor_request(mut app: App) -> bool {
+    std.mem.replace(mut app.controls.sensor_request, false)
+}
+
+priv fn sheet_button(mut app: App, now: u64, action: vana.ride.Action) {
+    let control: vana.ui.SheetControl = match action {
+        .Tick => return,
+        .Back => .Close,
+        .Act => .Brighter,
+        .Move => .Dimmer,
+    }
+    sheet_act(mut app, now, control)
+}
+
+priv fn sheet_act(mut app: App, now: u64, control: vana.ui.SheetControl) {
+    let level = app.configured_brightness()
+    let next = match control {
+        .Close | .Sensors | .Phone => {
+            app.controls.sheet = false
+            if control != .Close { app.reveal = .Done }
+            if control == .Sensors {
+                if app.phone.view.is_some() { app.phone.action = .Cancel }
+                app.controls.sensor_request = true
+            }
+            if control == .Phone && can_share(app) && !(app.phone.view is .Some(.Waiting | .Temporary | .Serving)) {
+                app.phone.action = .Open
+                present(mut app, .Some(.Waiting), now)
+            }
+            return
+        },
+        .DayNight => {
+            app.light = !app.light
+            app.edits.day = .Some(app.light)
+            app.deferred.day = true
+            app.deferred.changed = .Some(now)
+            return
+        },
+        .Dimmer => std.num.max(level, 20) - 10,
+        .Brighter => std.num.min(level + 10, MAX_BRIGHTNESS),
+        .Level(value) => value,
+    }
+    if next != level && app.controls.set_brightness(now, next) {
+        app.edits.brightness = .Some(next)
+        app.deferred.brightness = true
+        app.deferred.changed = .Some(now)
+    }
+}
+
+pub fn App.brightness(app: App) -> u8 {
+    match app.standby() {
+        .Awake if app.reveal == .Waiting => 0,
+        .Awake if app.power_prompt().is_some() => app.configured_brightness(),
+        .Awake => app.controls.effective(app.last_ms),
+        .Sheet => app.configured_brightness(),
+        .Black => 0,
+    }
+}
+pub fn App.configured_brightness(app: App) -> u8 { app.controls.brightness }
+pub fn App.sounds(app: App) -> bool { app.sounds }
+pub fn App.dim_secs(app: App) -> u16 { (app.controls.timeout / 1000).to_u16() }
+pub fn App.dim_brightness(app: App) -> u8 { app.controls.dim }
+pub fn App.dimmed(app: App) -> bool { app.rest.mode == .Awake && app.controls.dimmed(app.last_ms) }
+pub fn App.inactive_ms(app: App, now: u64) -> u64 { app.controls.inactive_ms(now) }
+
+pub fn App.live_settings(app: App) -> str {
+    let profile = app.training.profile()
+    "auto_pause=${app.automatic} light=${app.light} brightness=${app.controls.brightness} dim_secs=${app.controls.timeout / 1000} wheel_mm=${app.wheel.mm} ftp=${profile.ftp_watts} lthr=${profile.lthr_bpm} zone=${app.zone}"
+}
+
+pub fn Controls.dimmed(c: Controls, now: u64) -> bool {
+    c.timeout != 0 && !c.touch.held() && now.saturating_sub(c.last) >= c.timeout
+}
+
+pub fn Controls.effective(c: Controls, now: u64) -> u8 {
+    if c.dimmed(now) { std.num.min(c.brightness, c.dim) } else { c.brightness }
+}
+
+pub fn Controls.inactive_ms(c: Controls, now: u64) -> u64 {
+    now.saturating_sub(c.last)
+}
+
+pub fn Controls.activity(mut c: Controls, now: u64) {
+    c.last = now
+}
+
+pub fn Controls.set_brightness(mut c: Controls, now: u64, level: u8) -> bool {
+    if !valid_brightness(level) { return false }
+    c.brightness = level
+    c.last = now
+    true
+}
+
+pub fn Controls.set_idle(mut c: Controls, now: u64, seconds: u16, level: u8) -> bool {
+    if !valid_idle(seconds, level) { return false }
+    c.timeout = seconds.to_u64() * 1000
+    c.dim = level
+    c.last = now
+    true
+}
+
+priv fn press_button(mut c: Controls, now: u64, action: vana.ride.Action) -> vana.ride.Action {
+    let wake = c.dimmed(now)
+    c.last = now
+    if wake { .Tick } else { action }
+}
+
+priv fn move_contact(mut c: Controls, now: u64, point: Contact, phase: vana.ride.Phase,
+                     surface: Surface = .Plain) -> Option<Gesture> {
+    let held = c.touch.held()
+    let wake = c.dimmed(now)
+    let event = push_contact(mut c.touch, now, point, phase, surface)
+    if point is .Down { .. } && c.touch.held() {
+        if wake { c.waking = true }
+        c.last = now
+    }
+    let consumed = c.waking
+    if (held || c.waking) && !c.touch.held() {
+        c.last = now
+        c.waking = false
+    }
+    if consumed { .None } else { event }
+}

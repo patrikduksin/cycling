@@ -1,0 +1,53 @@
+namespace vana.ble
+
+priv fn word(text: str, mut at: u64) -> view str {
+    let (start, end) = std.text.next_word(text, at)
+    at = end
+    text[start..end]
+}
+
+/// Only FORGET returns Some(None). Reject malformed and unrelated commands.
+@budget(max_heap_allocs: 0)
+pub fn selection_command(text: str) -> Option<Option<(Profile, Selection)>> {
+    let at: u64 = 0
+    if word(text, mut at) != "BLE" { return .None }
+    match word(text, mut at) {
+        "FORGET" => return if word(text, mut at).is_empty() { .Some(.None) } else { .None },
+        "SELECT" => {},
+        _ => return .None,
+    }
+    let profile = match word(text, mut at) {
+        "HRS" => Profile.Hr,
+        "CSC" => Profile.Csc,
+        _ => return .None,
+    }
+    let name = word(text, mut at)
+    let address = word(text, mut at)
+    if name.is_empty() || address.is_empty() || !word(text, mut at).is_empty() { return .None }
+    let bytes: [u8; 32] = [0; 32]
+    let length = if name == "-" { 0 } else { std.enc.hex_decode(name, mut bytes) ?? return .None }
+    let peer: Option<[u8; 6]> = .None
+    if address != "-" {
+        let value: [u8; 6] = [0; 6]
+        if (std.enc.hex_decode(address, mut value) ?? 0) != 6 { return .None }
+        peer = .Some(value)
+    }
+    .Some(.Some((profile, Selection.new(bytes[..length], peer)?)))
+}
+
+/// The Rust shell stores the profile and both resolved UUIDs with the peer.
+pub fn Selection.encode(s: Selection, profile: Profile, mut out: [u8]) -> bool {
+    if out.len() != 46 { return false }
+    std.slice.fill(mut out, 0)
+    out[0] = 1
+    out[1] = match profile { .Hr => 1, .Csc => 2 }
+    out[2] = s.length
+    let _ = std.slice.copy_bytes(mut out[3..35], s.name)
+    if s.address is .Some(address) {
+        out[35] = 1
+        let _ = std.slice.copy_bytes(mut out[36..42], address)
+    }
+    std.bytes.store_u16_le_slice(mut out, 42, service_uuid(profile))
+    std.bytes.store_u16_le_slice(mut out, 44, measurement_uuid(profile))
+    true
+}

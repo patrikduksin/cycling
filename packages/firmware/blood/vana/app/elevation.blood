@@ -1,0 +1,76 @@
+namespace vana.app
+
+priv fn fresh(now: u64, at: u64) -> bool { now.saturating_sub(at) <= 5000 }
+
+priv fn pressure_at(app: App, now: u64) -> Option<vana.sensors.Pressure> {
+    let (at, p) = app.pressure?
+    if fresh(now, at) { .Some(p) } else { .None }
+}
+
+pub fn App.sensor_command(app: App, now: u64) -> vana.console.Reply {
+    let pressure = if pressure_at(app, now) is .Some(p) {
+        "pressure=fresh pressure_centi_pa=${p.centi_pa} temperature_centi_c=${p.temperature_centi_c} altitude_dm=${p.altitude_dm()}"
+    } else if app.pressure.is_some() { "pressure=expired" } else { "pressure=unavailable" }
+    let light = if app.ambient is .Some((at, value)) {
+        if fresh(now, at) { "light=fresh light_raw=$value" } else { "light=expired" }
+    } else { "light=unavailable" }
+    .{ data: "$pressure $light" }
+}
+
+priv struct Elevation {
+    priv last_ms: u64 = 0,
+    priv counted_ms: u64 = 0,
+    priv draining: bool = false,
+    priv metrics: vana.climb.Metrics = vana.climb.Metrics.new(),
+}
+
+priv struct OdometerStep {
+    priv ms: u64,
+    priv mm: u64,
+    priv altitude_dm: Option<i32>,
+    priv settled: Settled,
+}
+
+pub fn App.metrics(app: App) -> vana.climb.Metrics { app.elevation.metrics }
+pub fn App.climbing(app: App) -> Option<vana.climb.Summary> { app.climbs.climbing() }
+pub fn App.last_climb(app: App) -> Option<vana.climb.Summary> { app.climbs.last_climb() }
+pub fn App.vam_m_h(app: App) -> Option<u32> { app.climbs.vam_m_h() }
+
+@budget(max_heap_allocs: 0)
+priv fn step_elevation(mut e: Elevation, app: App, next: vana.ride.Summary,
+                       motion: vana.ride.Motion, mark: Option<vana.ride.Mark>) -> Option<OdometerStep> {
+    if mark == .Some(.Start) {
+        e.counted_ms = 0
+        e.metrics.reset()
+    }
+    // Rust writes a nonempty sample batch and the pause marker on successive
+    // passes. Only an odometer tick through that second pass can see the stop.
+    let draining = e.draining
+    e.draining = mark == .Some(.Pause) && app.journal.writer.reserve() > 2
+    let now = app.last_ms
+    let elapsed = std.num.min(now.saturating_sub(e.last_ms), 3000)
+    if elapsed < 1000 {
+        e.metrics.update_power(now, app.power())
+        return .None
+    }
+    e.last_ms = now
+    let speed: Option<u32> = if motion is .Measured(_, v) { .Some(v) } else { .None }
+    let distance = vana.ride.distance_mm(speed ?? 0, elapsed)
+    let pressure = pressure_at(app, now)
+    e.metrics.update(now, pressure, speed, distance, app.power())
+    if app.summary().phase != .Recording && !draining {
+        let _ = e.metrics.record(.None)
+        return .None
+    }
+    let ms = std.num.min(elapsed, next.active_ms.saturating_sub(e.counted_ms))
+    e.counted_ms = next.active_ms
+    if ms == 0 { return .None }
+    let cut_short = ms < elapsed && (draining || next.phase == .Paused)
+    let saved = if cut_short { app.stats.view().settled.pressure } else { pressure }
+    let altitude_dm = e.metrics.record(saved)
+    let settled = if cut_short { app.stats.view().settled.clone() } else {
+        Settled { elapsed, distance, sample: sample_now(app, e), pressure }
+    }
+    let mm = settled.distance * ms / settled.elapsed
+    .Some(.{ ms, mm, altitude_dm, settled })
+}

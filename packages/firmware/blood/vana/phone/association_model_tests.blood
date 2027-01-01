@@ -1,0 +1,219 @@
+namespace vana.phone
+
+@derive(Copy, Eq, Hash)
+priv enum OfferMode { Temporary, Enroll, Saved }
+
+priv fn test_bond() -> vana.preferences.Bond {
+    let bytes: [u8; 41] = [0; 41]
+    bytes[1] = 42
+    bytes[24] = 1
+    bytes[40] = 2
+    let assert .Some(bond) = vana.preferences.Bond.decode(bytes)
+    bond
+}
+
+test "only a timely enrollment match may finish proof beyond the pairing deadline" {
+    let bond = test_bond()
+    for (mode, choice, proof, accepted) in [
+        (OfferMode.Saved, 0u64, 60000u64, true),
+        (.Saved, 0, 60001, false),
+        (.Enroll, 60001, 60001, false),
+        (.Enroll, 60000, 60001, true),
+        (.Enroll, 60000, 240000, true),
+        (.Enroll, 60000, 240001, false),
+    ] {
+        provide { Journal, Link(100), Adapter(.Idle, ""), NoPlans } {
+            let s = Sync.new()
+            let association: Association = if mode == .Saved { .Saved(bond.clone()) } else { .Enroll }
+            assert s.start(1, 15, 123, 7, .Latest(.Internal), true, move association) == .Started
+            let _ = s.poll(2, .{ used: 15 }, .{ name: "VANA", fit_id: 606 })
+            if mode == .Enroll { s.choose(choice, .Match(.Compare(1234)), true) }
+            assert !s.remembered()
+            Listener.report(if mode == .Saved { .Resumed } else { .New(bond.clone()) })
+            let writes = 0u32
+            s.establish(proof) { record =>
+                writes += 1
+                record == bond
+            }
+            assert s.remembered() == accepted
+            assert writes == (if accepted && mode == .Enroll { 1 } else { 0 })
+            assert s.screen(proof) == (if accepted { .Approved } else { .Expired })
+        }
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Report { Waiting, Failed, New, SaveFailed, Resumed }
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Finish { Close, Disconnect, Expire, Delete, DeleteFailed }
+
+@derive(Copy, Eq, Show)
+priv enum AssociationAction { Match, Prove(Report), End(Finish) }
+
+// Replay each prefix on a fresh Sync so the real session and buffered bytes
+// survive every poll without becoming part of the verifier's state key.
+@derive(Copy, Eq, Hash)
+priv struct Trial {
+    mode: OfferMode,
+    local: bool,
+    matched: bool = false,
+    report: Option<Report> = .None,
+    finish: Option<Finish> = .None,
+}
+
+priv fn Trial.known(t: Trial) -> bool {
+    (t.mode == .Enroll && t.matched && t.report == .Some(.New))
+        || (t.mode == .Saved && t.report == .Some(.Resumed))
+}
+
+@derive(Copy, Eq)
+priv enum AssociationModel { Actual, SkipRetire }
+
+impl verify.Model<Trial, AssociationAction> for AssociationModel {
+    fn init(_m: Self, mut out: Vec<Trial>) {
+        for mode in [OfferMode.Temporary, .Enroll, .Saved] {
+            for local in [false, true] { out.push(.{ mode, local }) }
+        }
+    }
+
+    fn actions(_m: Self, t: Trial, mut out: Vec<AssociationAction>) {
+        if !t.local && t.mode != .Temporary { return }
+        if t.report.is_none() {
+            if !t.matched && t.mode != .Saved { out.push(.Match) }
+            for report in [Report.Waiting, .Failed, .New, .SaveFailed, .Resumed] { out.push(.Prove(report)) }
+        } else if t.known() && t.finish.is_none() {
+            for end in [Finish.Close, .Disconnect, .Expire, .Delete, .DeleteFailed] { out.push(.End(end)) }
+        }
+    }
+
+    fn step(_m: Self, t: Trial, action: AssociationAction) -> Option<Trial> {
+        let next = t
+        match action {
+            .Match => next.matched = true,
+            .Prove(report) => next.report = .Some(report),
+            .End(end) => next.finish = .Some(end),
+        }
+        .Some(next)
+    }
+
+    fn check(m: Self, t: Trial, mut broken: Vec<verify.FailureId>) {
+        provide { Journal, Link(100), Adapter(.Idle, ""), NoPlans } {
+            let bond = test_bond()
+            let association: Association = match t.mode {
+                .Temporary => .Temporary,
+                .Enroll => .Enroll,
+                .Saved => .Saved(bond.clone()),
+            }
+            let s = Sync.new()
+            let result = s.start(1, 15, 123, 7, .Latest(.Internal), t.local, move association)
+            if !t.local && t.mode != .Temporary {
+                if result != .Busy || s.active() || s.remembered() {
+                    broken.push(verify.FailureId.invariant("USB", .Custom("USB opened a persistent association")))
+                }
+                return
+            }
+            let _ = s.poll(2, .{ used: 15 }, .{ name: "VANA", fit_id: 606 })
+            let advertised = match Listener.advertised() {
+                .Some(.Temporary) => t.mode == .Temporary,
+                .Some(.Enroll) => t.mode == .Enroll,
+                .Some(.Saved(record)) => t.mode == .Saved && record == bond,
+                .None => false,
+            }
+            if result != .Started || !advertised {
+                broken.push(verify.FailureId.invariant("offer", .Custom("wrong association advertised")))
+            }
+            let usb = (t.local || t.matched) && s.command(3, "PHONE CONFIRM 001234", true).status == "OK"
+            if t.local && t.matched { s.choose(4, .Match(s.screen(4)), true) }
+            if usb != (!t.local && t.matched) || s.remembered() {
+                broken.push(verify.FailureId.invariant("approval", .Custom("comparison granted persistent access")))
+            }
+            let writes = 0u32
+            if t.report is .Some(report) {
+                Listener.report(match report {
+                    .Waiting => .Waiting,
+                    .Failed => .Failed,
+                    .New | .SaveFailed => .New(bond.clone()),
+                    .Resumed => .Resumed,
+                })
+                s.establish(5) { record =>
+                    writes += 1
+                    assert record == bond
+                    report != .SaveFailed
+                }
+            }
+            let saving = t.mode == .Enroll && t.matched && t.report is .Some(.New | .SaveFailed)
+            let proving = t.mode == .Saved || (t.mode == .Enroll && t.matched)
+            let rejected = proving && t.report.is_some() && t.report != .Some(.Waiting) && !t.known()
+            if writes != (if saving { 1 } else { 0 }) || s.remembered() != t.known() || s.active() == rejected {
+                broken.push(verify.FailureId.invariant("proof", .Custom("wrong save or proof outcome")))
+            }
+
+            let _ = radio_step(mut s, .ChannelOpen, "", 6, 15)
+            if t.finish is .Some(.Delete | .DeleteFailed) {
+                check_delete(mut s, t.finish == .Some(.Delete), m, mut broken)
+                return
+            }
+            let assert .Ok(packet) = try framed("$SET_TIME$HEADERS").into_str()
+            let clock = radio_step(mut s, .Data(packet.len().to_u32()), packet, 7, 15)
+            let allowed = t.known() || (t.mode == .Temporary && t.matched)
+            if clock != (if allowed { .Some(1795500720000) } else { .None })
+                || (Received.sends() > 0) != allowed || s.remembered() != t.known() {
+                broken.push(verify.FailureId.invariant("dispatch", .Custom("unexpected clock update or reply")))
+            }
+            let .Some(end) = t.finish else { return }
+            match end {
+                .Close => s.close(),
+                .Disconnect => { let _ = radio_step(mut s, .Disconnected, "", 8, 15) },
+                .Expire => { let _ = radio_step(mut s, .Idle, "", 240001, 15) },
+                .Delete | .DeleteFailed => return,
+            }
+            if s.active() || s.remembered() {
+                broken.push(verify.FailureId.invariant("closure", .Custom("closed session still remembered")))
+            }
+        }
+    }
+}
+
+priv const SET_TIME: str = "PUT /api/time?unix_ms=1795500720000"
+
+priv fn check_delete(mut s: Sync, cleared: bool, model: AssociationModel, mut broken: Vec<verify.FailureId>)
+    needs { Peripheral, vana.fit.Source, Channel, Received, Plans } {
+    let packet = framed("DELETE /api/phone$HEADERS")
+    packet.push_bytes(framed("$SET_TIME$HEADERS"))
+    let removed = false
+    let first = provide { Fragments(packet.view_of(), 256) } {
+        s.poll_with(7, .{ used: 15 }, .{ name: "VANA", fit_id: 606 }) { op =>
+            assert op is .ForgetPhone
+            removed = cleared
+            if removed { (204, "") } else { (503, "") }
+        }
+    }
+    if removed && model != .SkipRetire { s.retire(7) }
+    let remembered = s.remembered()
+    let clock = radio_step(mut s, .Idle, "", 8, 15)
+    let replies = Received.replies()
+    let status: [u8] = if cleared { b"HTTP/1.1 204 " } else { b"HTTP/1.1 503 " }
+    if first.is_some() || clock != (if cleared { .None } else { .Some(1795500720000) }) {
+        broken.push(verify.FailureId.invariant("pipeline", .Custom("unexpected clock update after DELETE")))
+        return
+    }
+    if removed != cleared || !std.bytes.starts_with(replies[0], status)
+        || replies.len() != (if cleared { 2 } else { 3 }) || remembered == cleared || !s.active() {
+        broken.push(verify.FailureId.invariant("DELETE", .Custom("wrong response or session state")))
+    }
+    let _ = radio_step(mut s, .Idle, "", 1007, 15)
+    if s.active() == cleared || s.remembered() == cleared {
+        broken.push(verify.FailureId.invariant("retirement", .Custom("session outlived deletion or closed on failure")))
+    }
+}
+
+test "only saved or resumed phones are remembered until closure or DELETE" {
+    let graph = verify.spec<AssociationModel, Trial, AssociationAction>(.Actual).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 54
+    let broken = verify.spec<AssociationModel, Trial, AssociationAction>(.SkipRetire).try_explore(.{})
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = broken.verdict
+    assert id.op == "pipeline"
+    assert steps == [AssociationAction.Prove(.Resumed), .End(.Delete)]
+}

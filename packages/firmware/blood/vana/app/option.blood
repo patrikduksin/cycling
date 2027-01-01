@@ -1,0 +1,66 @@
+namespace vana.app
+
+pub fn App.parse_event(app: App, command: str) -> Option<Event> {
+    if command.starts_with("PROFILE ") { return profile_event(app, command) }
+    if !command.starts_with("OPTION ") { return event(command) }
+    let pair = std.text.split_once(command[7..], " ") ?? return .None
+    let value = pair.after
+    match pair.before {
+        "AUTO_PAUSE" => return .Some(.Automatic(flag(value)?)),
+        "AUTO_LAP" => {
+            if value == "OFF" { return .Some(.AutoLap(.Off)) }
+            if value == "START" { return .Some(.AutoLap(.AtStart)) }
+            let km = std.num.parse_u8(value) ?? return .None
+            if km < 1 || km > 100 { return .None }
+            return .Some(.AutoLap(.Every(km)))
+        },
+        "SOUNDS" => return .Some(.Sounds(flag(value)?)),
+        "THEME" => return match value { "DAY" => .Some(.Light(true)), "NIGHT" => .Some(.Light(false)), _ => .None },
+        "DISPLAY" => return .Some(.DisplayMode(vana.preferences.DisplayMode.parse(value)?)),
+        "BRIGHTNESS" => {
+            let percent = std.num.parse_u8(value) ?? return .None
+            if !valid_brightness(percent) || percent % 10 != 0 { return .None }
+            return .Some(.Brightness(percent))
+        },
+        "ZONE" => return .Some(.Zone(vana.clock.Zone.parse(value)?)),
+        "WHEEL" => {
+            let mm = std.num.parse_u16(value) ?? return .None
+            if !vana.preferences.wheel_size(mm.to_u64()) { return .None }
+            return .Some(.WheelSize(mm))
+        },
+        "WHEEL_MODE" => return match value {
+            "AUTO" => .Some(.WheelManual(false)),
+            "MANUAL" => .Some(.WheelManual(true)),
+            _ => .None,
+        },
+        _ => {},
+    }
+    let limits = app.limits
+    match pair.before {
+        "HR_LOW" => limits.heart_low_bpm = std.num.parse_u8(value) ?? return .None,
+        "HR_HIGH" => limits.heart_high_bpm = std.num.parse_u8(value) ?? return .None,
+        "POWER_LOW" => limits.power_low_w = std.num.parse_u16(value) ?? return .None,
+        "POWER_HIGH" => limits.power_high_w = std.num.parse_u16(value) ?? return .None,
+        "CADENCE_LOW" => limits.cadence_low_rpm = std.num.parse_u8(value) ?? return .None,
+        "FUEL" => limits.fuel_every_min = std.num.parse_u8(value) ?? return .None,
+        "RADAR" => limits.radar = flag(value)?,
+        _ => return .None,
+    }
+    if !limits.valid() { return .None }
+    .Some(.AlertSettings(limits))
+}
+
+priv fn flag(text: str) -> Option<bool> {
+    match text { "ON" => .Some(true), "OFF" => .Some(false), _ => .None }
+}
+
+pub fn App.option_report(app: App) -> str {
+    let a = app.limits
+    let theme = if app.light { "day" } else { "night" }
+    let display = app.display_mode.label()
+    let sounds = if app.sounds { "on" } else { "off" }
+    let auto = if app.automatic { "on" } else { "off" }
+    let lap = match app.auto_lap { .Off => "off", .AtStart => "start", .Every(km) => "$km" }
+    let mode = if app.wheel.manual { "manual" } else { "auto" }
+    "auto_pause=$auto auto_lap=$lap sounds=$sounds wheel=${app.wheel.mm} wheel_mode=$mode hr_low=${a.heart_low_bpm} hr_high=${a.heart_high_bpm} power_low=${a.power_low_w} power_high=${a.power_high_w} cadence_low=${a.cadence_low_rpm} fuel=${a.fuel_every_min} radar=${a.radar} theme=$theme display=$display brightness=${app.configured_brightness()} zone=${app.zone.label()} edited=${app.edited()}"
+}

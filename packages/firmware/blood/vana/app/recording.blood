@@ -1,0 +1,86 @@
+namespace vana.app
+
+priv fn service(mut j: Journal, mark: Option<vana.ride.Mark>, next: vana.ride.Ride,
+                sample: vana.record.Sample, splits: [vana.record.Lap]) -> Append
+    needs { Storage } fails { MediaError } {
+    let point = sample
+    if mark == .Some(.Pause) { point.speed_mm_s = next.stop_speed() }
+    commit(mut j, mark, next.summary(), point, splits)?
+}
+
+@inline(never)
+priv fn train(mut app: App, mut next: vana.ride.Ride, mark: Option<vana.ride.Mark>,
+              sample: vana.record.Sample, interval: Option<OdometerStep>) -> Append
+    needs { Storage } fails { MediaError } {
+    let candidate = app.training.clone()
+    if mark == .Some(.Lap) { let _ = candidate.skip() }
+    let before = candidate.stats().steps_done
+    if interval is .Some(step) {
+        let point = step.settled.sample
+        let _ = candidate.add(step.ms, step.mm, .{
+            power_w: point.power_watts, heart_bpm: point.heart_bpm, cadence_rpm: cadence_rpm(point.cadence_tenths),
+        })
+    }
+    let after = candidate.stats().steps_done
+    let count = (after - before).to_u64()
+    let splits: [vana.record.Lap; 4] = [.Step; 4]
+    let saved = std.num.min(count, splits.len())
+    for i in 0..saved {
+        let step = if i + 1 == saved { after - 1 } else { before + i.to_u16() }
+        if candidate.distance_step(step) { splits[i] = .DistanceStep }
+    }
+    let result = service(mut app.journal, mark, next, sample, splits[..saved])?
+    if result != .Exhausted {
+        for _ in 0..count { next.step_lap() }
+    }
+    app.training = candidate
+    result
+}
+
+priv fn record(mut app: App, mut next: vana.ride.Ride, action: Option<vana.ride.Mark>,
+               elevation: Elevation, interval: Option<OdometerStep>) -> Append
+    needs { Storage } fails { MediaError } {
+    if action.is_none() && next.summary().phase is .Home | .Done { return .Recorded }
+    let pausing = app.journal.writer.pausing()
+    let mark: Option<vana.ride.Mark> = if pausing && action.is_none() { .Some(.Pause) } else { action }
+    let sample = match mark {
+        .Some(.Sample) | .Some(.Pause) | .Some(.Finish) => sample_now(app, elevation),
+        .Some(.Resume) if pausing => sample_now(app, elevation),
+        _ => vana.record.Sample {},
+    }
+    if pausing { sample.speed_mm_s = app.ride.stop_speed() }
+    let workout = app.training.loaded() && !skips_today(app)
+    if next.summary().phase != .Home && next.summary().phase != .Done && !rebuilding(app) {
+        let fix = app.sensors.timed_position(app.last_ms)
+        let pos = fix.map { move item => (item.1.lat_e7, item.1.lon_e7) }
+        let at = fix.map { move item => item.0 }
+        if app.auto_lap == .AtStart && !workout && mark != .Some(.Lap) {
+            let candidate = next.clone()
+            if candidate.position_lap(pos, true, at) {
+                let result = service(mut app.journal, mark, candidate, sample, [.Position])?
+                if result != .Exhausted { next = candidate }
+                else { let _ = next.position_lap(pos, false, at) }
+                return result
+            }
+            next = candidate
+        } else { let _ = next.position_lap(pos, false, at) }
+    }
+    if workout && (interval.is_some() || mark == .Some(.Lap)) {
+        return train(mut app, mut next, mark, sample, interval)?
+    }
+    // Rust flushes the batch first. The next pass can still close a workout
+    // step at the frozen active time, before the pause event reaches storage.
+    if workout && !app.training.done() && elevation.draining {
+        return commit(mut app.journal, mark, next.summary(), sample, [], true)?
+    }
+    if !workout && (mark == .Some(.Sample) || mark == .Some(.Pause)) && app.auto_lap is .Every(km) {
+        let candidate = next.clone()
+        if candidate.distance_lap(km) {
+            let result = service(mut app.journal, mark, candidate, sample, [.Distance])?
+            if result != .Exhausted { next = candidate }
+            return result
+        }
+    }
+    if mark is .Some(change) { return append(mut app.journal, change, next.summary(), sample)? }
+    .Recorded
+}

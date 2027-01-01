@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Compare full Blood rebuilds, warm no-ops and UI edits in nix develop .#blood-s3."""
+
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import statistics
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def build(root, profile, *extra, env=None):
+    command = ["./build"] + (["--release"] if profile == "release" else [])
+    command.extend(extra)
+    start = time.monotonic()
+    result = subprocess.run(command, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    elapsed = time.monotonic() - start
+    if result.returncode:
+        raise SystemExit(result.stdout)
+    return float(re.search(r"Blood ([\d.]+)s,", result.stdout)[1]), elapsed
+
+
+def measure(root, profile):
+    ui = root / "vana/ui"
+    screen = ui / "home.blood"
+    workout = ui / "workout.blood"
+    home_source = screen.read_text()
+    workout_source = workout.read_text()
+    for path, source, label in ((screen, home_source, '"Ride"'), (workout, workout_source, '"No workout"')):
+        if source.count(label) != 1:
+            raise SystemExit(f"Expected one {label} edit site in {path}")
+    out = root.parents[2] / ".local/blood" / profile
+    log = out / ".ninja_log"
+    print(f"{profile} warming up", flush=True)
+    build(root, profile)
+    binary, = out.glob("*.bin")
+    image = binary.read_bytes()
+    print(f"{profile} unedited image {len(image)} bytes", flush=True)
+    archive = out / "libvana.a"
+    original = archive.read_bytes()
+    with tempfile.TemporaryDirectory() as cache:
+        blood, wall = build(root, profile, env=dict(os.environ, BLOOD_CACHE_DIR=cache))
+        if not any(Path(cache).iterdir()):
+            raise SystemExit("Full rebuild did not populate the empty Blood cache")
+        if archive.read_bytes() != original or binary.read_bytes() != image:
+            raise SystemExit(f"Full Blood rebuild changed the {profile} archive or image")
+        print(f"{profile} empty Blood cache, warm SDK: Blood {blood:.3f}s, wall {wall:.3f}s", flush=True)
+    samples = {"no-op": [], "home": [], "home + workout": []}
+    for _ in range(5):
+        for case, rows in samples.items():
+            labels = []
+            if case != "no-op":
+                home = "Ride " + secrets.token_hex(4)
+                screen.write_text(home_source.replace('"Ride"', f'"{home}"'))
+                labels.append(home)
+            if case == "home + workout":
+                plan = "Plan " + secrets.token_hex(4)
+                workout.write_text(workout_source.replace('"No workout"', f'"{plan}"'))
+                labels.append(plan)
+
+            offset = log.stat().st_size
+            blood, wall = build(root, profile)
+            previous, image = image, binary.read_bytes()
+            for label in labels:
+                if label.encode() not in image:
+                    raise SystemExit(f"Missing {label} in {binary}")
+            durations = {}
+            with log.open() as stream:
+                stream.seek(offset)
+                for line in stream:
+                    start, end, _, target, _ = line.split("\t")
+                    durations[target] = (int(end) - int(start)) / 1000
+            elf = binary.with_suffix(".elf").name
+            if case == "no-op":
+                if image != previous or elf in durations or ".bin_timestamp" in durations:
+                    raise SystemExit(f"Unexpected image rebuild on {profile} no-op")
+                link = package = 0
+            else:
+                link = durations[elf]
+                package = durations[".bin_timestamp"]
+            package += durations["esp-idf/esptool_py/CMakeFiles/app_check_size"]
+            rows.append((blood, link, package, wall))
+    screen.write_text(home_source)
+    workout.write_text(workout_source)
+    for case, rows in samples.items():
+        blood, link, package, wall = map(statistics.median, zip(*rows))
+        times = [row[-1] for row in rows]
+        print(f"{profile} {case} median of {len(rows)}: Blood {blood:.3f}s, stock link {link:.3f}s, "
+              f"packaging + size check {package:.3f}s, wall {wall:.3f}s "
+              f"({min(times):.3f}-{max(times):.3f}s)", flush=True)
+
+
+def check_link_flags(root):
+    cmake = root / "c606/CMakeLists.txt"
+    original = cmake.read_text()
+    local = root.parents[2] / ".local"
+    saved = local / "snapshots/original"
+    build(root, "dev", "--out", saved)
+    binary, = (local / "blood/dev").glob("*.bin")
+    snapshot = saved / binary.name
+    before = snapshot.read_bytes()
+    if not snapshot.with_suffix(".map").is_file() or snapshot.with_suffix(".elf").read_bytes() != binary.with_suffix(".elf").read_bytes():
+        raise SystemExit("Missing or stale ELF or map in private build")
+    for value in (624, 625, None):
+        extra = f'\nidf_toolchain_add_flags(LINK_OPTIONS "-Wl,--defsym=probe_link={value}")\n' if value else ""
+        cmake.write_text(original + extra)
+        build(root, "dev")
+        if snapshot.read_bytes() != before:
+            raise SystemExit("A relink changed the private image")
+        symbols = subprocess.check_output(["xtensa-esp32s3-elf-nm", binary.with_suffix(".elf")], text=True)
+        found = re.search(r"^([0-9a-f]+) A probe_link$", symbols, re.MULTILINE)
+        if (int(found[1], 16) if found else None) != value:
+            raise SystemExit(f"Stale linker flags for probe_link={value}")
+    if binary.read_bytes() != before:
+        raise SystemExit("Reverting the linker flag did not restore the app")
+    print("dev linker flag change, reversal and private image verified")
+
+
+if __name__ == "__main__":
+    local = ROOT.parents[2] / ".local"
+    local.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=local) as work:
+        firmware = Path(work) / "packages/firmware"
+        shutil.copytree(ROOT, firmware / "blood")
+        (firmware / "c606").mkdir()
+        shutil.copy(ROOT.parent / "c606/device.toml", firmware / "c606")
+        for profile in ("dev", "release"):
+            measure(firmware / "blood", profile)
+        check_link_flags(firmware / "blood")

@@ -1,0 +1,175 @@
+namespace vana.card
+
+/// A pending replacement owns no live sectors. Recheck its allocation before
+/// each chunk and verify the extent at commit because writers can share it.
+pub struct FileWriter {
+    priv dir: FileHeader,
+    priv entry: FileEntry,
+    priv written: u32 = 0,
+    priv stopped: bool = false,
+}
+
+pub fn FileWriter.written(w: FileWriter) -> u32 { w.written }
+
+priv fn writable_directory() -> FileHeader needs { Blocks } fails { FileError } {
+    let dir = file_header()?
+    if dir.generation == std.u64.MAX { fail .Range }
+    dir
+}
+
+// Next fit, wrapping once. Each collision rules out all starts through
+// the last sector of that file, independent of the volume size.
+priv fn allocate_file(entries: [FileEntry], dir: FileHeader, length: u32) -> u32 fails { FileError } {
+    if length == 0 { return 0 }
+    let need = file_sectors(length)
+    let data = dir.files.sectors - FILE_DATA
+    if need > data { fail .Full }
+    let cursor = if dir.cursor < data { dir.cursor } else { 0u32 }
+    for (first, limit) in [(cursor, data), (0u32, cursor)] {
+        let start = first
+        while start < limit && start <= data - need {
+            let next = start
+            for file in entries {
+                if overlaps(file, start, start + need) {
+                    next = std.num.max(next, file.start + file_sectors(file.length))
+                }
+            }
+            if next == start { return start }
+            start = next
+        }
+    }
+    fail .Full
+}
+
+priv fn file_slot(entries: [FileEntry], name: [u8]) -> u64 fails { FileError } {
+    let free: u64 = 0
+    for file in entries {
+        if named(file, name) { return file.slot }
+        if file.slot == free { free += 1 }
+    }
+    if free == FILE_CAPACITY { fail .Full }
+    free
+}
+
+pub fn file_begin(name: [u8], length: u32) -> FileWriter needs { Blocks } fails { FileError } {
+    if !valid_name(name) { fail .Name }
+    if length > MAX_FILE { fail .TooLarge }
+    let dir = writable_directory()?
+    let entries = load_entries(dir)?
+    let entry = FileEntry {
+        slot: file_slot(entries, name)?, start: allocate_file(entries, dir, length)?,
+        length, crc: 0, revision: ((dir.generation + 1) & 0xffffffff).to_u32(),
+    }
+    let _ = std.slice.copy_bytes(mut entry.name, name)
+    FileWriter { dir, entry }
+}
+
+/// Whole sectors except for a final short chunk. Discard on any media error.
+pub fn FileWriter.write(mut w: FileWriter, bytes: [u8]) needs { Blocks, Write } fails { FileError } {
+    if w.stopped { fail .Stale }
+    let left = (w.entry.length - w.written).to_u64()
+    if bytes.len() > left || (bytes.len() < left && bytes.len() % 512 != 0) { fail .Range }
+    errdefer w.stopped = true
+    if file_header()? != w.dir { fail .Stale }
+    let first = w.dir.files.start + FILE_DATA + w.entry.start + w.written / 512
+    let done: u64 = 0
+    while done < bytes.len() {
+        let at = first + (done / 512).to_u32()
+        if bytes.len() - done < 512 {
+            let tail: [u8; 512] = [0; 512]
+            let _ = std.slice.copy_bytes(mut tail, bytes[done..])
+            Write.write(at, tail) catch { _ => fail .Io }
+            break
+        }
+        Write.write(at, bytes[done..done + 512]) catch { _ => fail .Io }
+        done += 512
+    }
+    w.entry.crc = std.hash.crc32_from(w.entry.crc, bytes)
+    w.written += bytes.len().to_u32()
+}
+
+priv fn verify_file(dir: FileHeader, file: FileEntry) needs { Blocks } fails { FileError } {
+    let b: [u8; 512] = [0; 512]
+    let crc: u32 = 0
+    let first = dir.files.start + FILE_DATA + file.start
+    for i in 0..file_sectors(file.length).to_u64() {
+        Blocks.read(first + i.to_u32(), mut b) catch { _ => fail .Io }
+        crc = std.hash.crc32_from(crc, b[..std.num.min(512, file.length.to_u64() - i * 512)])
+    }
+    if crc != file.crc { fail .Mismatch }
+}
+
+/// A lost header acknowledgement can still mean success. Remount to find out.
+pub fn FileWriter.commit(move w: FileWriter, crc: u32) -> FileEntry needs { Blocks, Write } fails { FileError } {
+    if w.stopped { fail .Stale }
+    if w.written != w.entry.length { fail .Range }
+    if w.entry.crc != crc { fail .Mismatch }
+    if file_header()? != w.dir { fail .Stale }
+    verify_file(w.dir, w.entry)?
+    let entries = load_entries(w.dir)?
+    commit_slot(w.dir, entries, w.entry.slot, .Some(w.entry))?
+    w.entry
+}
+
+pub fn file_delete(name: [u8]) needs { Blocks, Write } fails { FileError } {
+    if !valid_name(name) { fail .Name }
+    let dir = writable_directory()?
+    let entries = load_entries(dir)?
+    for file in entries {
+        if named(file, name) { return commit_slot(dir, entries, file.slot, .None)? }
+    }
+    fail .NotFound
+}
+
+priv fn encode_file(file: FileEntry, mut sector: [u8]) {
+    let pos = file.slot % 8 * 64
+    let _ = std.slice.copy_bytes(mut sector[pos..pos + 40], file.name)
+    std.bytes.store_u32_le_slice(mut sector, pos + 40, file.length)
+    std.bytes.store_u32_le_slice(mut sector, pos + 44, file.start)
+    std.bytes.store_u32_le_slice(mut sector, pos + 48, file.crc)
+    std.bytes.store_u32_le_slice(mut sector, pos + 52, file.revision)
+}
+
+priv fn write_entries(at: u32, sector: [u8]) needs { Blocks, Write } fails { FileError } {
+    let other: [u8; 512] = [0; 512]
+    Blocks.read(at, mut other) catch { _ => fail .Io }
+    if other[..] == sector { return }
+    Write.write(at, sector) catch { _ => fail .Io }
+    Blocks.read(at, mut other) catch { _ => fail .Io }
+    if other[..] != sector { fail .Io }
+}
+
+priv fn commit_slot(dir: FileHeader, entries: [FileEntry], slot: u64, replacement: Option<FileEntry>)
+    needs { Blocks, Write } fails { FileError } {
+    if file_header()? != dir { fail .Stale }
+    let target = if dir.base == dir.files.start { dir.files.start + FILE_COPY_B } else { dir.files.start }
+    let next = dir.clone()
+    next.count = 0
+    let b: [u8; 512] = [0; 512]
+    for i in 0..16 {
+        std.slice.fill(mut b, 0)
+        for file in entries {
+            if file.slot / 8 == i && file.slot != slot {
+                encode_file(file, mut b)
+                next.count += 1
+            }
+        }
+        if replacement is .Some(file) && file.slot / 8 == i {
+            encode_file(file, mut b)
+            next.count += 1
+            if file.length > 0 { next.cursor = file.start + file_sectors(file.length) }
+        }
+        next.crcs[i] = std.hash.crc32(b)
+        write_entries(target + 1 + i.to_u32(), b)?
+    }
+
+    std.slice.fill(mut b, 0)
+    let _ = std.slice.copy_bytes(mut b[..13], b"CYCLING-FILES")
+    b[16] = 2
+    std.bytes.store_u16_le_slice(mut b, 18, next.count.to_u16())
+    std.bytes.store_u64_le_slice(mut b, 24, dir.id)
+    std.bytes.store_u64_le_slice(mut b, 32, dir.generation + 1)
+    std.bytes.store_u32_le_slice(mut b, 40, next.cursor)
+    for i in 0..16 { std.bytes.store_u32_le_slice(mut b, 64 + i * 4, next.crcs[i]) }
+    publish(target, mut b) catch { _ => fail .Io }
+}

@@ -14,6 +14,7 @@
     CONFIG_BT_NIMBLE_SM_LEGACY || CONFIG_BT_NIMBLE_SM_SC_DEBUG_KEYS || \
     CONFIG_BT_NIMBLE_STATIC_PASSKEY || CONFIG_BT_NIMBLE_HANDLE_REPEAT_PAIRING_DELETION || \
     CONFIG_BT_NIMBLE_SM_LVL != 4 || CONFIG_BT_NIMBLE_SM_SC_ONLY != 1 || \
+    CONFIG_BT_NIMBLE_ENABLE_CONN_REATTEMPT || \
     CONFIG_BT_NIMBLE_MAX_CONNECTIONS != 1 || CONFIG_BT_NIMBLE_L2CAP_COC_MAX_NUM != 1
 #error "The phone bench requires a single Secure Connections link and channel"
 #endif
@@ -27,10 +28,12 @@ static uint16_t revision_handle;
 
 enum phase {
     OFF, PAIRABLE, NUMERIC, KEY_CHECKED, PENDING, CONFIRMED,
-    VERIFIED, OPENED, STREAM, CLOSED, LOST, FAILED, STOPPED
+    VERIFIED, OPENED, STREAM, CLOSED, LOST, FAILED, DRAINING, WAIT_LINK, BLOCKED
 };
 static atomic_int phase;
 static atomic_int connection = BLE_HS_CONN_HANDLE_NONE;
+static atomic_uint generation = 1;
+static struct ble_npl_event barrier;
 static uint32_t comparison;
 static uint64_t pair_by_ms, close_at_ms;
 
@@ -47,7 +50,7 @@ static bool advance(int from, int to)
 int phone_active(void)
 {
     int p = phase;
-    return (p > OFF && p < LOST) || ble_gap_adv_active() || connection != BLE_HS_CONN_HANDLE_NONE;
+    return p != OFF && p != BLOCKED;
 }
 
 static void finish(int reason)
@@ -140,37 +143,30 @@ static const struct ble_gatt_svc_def services[] = {
     {0},
 };
 
-void ble_store_config_init(void);
-
-int phone_configure(void)
-{
-    ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_DISP_YES_NO;
-    ble_hs_cfg.sm_bonding = 1;
-    ble_hs_cfg.sm_mitm = 1;
-    ble_hs_cfg.sm_sc = 1;
-    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC;
-    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC;
-    ble_store_config_init();
-    ble_svc_gap_init();
-    ble_svc_gatt_init();
-    return ble_svc_gap_device_name_set((const char *)name) ||
-           ble_gatts_count_cfg(services) || ble_gatts_add_svcs(services);
-}
-
 static void terminate(uint16_t handle)
 {
     int rc = ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
     if (rc && rc != BLE_HS_EALREADY && rc != BLE_HS_ENOTCONN) ble_hs_sched_reset(rc);
 }
 
+static void resume_drain(void)
+{
+    if (advance(WAIT_LINK, DRAINING)) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &barrier);
+}
+
 static int gap(struct ble_gap_event *event, void *arg)
 {
+    if ((uintptr_t)arg != generation) {
+        return event->type == BLE_GAP_EVENT_REPEAT_PAIRING ? BLE_GAP_REPEAT_PAIRING_IGNORE : 0;
+    }
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status) {
             phone_reset();
             // A failed remote feature query can leave the ACL up in IDF 5.5.6.
             if (!ble_gap_conn_find(event->connect.conn_handle, NULL)) terminate(event->connect.conn_handle);
+            // A disconnect before CONNECT can be reported as a failed CONNECT.
+            resume_drain();
             break;
         }
         // SMP can run while NimBLE defers CONNECT for remote version discovery.
@@ -182,6 +178,7 @@ static int gap(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_DISCONNECT:
         connection = BLE_HS_CONN_HANDLE_NONE;
         finish(LOST);
+        resume_drain();
         break;
     case BLE_GAP_EVENT_TERM_FAILURE:
         ble_hs_sched_reset(event->term_failure.status);
@@ -354,13 +351,75 @@ static void transmit(struct ble_npl_event *event)
     if (rc && !stalled) phone_reset();
 }
 
+// Private IDF 5.5.6 APIs. CONNECT may still be deferred for a live ACL.
+// The SC keypair is otherwise cached across pairings, even after store clear.
+uint16_t ble_hs_atomic_first_conn_handle(void);
+void ble_sm_sc_init(void);
+
+// Runs on the host after adv_stop and all previously queued TX and callbacks.
+// ACL deletion frees deferred GAP/ATT events and CoC buffers before reuse.
+static void drain(struct ble_npl_event *event)
+{
+    uint16_t handle = ble_hs_atomic_first_conn_handle();
+    if (handle != BLE_HS_CONN_HANDLE_NONE) {
+        if (handle != connection) terminate(handle);
+        phase = WAIT_LINK;
+        return;
+    }
+    if (ble_gap_adv_active() || channel || ble_store_clear()) {
+        phase = BLOCKED;
+        return;
+    }
+    ble_sm_sc_init();
+    generation++;
+    connection = BLE_HS_CONN_HANDLE_NONE;
+    subscribed = false;
+    ack = 0;
+    comparison = 0;
+    ready_to_send = false;
+    xQueueReset(incoming);
+    phase = OFF;
+}
+
+void ble_store_config_init(void);
+
+int phone_configure(void)
+{
+    static StaticQueue_t queue;
+    static uint8_t storage[RX * sizeof(frame_t)];
+    incoming = xQueueCreateStatic(RX, sizeof(frame_t), storage, &queue);
+    if (!incoming) return -1;
+    ble_npl_event_init(&pump, transmit, NULL);
+    ble_npl_event_init(&barrier, drain, NULL);
+
+    ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_DISP_YES_NO;
+    ble_hs_cfg.sm_bonding = 1;
+    ble_hs_cfg.sm_mitm = 1;
+    ble_hs_cfg.sm_sc = 1;
+    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC;
+    ble_store_config_init();
+    ble_svc_gap_init();
+    ble_svc_gatt_init();
+    return ble_svc_gap_device_name_set((const char *)name) ||
+           ble_gatts_count_cfg(services) || ble_gatts_add_svcs(services) ||
+           ble_l2cap_create_server(PSM, FRAME, coc, NULL);
+}
+
 int32_t board_phone_start(uint32_t value, uint64_t pair_by, uint64_t close_at, uint8_t *peer, size_t capacity)
 {
-    if (phase != OFF || !peer || capacity < 6) return -1;
+    if (!peer || capacity < 6 || pair_by <= now_ms() || close_at < pair_by) return -1;
+    int p = phase;
+    if (p == DRAINING || p == WAIT_LINK) {
+        if (p == WAIT_LINK && ble_hs_atomic_first_conn_handle() == BLE_HS_CONN_HANDLE_NONE) resume_drain();
+        return 1;
+    }
+    if (p != OFF) return -1;
     int32_t status = ble_ready();
     if (status != 0) return status;
     if (ble_gap_disc_active()) return -1;
 
+    static ble_addr_t previous;
     ble_addr_t address;
     const struct ble_hs_adv_fields adv = {
         .flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP,
@@ -372,21 +431,18 @@ int32_t board_phone_start(uint32_t value, uint64_t pair_by, uint64_t close_at, u
     const struct ble_gap_adv_params params = {
         .conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN,
     };
+    if (ble_hs_id_gen_rnd(0, &address) || !memcmp(previous.val, address.val, sizeof(address.val)) ||
+        ble_hs_id_set_rnd(address.val) || ble_gap_adv_set_fields(&adv) ||
+        ble_gap_adv_rsp_set_fields(&response)) return -1;
     uint64_t now = now_ms();
-    if (pair_by <= now || pair_by - now > INT32_MAX || close_at < pair_by) return -1;
+    if (pair_by <= now || pair_by - now > INT32_MAX) return -1;
+    previous = address;
     pair_by_ms = pair_by;
     close_at_ms = close_at;
     revision = value;
-    static StaticQueue_t queue;
-    static uint8_t storage[RX * sizeof(frame_t)];
-    incoming = xQueueCreateStatic(RX, sizeof(frame_t), storage, &queue);
-    if (!incoming) return -1;
-    ble_npl_event_init(&pump, transmit, NULL);
     phase = PAIRABLE;
-    if (ble_hs_id_gen_rnd(0, &address) || ble_hs_id_set_rnd(address.val) ||
-        ble_l2cap_create_server(PSM, FRAME, coc, NULL) ||
-        ble_gap_adv_set_fields(&adv) || ble_gap_adv_rsp_set_fields(&response) ||
-        ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, NULL, (int32_t)(pair_by - now), &params, gap, NULL)) {
+    if (ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, NULL, (int32_t)(pair_by - now), &params,
+                          gap, (void *)(uintptr_t)generation)) {
         board_phone_stop();
         return -1;
     }
@@ -403,7 +459,7 @@ int32_t board_phone_next(uint8_t *out, size_t cap, uint16_t *mtu, uint16_t *mps)
         return -3;
     }
     int p = phase;
-    if (p == OFF || p == STOPPED || p == FAILED) return -1;
+    if (p == OFF || p >= FAILED) return -1;
     if (p == LOST) return -2;
     if (p == CLOSED) {
         xQueueReset(incoming);
@@ -436,12 +492,14 @@ int32_t board_phone_send(const uint8_t *bytes, size_t length)
 
 void board_phone_stop(void)
 {
-    int previous = atomic_exchange(&phase, STOPPED);
-    if (previous == OFF || previous == STOPPED) return;
-    if (ble_gap_adv_active()) {
-        int rc = ble_gap_adv_stop();
-        if (rc && rc != BLE_HS_EALREADY) ble_hs_sched_reset(rc);
-    }
+    int p = phase;
+    do {
+        if (p == OFF || p >= DRAINING) return;
+    } while (!atomic_compare_exchange_weak(&phase, &p, DRAINING));
+
+    int rc = ble_gap_adv_stop();
+    if (rc && rc != BLE_HS_EALREADY) ble_hs_sched_reset(rc);
     uint16_t handle = connection;
     if (handle != BLE_HS_CONN_HANDLE_NONE) terminate(handle);
+    ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &barrier);
 }

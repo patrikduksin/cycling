@@ -188,8 +188,26 @@ struct ble_hs_adv_fields {
 struct ble_gap_adv_params { int conn_mode, disc_mode; };
 typedef int gap_callback(struct ble_gap_event *, void *);
 static gap_callback *on_gap;
+static void *gap_arg;
 static struct ble_gap_conn_desc security = {{1, 1, 1, 16}};
 static int ready, scanning, advertising, terminated, resets;
+static bool acl, terminating, stored_keys, cached_keypair;
+static int clear_error, advertise_error, duration_ms;
+static uint8_t address_id;
+
+uint16_t ble_hs_atomic_first_conn_handle(void) { return acl ? LINK : BLE_HS_CONN_HANDLE_NONE; }
+static int ble_store_clear(void)
+{
+    assert(!acl && !advertising);
+    if (!clear_error) stored_keys = false;
+    return clear_error;
+}
+
+void ble_sm_sc_init(void)
+{
+    assert(!acl && !advertising);
+    cached_keypair = false;
+}
 
 int32_t ble_ready(void) { return ready; }
 static int ble_gap_disc_active(void) { return scanning; }
@@ -197,7 +215,7 @@ static int ble_gap_adv_active(void) { return advertising; }
 static void ble_hs_sched_reset(int reason) { resets++; }
 static int ble_gap_adv_stop(void)
 {
-    assert(advertising);
+    if (!advertising) return BLE_HS_EALREADY;
     advertising = 0;
     return 0;
 }
@@ -205,12 +223,15 @@ static int ble_gap_adv_stop(void)
 static int ble_gap_conn_find(int handle, struct ble_gap_conn_desc *desc)
 {
     if (desc) *desc = security;
-    return handle == LINK ? 0 : BLE_HS_ENOTCONN;
+    return acl && handle == LINK ? 0 : BLE_HS_ENOTCONN;
 }
 
 static int ble_gap_terminate(int handle, int reason)
 {
     assert(handle == LINK && reason == BLE_ERR_REM_USER_CONN_TERM);
+    if (!acl) return BLE_HS_ENOTCONN;
+    if (terminating) return BLE_HS_EALREADY;
+    terminating = true;
     terminated++;
     return 0;
 }
@@ -218,7 +239,7 @@ static int ble_gap_terminate(int handle, int reason)
 static int ble_hs_id_gen_rnd(int nrpa, ble_addr_t *addr)
 {
     assert(!nrpa);
-    *addr = (ble_addr_t){{1, 2, 3, 4, 5, 0xc0}};
+    *addr = (ble_addr_t){{++address_id, 2, 3, 4, 5, 0xc0}};
     return 0;
 }
 
@@ -238,24 +259,31 @@ static int ble_gap_adv_rsp_set_fields(const struct ble_hs_adv_fields *f)
 static int ble_gap_adv_start(int type, void *addr, int duration, const struct ble_gap_adv_params *p,
                              gap_callback *callback, void *arg)
 {
-    assert(!advertising && type == BLE_OWN_ADDR_RANDOM && duration == PAIR_BY && !arg);
+    assert(!advertising && !acl && !stored_keys && !cached_keypair);
+    assert(type == BLE_OWN_ADDR_RANDOM && duration > 0);
+    if (advertise_error) return advertise_error;
+    duration_ms = duration;
     advertising = 1;
     on_gap = callback;
+    gap_arg = arg;
     return 0;
 }
 
 struct ble_npl_event { void (*fn)(struct ble_npl_event *); };
-static struct ble_npl_event *pending;
+static struct ble_npl_event *pending[4];
+static size_t pending_count;
 static void *nimble_port_get_dflt_eventq(void) { return NULL; }
 static void ble_npl_event_init(struct ble_npl_event *e, void (*fn)(struct ble_npl_event *), void *arg)
 {
+    assert(!e->fn);
     e->fn = fn;
 }
 
 static void ble_npl_eventq_put(void *queue, struct ble_npl_event *e)
 {
-    assert(!pending || pending == e);
-    pending = e;
+    for (size_t i = 0; i < pending_count; i++) if (pending[i] == e) return;
+    assert(pending_count < sizeof(pending) / sizeof(*pending));
+    pending[pending_count++] = e;
 }
 
 struct ble_l2cap_chan { int id; };
@@ -278,7 +306,7 @@ static uint8_t sent[128 * 256];
 
 static int ble_l2cap_create_server(int psm, int mtu, coc_callback *callback, void *arg)
 {
-    assert(psm == 0x81 && mtu == 256 && !arg);
+    assert(!on_coc && psm == 0x81 && mtu == 256 && !arg);
     on_coc = callback;
     return 0;
 }

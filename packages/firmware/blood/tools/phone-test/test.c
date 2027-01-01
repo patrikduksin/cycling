@@ -9,9 +9,9 @@ static uint16_t announced_mtu, announced_mps;
 
 static void pump_host(void)
 {
-    if (!pending) return;
-    struct ble_npl_event *event = pending;
-    pending = NULL;
+    if (!pending_count) return;
+    struct ble_npl_event *event = pending[0];
+    memmove(pending, pending + 1, --pending_count * sizeof(*pending));
     event->fn(event);
 }
 
@@ -27,7 +27,7 @@ static int start(void)
 {
     uint8_t addr[6];
     int rc = board_phone_start(REVISION, PAIR_BY, CLOSE_AT, addr, sizeof(addr));
-    if (!rc) assert(!memcmp(addr, (uint8_t[]){0xc0, 5, 4, 3, 2, 1}, 6));
+    if (!rc) assert(!memcmp(addr, (uint8_t[]){0xc0, 5, 4, 3, 2, address_id}, 6));
     return rc;
 }
 
@@ -42,19 +42,21 @@ static void advertise(void)
     scanning = 1;
     assert(start() == -1 && !advertising);
     scanning = 0;
-    assert(!start() && advertising && phone_active());
+    assert(!start() && advertising && phone_active() && duration_ms == PAIR_BY);
     assert(start() == -1 && board_phone_passkey() == -1);
 }
 
 static void connected(void)
 {
+    acl = true;
     advertising = 0;
-    on_gap(&(struct ble_gap_event){.type = BLE_GAP_EVENT_CONNECT, .connect.conn_handle = LINK}, NULL);
+    on_gap(&(struct ble_gap_event){.type = BLE_GAP_EVENT_CONNECT, .connect.conn_handle = LINK}, gap_arg);
 }
 
 static void drop(void)
 {
-    on_gap(&(struct ble_gap_event){.type = BLE_GAP_EVENT_DISCONNECT}, NULL);
+    acl = terminating = false;
+    on_gap(&(struct ble_gap_event){.type = BLE_GAP_EVENT_DISCONNECT}, gap_arg);
 }
 
 static void prompt(uint32_t number)
@@ -62,12 +64,13 @@ static void prompt(uint32_t number)
     on_gap(&(struct ble_gap_event){
         .type = BLE_GAP_EVENT_PASSKEY_ACTION,
         .passkey = {.conn_handle = LINK, .params = {BLE_SM_IOACT_NUMCMP, number}},
-    }, NULL);
+    }, gap_arg);
 }
 
 static void encrypted(void)
 {
-    on_gap(&(struct ble_gap_event){.type = BLE_GAP_EVENT_ENC_CHANGE, .enc_change.conn_handle = LINK}, NULL);
+    stored_keys = true;
+    on_gap(&(struct ble_gap_event){.type = BLE_GAP_EVENT_ENC_CHANGE, .enc_change.conn_handle = LINK}, gap_arg);
 }
 
 static void subscribe(bool enable)
@@ -75,7 +78,7 @@ static void subscribe(bool enable)
     on_gap(&(struct ble_gap_event){
         .type = BLE_GAP_EVENT_SUBSCRIBE,
         .subscribe = {.conn_handle = LINK, .attr_handle = REVISION_HANDLE, .cur_notify = enable},
-    }, NULL);
+    }, gap_arg);
 }
 
 enum { READ_PSM, READ_REVISION, ACK };
@@ -135,6 +138,7 @@ static void select_action(uint8_t action)
 
 static int derive(const uint8_t *x)
 {
+    cached_keypair = true;
     uint8_t dummy[32] = {0};
     return __wrap_ble_sm_alg_gen_dhkey(x, dummy, dummy, dummy);
 }
@@ -148,7 +152,8 @@ static void check_key(void)
     assert(access_attr(READ_PSM, &value, 0) == BLE_ATT_ERR_INSUFFICIENT_AUTHEN);
     select_action(BLE_SM_IOACT_NUMCMP);
     select_action(BLE_SM_IOACT_NUMCMP);
-    assert(!derive(normal_x) && derived == 1);
+    int before = derived;
+    assert(!derive(normal_x) && derived == before + 1);
 }
 
 static void pending_number(void)
@@ -212,17 +217,18 @@ static void connect_after_stop(void)
 
 static void connect_failed(int handle)
 {
+    acl = handle == LINK;
     advertising = 0;
     on_gap(&(struct ble_gap_event){
         .type = BLE_GAP_EVENT_CONNECT, .connect = {.status = 5, .conn_handle = handle},
-    }, NULL);
-    assert(poll_app() == -1 && terminated == (handle == LINK) && !phone_active());
+    }, gap_arg);
+    assert(poll_app() == -1 && terminated == acl && phone_active() == acl);
 }
 
 static void advertising_expired(void)
 {
     advertising = 0;
-    on_gap(&(struct ble_gap_event){.type = BLE_GAP_EVENT_ADV_COMPLETE}, NULL);
+    on_gap(&(struct ble_gap_event){.type = BLE_GAP_EVENT_ADV_COMPLETE}, gap_arg);
     assert(poll_app() == -1);
 }
 
@@ -312,7 +318,7 @@ static void insecure_link(int *field, int value)
 static void repeat_pairing(void)
 {
     pair();
-    assert(on_gap(&(struct ble_gap_event){.type = BLE_GAP_EVENT_REPEAT_PAIRING}, NULL)
+    assert(on_gap(&(struct ble_gap_event){.type = BLE_GAP_EVENT_REPEAT_PAIRING}, gap_arg)
            == BLE_GAP_REPEAT_PAIRING_IGNORE);
     assert(poll_app() == -1);
 }
@@ -532,6 +538,133 @@ static void round_trip(size_t mtu)
     transfer(mtu);
 }
 
+static void successive_sessions(void)
+{
+    stream();
+    void *old = gap_arg;
+    rx(256);
+    tx_rc = BLE_HS_ESTALLED;
+    assert(!board_phone_send(pattern, 1));
+    pump_host();
+    assert(held && !board_phone_send(pattern, 2));
+    board_phone_stop();
+    assert(start() == 1 && !advertising && phone_active());
+    pump_host(); // Queued TX precedes the stop barrier.
+    assert(sent_size == 1 && start() == 1);
+    pump_host();
+    assert(start() == 1 && terminating && stored_keys);
+    rx(3);
+    close_channel();
+    drop();
+    assert(start() == 1 && !advertising);
+    pump_host();
+    assert(!phone_active() && !stored_keys && !cached_keypair && !allocated);
+
+    clock_ms = CLOSE_AT + 5;
+    uint8_t addr[6];
+    assert(start() == -1 && !advertising);
+    assert(!board_phone_start(42, clock_ms + 100, clock_ms + 200, addr, sizeof(addr)));
+    assert(addr[5] == 2 && duration_ms == 100 && advertising && gap_arg != old);
+    connected();
+    check_key();
+    on_gap(&(struct ble_gap_event){
+        .type = BLE_GAP_EVENT_PASSKEY_ACTION,
+        .passkey = {.conn_handle = LINK, .params = {BLE_SM_IOACT_NUMCMP, 0}},
+    }, old);
+    assert(board_phone_passkey() == -1);
+    prompt(765432);
+    assert(board_phone_passkey() == 765432);
+    assert(accept_channel(512) == BLE_HS_EAUTHEN);
+    assert(!board_phone_confirm(765432));
+    on_gap(&(struct ble_gap_event){.type = BLE_GAP_EVENT_ENC_CHANGE, .enc_change.conn_handle = LINK}, old);
+    assert(accept_channel(512) == BLE_HS_EAUTHEN);
+    encrypted();
+    on_gap(&(struct ble_gap_event){.type = BLE_GAP_EVENT_DISCONNECT}, old);
+    on_gap(&(struct ble_gap_event){.type = BLE_GAP_EVENT_ADV_COMPLETE}, old);
+    on_gap(&(struct ble_gap_event){.type = BLE_GAP_EVENT_TERM_FAILURE}, old);
+    on_gap(&(struct ble_gap_event){
+        .type = BLE_GAP_EVENT_SUBSCRIBE,
+        .subscribe = {.conn_handle = LINK, .attr_handle = REVISION_HANDLE, .cur_notify = 1},
+    }, old);
+    uint32_t acked;
+    assert(!board_phone_subscription(&acked) && board_phone_notify() == 1);
+    subscribe(true);
+    assert(board_phone_subscription(&acked) && !acked);
+    struct os_mbuf value = {0};
+    assert(!access_attr(READ_REVISION, &value, 0));
+    assert(value.size == 4 && !memcmp(value.bytes, "\x2a\0\0\0", 4));
+    mps = 23;
+    open_channel(23);
+    assert(!poll_app() && sent_size == 1);
+    tx_rc = 0;
+    assert(!board_phone_send(pattern, 4));
+    rx(5);
+    assert(poll_app() == 5 && sent_size == 5 && !memcmp(sent + 1, pattern, 4));
+    clock_ms += 200;
+    assert(access_attr(READ_PSM, &value, 0) == BLE_ATT_ERR_INSUFFICIENT_AUTHEN);
+}
+
+static void deferred_acl(bool failed)
+{
+    advertising = 0;
+    acl = true;
+    check_key();
+    board_phone_stop();
+    assert(start() == 1);
+    pump_host();
+    assert(terminating && start() == 1 && !advertising);
+    if (failed) {
+        // NimBLE reports failure before deleting this ACL, without DISCONNECT.
+        on_gap(&(struct ble_gap_event){
+            .type = BLE_GAP_EVENT_CONNECT, .connect = {.status = 5, .conn_handle = LINK},
+        }, gap_arg);
+        acl = terminating = false;
+    } else {
+        connected();
+        prompt(123456);
+        assert(board_phone_passkey() == -1 && start() == 1);
+        drop();
+    }
+    pump_host();
+    assert(!phone_active() && !advertising && !start());
+    connected();
+    encrypted(); // A restored link without a fresh comparison must fail.
+    assert(poll_app() == -1 && terminating);
+}
+
+static void clear_failed(void)
+{
+    pair();
+    clear_error = BLE_HS_EBUSY;
+    drop();
+    assert(poll_app() == -2 && stored_keys);
+    assert(start() == -1 && !advertising);
+    board_phone_stop();
+    assert(start() == -1 && !advertising);
+}
+
+static void restart_advertising(void)
+{
+    for (int i = 0; i < 32; i++) {
+        board_phone_stop();
+        assert(start() == 1 && !advertising);
+        board_phone_stop(); // Cancel a pending start.
+        pump_host();
+        assert(!advertising && !phone_active());
+        assert(!start() && advertising);
+    }
+    board_phone_stop();
+    pump_host();
+    address_id--; // Simulate the controller returning the last address again.
+    assert(start() == -1 && !advertising);
+    advertise_error = BLE_HS_EBUSY;
+    assert(start() == -1 && !advertising);
+    advertise_error = 0;
+    assert(start() == 1);
+    pump_host();
+    assert(!start() && advertising);
+}
+
 static int passed;
 static bool boot(const char *scenario)
 {
@@ -556,7 +689,17 @@ static void shutdown_boot(void)
     board_phone_stop();
     board_phone_stop();
     close_channel();
-    assert(!allocated && !advertising && !resets && start() == -1);
+    if (acl) drop();
+    while (pending_count) pump_host();
+    assert(!allocated && !advertising && !resets && !phone_active());
+    if (!clear_error) {
+        assert(!stored_keys && !cached_keypair);
+        uint8_t addr[6];
+        assert(!board_phone_start(REVISION, clock_ms + PAIR_BY, clock_ms + CLOSE_AT, addr, sizeof(addr)));
+        board_phone_stop();
+        pump_host();
+        assert(!advertising && !phone_active());
+    }
     exit(0);
 }
 
@@ -613,5 +756,10 @@ int main(void)
     RUN(round_trip(23));
     RUN(round_trip(48));
     RUN(round_trip(512));
+    RUN(successive_sessions());
+    RUN(deferred_acl(false));
+    RUN(deferred_acl(true));
+    RUN(clear_failed());
+    RUN(restart_advertising());
     printf("phone: %d host cases passed (ASan + UBSan)\n", passed);
 }

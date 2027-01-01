@@ -80,6 +80,7 @@ test "workout countdown sounds once per second and step and finish replace their
         }
         assert r.pass(600000)? == .Some(10)
         assert r.pass(600500)? == .Some(10)
+        assert r.pass(600750, .Wake)?.is_none()
         for t in [601000u64, 604000] {
             assert r.pass(t, .Button(.Back))? == .Some(10)
             assert r.pass(t + 500)? == .Some(10)
@@ -210,6 +211,7 @@ test "the ride time-left alert sounds once even when the percentage stays above 
         let r = Rider {}
         let _ = r.pass(0, .Battery(.Power(7)))?
         for i in 0..=6 { assert r.pass(i * 480000, level(18 - i.to_u8()))?.is_none() }
+        assert r.pass(48 * 60000, .Button(.Act))?.is_none()
         assert r.pass(48 * 60000, .Button(.Act))? == .Some(0)
         assert r.pass(48 * 60000 + 500)? == .Some(10)
         for i in 49..53 { assert r.pass(i * 60000, level(12))?.is_none() }

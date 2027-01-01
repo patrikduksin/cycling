@@ -14,8 +14,8 @@ _Static_assert(sizeof(void *) == 4 && sizeof(size_t) == 4, "Xtensa ILP32");
 _Static_assert(_Alignof(uint16_t) == 2, "native RGB565");
 _Static_assert(CONFIG_ESP_MAIN_TASK_STACK_SIZE == C606_APP_STACK, "device.toml stack");
 _Static_assert(CONFIG_ESP_COREDUMP_ENABLE_TO_NONE, "crash and intent share the coredump partition");
-_Static_assert(CONFIG_SPIRAM_USE_MALLOC && CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL <= 16384,
-               "large Blood allocations must prefer PSRAM");
+_Static_assert(CONFIG_SPIRAM_USE_MALLOC && CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL <= 4096,
+               "leave internal RAM for Wi-Fi and NimBLE during course imports");
 
 uint32_t board_open(uint32_t frame_bytes)
 {

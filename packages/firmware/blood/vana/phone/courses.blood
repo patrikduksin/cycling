@@ -1,0 +1,117 @@
+namespace vana.phone
+
+@derive(std.Json)
+priv struct EmptyCourse {
+    store: str,
+    loaded: bool = false,
+}
+
+@derive(std.Json)
+priv struct LoadedCourse {
+    store: str = "kept",
+    loaded: bool = true,
+    name: str,
+    points: u16,
+    distance_m: u32,
+}
+
+priv fn empty_course(store: str) -> str {
+    std.json.encode(EmptyCourse { store: store.clone() })
+}
+
+priv fn loaded_course(move meta: vana.course.Metadata) -> str {
+    std.json.encode(LoadedCourse {
+        name: move meta.name,
+        points: meta.points,
+        distance_m: meta.distance_m,
+    })
+}
+
+priv fn read_error_store(err: vana.card.FileError) -> str {
+    match err {
+        .NotFound => "kept",
+        .Mismatch => "damaged",
+        .Io | .NoVolume | .Uninitialized | .Foreign | .Corrupt
+            | .Name | .TooLarge | .Full | .Stale | .Range => "unavailable",
+    }
+}
+
+priv fn write_error_reply(err: vana.card.FileError) -> (u16, str) {
+    match err {
+        .Full | .TooLarge => (507, "{\"error\":\"full\"}"),
+        .Io | .Stale | .Mismatch => (503, "{\"error\":\"storage\"}"),
+        .NoVolume | .Uninitialized | .Foreign | .Corrupt
+            | .Name | .NotFound | .Range => (
+            503,
+            "{\"error\":\"unavailable\",\"detail\":\"no formatted memory card to keep a course on\"}",
+        ),
+    }
+}
+
+@inline(never)
+priv fn write_course_file(bytes: [u8]) needs { vana.card.Blocks, vana.card.Write } fails { vana.card.FileError } {
+    let writer = vana.card.file_begin(b"course.dat", bytes.len().to_u32())?
+    writer.write(bytes)?
+    let _ = vana.card.FileWriter.commit(move writer, std.hash.crc32(bytes))?
+}
+
+/// Best-effort cleanup of stale course-turns.dat after course.dat changes.
+priv fn clear_course_turns() -> bool needs { vana.card.Blocks, vana.card.Write } {
+    (try vana.card.file_delete(b"course-turns.dat")).is_ok()
+}
+
+/// Inspect the stored course.dat on FILES for GET /api/course.
+@inline(never)
+pub fn read_course() -> (u16, str) needs { vana.card.Blocks } {
+    let entry = vana.card.file_stat(b"course.dat") catch {
+        err => return (200, empty_course(read_error_store(err))),
+    }
+    if entry.length < 38 || entry.length > vana.course.ENCODED_MAX {
+        return (200, empty_course("damaged"))
+    }
+    let length = entry.length.to_u64()
+    let bytes = Vec.filled<u8>(length, 0)
+    let (read, crc) = vana.card.file_read(b"course.dat", 0, mut bytes.items.slice_mut(0, length)) catch {
+        err => return (200, empty_course(read_error_store(err))),
+    }
+    if read != length || std.hash.crc32(bytes) != crc {
+        return (200, empty_course("damaged"))
+    }
+    let meta = vana.course.metadata(bytes) catch {
+        vana.course.DecodeError.Format | vana.course.DecodeError.Coordinates => {
+            return (200, empty_course("damaged"))
+        },
+    }
+    (200, loaded_course(move meta))
+}
+
+/// Validate and atomically store a VCRS v2 course.dat for PUT /api/course,
+/// removing any stale course-turns.dat only after commit.
+@inline(never)
+pub fn put_course(bytes: [u8]) -> (u16, str) needs { vana.card.Blocks, vana.card.Write } {
+    if bytes.is_empty() { return (400, "{\"error\":\"empty\"}") }
+    let meta = vana.course.metadata(bytes) catch {
+        vana.course.DecodeError.Coordinates => return (
+            422,
+            "{\"error\":\"coordinates\",\"detail\":\"a point of the track has no real latitude and longitude\"}",
+        ),
+        vana.course.DecodeError.Format => return (
+            422,
+            "{\"error\":\"no_route\",\"detail\":\"the file has no track or route of two points or more\"}",
+        ),
+    }
+    write_course_file(bytes) catch { err => return write_error_reply(err) }
+    let _ = clear_course_turns()
+    (200, loaded_course(move meta))
+}
+
+/// Remove course.dat and then any stored course-turns.dat for DELETE /api/course.
+@inline(never)
+pub fn delete_course() -> (u16, str) needs { vana.card.Blocks, vana.card.Write } {
+    let deleted = try vana.card.file_delete(b"course.dat")
+    if deleted is .Err(err) && err != .NotFound {
+        return (503, "{\"error\":\"storage\"}")
+    }
+    let _ = clear_course_turns()
+    (204, "")
+}

@@ -126,7 +126,7 @@ priv fn append_upload(move pending: Upload, bytes: [u8]) -> Upload {
 @inline(never)
 priv fn finish_upload(move pending: Upload) -> Work needs { Plans } {
     let (status, body) = match move pending {
-        .Join(data) => return .Wifi(.Join(move data)),
+        .Join(data) => return .Control(.Network(.Join(move data))),
         .Workout(data) => Plans.put(.Workout(move data)),
         .Course(track) => {
             let (bytes, turns) = vana.course.Gpx.finish_with_turns(move track) catch { error =>

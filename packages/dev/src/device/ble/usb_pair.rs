@@ -39,26 +39,24 @@ pub(super) fn mode(args: &Args, http: &Http, companion: bool) -> Result<Mode> {
     if http.mtu < 23 {
         return Err("--usb-pair requires a receive MTU of at least 23".into());
     }
-    if companion {
-        if http.whole {
-            return Err("--companion takes requests only on stdin".into());
-        }
-        return match args.words.as_slice() {
-            [] => Ok(Mode::Companion(Offer::Ram)),
-            [flag] if flag == "--library" => Ok(Mode::Companion(Offer::Library)),
-            [flag] if flag == "--card" => Ok(Mode::Companion(Offer::Card)),
-            [flag, id] if flag == "--card" && id == "recent" => Ok(Mode::Companion(Offer::Recent)),
-            [flag, id] if flag == "--card" => saved(id)
-                .map(Mode::Companion)
-                .ok_or_else(|| "expected recent or a card activity id b<slot>-<ride>".into()),
-            _ => Err("--companion accepts only --library or --card [recent|id]".into()),
-        };
-    }
     let (offer, words) = match args.words.split_first() {
         Some((flag, rest)) if flag == "--library" => (Offer::Library, rest),
         Some((flag, rest)) if flag == "--card" => (Offer::Card, rest),
         _ => (Offer::Ram, args.words.as_slice()),
     };
+    if companion {
+        if http.whole {
+            return Err("--companion takes requests only on stdin".into());
+        }
+        return match (offer, words) {
+            (_, []) => Ok(Mode::Companion(offer)),
+            (Offer::Card, [id]) if id == "recent" => Ok(Mode::Companion(Offer::Recent)),
+            (Offer::Card, [id]) => saved(id)
+                .map(Mode::Companion)
+                .ok_or_else(|| "expected recent or a card activity id b<slot>-<ride>".into()),
+            _ => Err("--companion accepts only --library or --card [recent|id]".into()),
+        };
+    }
     if words.iter().any(|word| word.starts_with("--")) {
         return Err("unsupported --usb-pair option".into());
     }

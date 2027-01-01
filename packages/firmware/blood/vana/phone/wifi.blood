@@ -15,12 +15,12 @@ priv fn wifi_path(path: str) -> bool { path == "/api/wifi" || path.starts_with("
 
 priv fn wifi_request(method: Method, path: str) -> Work {
     if path == "/api/wifi/scan" {
-        return if method == .Post { .Wifi(.Scan) } else { .Text(405, "") }
+        return if method == .Post { .Control(.Network(.Scan)) } else { .Text(405, "") }
     }
     if path != "/api/wifi" { return .Text(404, r#"{"error":"not_found"}"#) }
     match method {
-        .Get => .Wifi(.Read),
-        .Delete => .Wifi(.Forget),
+        .Get => .Control(.Network(.Read)),
+        .Delete => .Control(.Network(.Forget)),
         .Put => .Text(400, r#"{"error":"json"}"#),
         _ => .Text(405, ""),
     }

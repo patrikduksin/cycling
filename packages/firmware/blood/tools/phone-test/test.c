@@ -109,17 +109,19 @@ static void open_channel(int mtu)
     assert(!poll_app() && accept_channel(mtu) != 0);
 }
 
-static void rx(size_t size)
+static void rx_bytes(const uint8_t *bytes, size_t size)
 {
     assert(armed);
     struct os_mbuf *m = armed;
     armed = NULL;
-    os_mbuf_append(m, pattern, size);
+    os_mbuf_append(m, bytes, size);
     on_coc(&(struct ble_l2cap_event){
         .type = BLE_L2CAP_EVENT_COC_DATA_RECEIVED,
         .receive = {.conn_handle = LINK, .chan = &link_channel, .sdu_rx = m},
     }, NULL);
 }
+
+static void rx(size_t size) { rx_bytes(pattern, size); }
 
 static void close_channel(void)
 {
@@ -350,13 +352,7 @@ static void rx_large(void)
     stream();
     uint8_t bytes[980];
     for (size_t i = 0; i < sizeof(bytes); i++) bytes[i] = i / 3;
-    struct os_mbuf *m = armed;
-    armed = NULL;
-    os_mbuf_append(m, bytes, sizeof(bytes));
-    on_coc(&(struct ble_l2cap_event){
-        .type = BLE_L2CAP_EVENT_COC_DATA_RECEIVED,
-        .receive = {.conn_handle = LINK, .chan = &link_channel, .sdu_rx = m},
-    }, NULL);
+    rx_bytes(bytes, sizeof(bytes));
     assert(armed);
     for (size_t i = 0; i < sizeof(bytes); i += sizeof(out)) {
         size_t n = sizeof(bytes) - i;

@@ -255,12 +255,13 @@ const reopen = `1700 AIR PHONE DROP
 2025 UP
 `
 
+const forgetRequest = frameHex('DELETE /api/phone HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n')
+
 test('only the confirmed phone can reconnect after a boot and forget itself', () => {
-  const remove = frameHex('DELETE /api/phone HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n')
   const rows = snapshots(serving + '1600 SHOW\n' + reopen + `2070 SHOW
 2150 AIR PHONE RESUME
 2190 SHOW
-2300 AIR PHONE RX ${remove + joinRequest}
+2300 AIR PHONE RX ${forgetRequest + joinRequest}
 2380 SHOW
 3300 SHOW
 3350 BOOT
@@ -400,10 +401,9 @@ test('only a remembered phone returns automatically and it yields to the rider',
 })
 
 test('an automatic connection commits complete requests and forgets only its own pairing', () => {
-  const forget = frameHex('DELETE /api/phone HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n')
   const rows = snapshots(serving + `1500 BOOT
 1700 AIR PHONE RESUME
-1780 AIR PHONE RX ${forget + joinRequest}
+1780 AIR PHONE RX ${forgetRequest + joinRequest}
 1900 SHOW
 5000 TICK
 5000 SHOW

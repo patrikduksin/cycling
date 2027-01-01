@@ -361,20 +361,19 @@ fn sync_c606() {
         .args(["dev", "ble-http", "--usb-pair", "--companion"]);
     let card = std::env::var_os("BLOOD_C606_CARD").is_some_and(|s| s == "true");
     let internal = std::env::var_os("BLOOD_C606_INTERNAL").map(PathBuf::from);
+    let activity = std::env::var_os("BLOOD_C606_ACTIVITY").filter(|s| !s.is_empty());
     if internal.is_some() {
         command.arg("--library");
     } else if card {
         command.arg("--card");
-        if let Some(id) = std::env::var_os("BLOOD_C606_ACTIVITY").filter(|s| !s.is_empty()) {
+        if let Some(id) = &activity {
             command.arg(id);
         }
     }
     if let Some(mtu) = std::env::var_os("BLOOD_C606_MTU") {
         command.arg("--mtu").arg(mtu);
     }
-    if internal.is_some()
-        || (card && std::env::var_os("BLOOD_C606_ACTIVITY").is_some_and(|s| s == "recent"))
-    {
+    if internal.is_some() || (card && activity.is_some_and(|s| s == "recent")) {
         sync_export(&mut command, true, Path::new(&path), internal.as_deref());
     } else {
         let fit = std::fs::read(path).unwrap();

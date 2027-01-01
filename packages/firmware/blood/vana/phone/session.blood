@@ -83,8 +83,7 @@ pub fn Session.latest(medium: Medium, slots: u32, seed: u32, recording: bool = f
 /// Bind a saved activity on a stable, dense eMMC journal.
 pub fn Session.for_card(slots: u32, seed: u32, id: str) -> Session
     needs { vana.fit.Source } fails { vana.fit.Error } {
-    if !id.starts_with("b") { fail .BadEntry }
-    let .Some((first, ride)) = parse_id(id) else { fail .BadEntry }
+    let .Some((.Bulk, first, ride)) = parse_id(id) else { fail .BadEntry }
     let activity = vana.fit.Activity.for_card(slots, first, ride)?
     .{ medium: .Bulk, offer: .Ride(activity), seed, delivery: .Saved }
 }
@@ -198,13 +197,13 @@ priv fn field(query: str, key: str) -> str {
     value ?? ""
 }
 
-priv fn parse_id(id: str) -> Option<(u32, u32)> {
-    if !id.starts_with("i") && !id.starts_with("b") { return .None }
+priv fn parse_id(id: str) -> Option<(Medium, u32, u32)> {
+    let medium: Medium = if id.starts_with("i") { .Internal } else if id.starts_with("b") { .Bulk } else { return .None }
     let parts = std.text.split_once(id[1..], "-") ?? return .None
     let slot = std.num.parse_u32(parts.before) ?? return .None
     let ride = std.num.parse_u32(parts.after) ?? return .None
     if id[1..] != "$slot-$ride" { return .None }
-    .Some((slot, ride))
+    .Some((medium, slot, ride))
 }
 
 priv fn Session.confirm(mut s: Session, query: str) -> u16 {
@@ -232,17 +231,17 @@ priv fn plan(mut s: Session, access: Access, method: Method, path: str, query: s
     if path == "/api/activities" { return .Status(405) }
     let name = std.text.strip_prefix(path, "/api/activities/") ?? return .Status(404)
     let id = std.text.strip_suffix(name, ".fit") ?? return .Status(if parse_id(name).is_some() { 405 } else { 404 })
-    let .Some((first, ride)) = parse_id(id) else { return .Status(404) }
+    let .Some((medium, first, ride)) = parse_id(id) else { return .Status(404) }
     if method != .Get { return .Status(405) }
     let seconds: Option<u64> = try std.num.parse_u64(field(query, "start="))
     let start: Option<u64> = .None
     if seconds is .Some(value) && value <= std.u64.MAX / 1000 { start = .Some(value * 1000) }
     if s.offer is .Library(lib) {
-        let recent = library_rides(lib, if id.starts_with("b") { .Bulk } else { .Internal })
+        let recent = library_rides(lib, medium)
         if first >= recent.end || ride == 0 { return .Status(404) }
         return .Find(.{ recent, first, ride, start })
     }
-    if s.offer is .Recent(activity) && id.starts_with("b") && first < activity.first_slot() {
+    if s.offer is .Recent(activity) && medium == .Bulk && first < activity.first_slot() {
         return .Find(.{ recent: earlier_card_rides(activity), first, ride, start })
     }
     if s.id() == .Some(id) { return download(mut s, start) }

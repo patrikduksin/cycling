@@ -188,12 +188,11 @@ priv fn pair(mut link: PhoneSync, mut app: App, now: u64, available: bool, writa
         },
         .Match(n) => link.sync.choose(now, .Match(.Compare(n)), allowed),
         .Open => {
-            if link.listener == .Running && link.active() && link.occupied && allowed {
-                link.listener = .Ready
+            let listener = std.mem.replace(mut link.listener, .Ready)
+            if listener == .Running && link.active() && link.occupied && allowed {
                 present(mut app, .Some(status(link, now, writable)), now)
                 return
             }
-            link.listener = .Ready
             if !allowed || link.active() { present(mut app, .Some(.Busy), now); return }
             let association: vana.phone.Association = match link.known {
                 .Some(bond) => .Saved(bond.clone()),

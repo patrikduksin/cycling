@@ -90,8 +90,9 @@ and finish active transfers, pairing, scans and GNSS control first. The
 device drains accepted work, closes the radios and GNSS stream and stops
 sound before sleeping or requesting power off. Check `ready=true` after
 a timer wake. Use a fresh `cargo dev terminal 'POWER STATUS'` after
-wake. An open USB session can stop answering during light sleep. Verify
-the same sequence, `PowerState.Completed` and `ready=true`. Fresh motion,
+wake. The console can stop answering during sleep, and early attempts to
+reopen it can also time out. Once USB returns, verify the same sequence,
+`PowerState.Completed` and `ready=true`. Fresh motion,
 pressure and GPS traffic must return.
 A shutdown request that cannot be confirmed stays uncertain without
 a second attempt. Holding physical Back for

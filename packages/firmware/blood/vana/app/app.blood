@@ -409,6 +409,7 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
         _ => {},
     }
     let gesture = app.dispatch(app.last_ms, event)
+    take_radar(mut app)
     if app.format_locked() { return .None }
     if app.journal.blocked() {
         if app.summary().phase == .Home && ride_action(gesture) == .Act {

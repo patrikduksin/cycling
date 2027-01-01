@@ -67,6 +67,7 @@ pub struct Screen {
     pub storage: Storage = .Ready,
     pub sign: vana.course.NavSign = .None,
     pub radar: Option<vana.radar.Snapshot> = .None,
+    pub radar_rows: [Option<u16>; 8] = [.None; 8],
     pub home_sensors: SheetGlance = .{},
     pub home_detail: bool = false,
     pub inspecting: bool = false,

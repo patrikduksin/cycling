@@ -1,5 +1,8 @@
 namespace vana.app
 
+priv const CHARGE_FRAME_MS: u64 = 500
+priv const MOTION_GAP_MS: u64 = 40
+
 @derive(Copy, Eq)
 priv struct DisplayMoment {
     phase: vana.ride.Phase = .Home,
@@ -48,6 +51,7 @@ priv struct FrameTrigger {
     alert: Option<vana.alerts.Alert> = .None,
     notice: Option<vana.ui.Notice> = .None,
     battery_news: Option<vana.battery.News> = .None,
+    charging: bool = false,
     sign: vana.course.NavSign = .None,
     countdown: Option<u8> = .None,
     radar: Option<vana.radar.Snapshot> = .None,
@@ -68,9 +72,32 @@ priv fn new_schedule() -> std.Box<FrameSchedule> {
 
 priv struct FrameSchedule {
     shown: Shown = Shown {},
+    motion: vana.radar.Motion = vana.radar.Motion.new(),
+    rows: [Option<u16>; 8] = [.None; 8],
+    drawn_ms: u64 = 0,
     last: Option<FrameTrigger> = .None,
     next_ms: u64 = 0,
     dirty: bool = true,
+}
+
+priv fn charge_step(battery: vana.battery.Status, now: u64) -> Option<u8> {
+    if !battery.power_fresh || battery.charging != .Some(true) { return .None }
+    if battery.percent == .Some(100) { return .Some(0) }
+    .Some((now / CHARGE_FRAME_MS % 4).to_u8())
+}
+
+priv fn radar_rows(app: App, now: u64) -> [Option<u16>; 8] {
+    if !app.radar_paired || app.display_mode == .Saver { return [.None; 8] }
+    vana.ui.radar_rows(app.schedule.view().motion, now)
+}
+
+priv fn take_radar(mut app: App) {
+    let schedule = app.schedule.view_of_mut()
+    if app.display_mode == .Normal && app.radar_paired {
+        schedule[0].motion.take(app.ant.radar, app.last_ms)
+    } else {
+        schedule[0].motion = vana.radar.Motion.new()
+    }
 }
 
 @budget(max_heap_allocs: 0)
@@ -165,7 +192,8 @@ priv fn frame_trigger(app: App) -> FrameTrigger {
         return FrameTrigger { standby: .Black, mode: app.display_mode }
     }
     let ride = app.summary()
-    let moment: Option<DisplayMoment> = if app.display_mode.policy().numbers == .EverySecond {
+    let battery = app.battery_status(app.last_ms)
+    let moment: Option<DisplayMoment> = if standby == .Awake && app.display_mode.policy().numbers == .EverySecond {
         .Some(readout_moment(app))
     } else {
         .None
@@ -184,7 +212,8 @@ priv fn frame_trigger(app: App) -> FrameTrigger {
         mode: app.display_mode,
         alert: app.alert(),
         notice: app.notice(),
-        battery_news: app.battery_status(app.last_ms).news,
+        battery_news: battery.news,
+        charging: charge_step(battery, app.last_ms).is_some(),
         sign: if ride_visible(app, ride.phase) { app.course.announcement(app.last_ms) } else { .None },
         countdown: app.training.countdown(),
         radar: if ride_visible(app, ride.phase) { app.traffic() } else { .None },
@@ -200,12 +229,16 @@ priv fn frame_trigger(app: App) -> FrameTrigger {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn next_frame_at(app: App, now: u64) -> u64 {
-    if app.standby() == .Black { return std.u64.MAX }
-    let policy = app.display_mode.policy()
-    if policy.numbers == .EverySecond { return std.u64.MAX }
-    let period = if app.summary().phase == .Recording { policy.ride_frame_ms } else { policy.idle_frame_ms }
-    now.saturating_add(period)
+priv fn next_frame_at(trigger: FrameTrigger, sampled_ms: u64, now: u64) -> u64 {
+    if trigger.standby == .Black { return std.u64.MAX }
+    let charge_at = sampled_ms.saturating_add(CHARGE_FRAME_MS)
+    if trigger.standby == .Sheet { return charge_at }
+    let policy = trigger.mode.policy()
+    let period = if policy.numbers == .EverySecond { std.u64.MAX }
+        else if trigger.phase == .Recording { policy.ride_frame_ms }
+        else { policy.idle_frame_ms }
+    let deadline = now.saturating_add(period)
+    if trigger.charging { std.num.min(deadline, charge_at) } else { deadline }
 }
 
 @budget(max_heap_allocs: 0)
@@ -221,8 +254,11 @@ pub fn App.frame_due(app: App, now: u64) -> bool {
     let .Some(last) = schedule.last else { return true }
     if last != trigger { return true }
     if trigger.standby == .Black { return false }
-    if schedule.dirty { return true }
-    now >= schedule.next_ms
+    if schedule.dirty || now >= schedule.next_ms { return true }
+    trigger.radar.is_some() && trigger.mode == .Normal && trigger.sheet.is_none()
+        && trigger.prompt.is_none() && trigger.phone.is_none()
+        && now.saturating_sub(schedule.drawn_ms) >= MOTION_GAP_MS
+        && radar_rows(app, app.last_ms) != schedule.rows
 }
 
 @budget(max_heap_allocs: 0)
@@ -235,8 +271,11 @@ pub fn App.frame_drawn(mut app: App, now: u64) {
     app.notices.announcement = boot_announcement(app, now)
     latch_numbers(mut app)
     let trigger = frame_trigger(app)
-    let deadline = next_frame_at(app, now)
+    let deadline = next_frame_at(trigger, app.last_ms, now)
+    let rows = radar_rows(app, app.last_ms)
     let schedule = app.schedule.view_of_mut()
+    schedule[0].rows = rows
+    schedule[0].drawn_ms = app.last_ms
     schedule[0].last = .Some(move trigger)
     schedule[0].dirty = false
     schedule[0].next_ms = deadline

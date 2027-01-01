@@ -34,10 +34,9 @@ priv fn screen_with(app: App, readout: Readout, storage: vana.ui.Storage) -> van
         battery: battery.percent, battery_news: battery.news,
         alert: app.alert(),
         radar: if ride_visible(app, ride.phase) { app.traffic() } else { .None },
+        radar_rows: radar_rows(app, app.last_ms),
         notice: app.notice(),
-        charge_step: if battery.power_fresh && battery.charging == .Some(true) {
-            .Some((app.last_ms / 500 % 4).to_u8())
-        } else { .None },
+        charge_step: charge_step(battery, app.last_ms),
         storage: match app.error() {
             .Some(.Full) => .Full,
             .Some(_) => .Fault,

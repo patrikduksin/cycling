@@ -43,6 +43,14 @@ priv fn radar_target_y(range_mm: u32) -> u32 {
     RADAR_TRACK_TOP + min_u32(range_mm, RADAR_RANGE_MM) * span / RADAR_RANGE_MM
 }
 
+pub fn radar_rows(motion: vana.radar.Motion, now: u64) -> [Option<u16>; 8] {
+    let rows: [Option<u16>; 8] = [.None; 8]
+    for i in 0..rows.len() {
+        if motion.marker_mm(i, now) is .Some(mm) { rows[i] = .Some(radar_target_y(mm).to_u16()) }
+    }
+    rows
+}
+
 priv fn paint_radar(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) {
     let .Some(snapshot) = screen.radar else { return }
     let y0 = max_u32(RADAR_ARROW_TOP, band.y)
@@ -74,7 +82,7 @@ priv fn paint_radar(screen: Screen, theme: Theme, band: Band, mut pixels: [u16])
     for rev in 0u64..8 {
         let slot = 7 - rev
         let .Some(target) = snapshot.target(slot) else { continue }
-        let ty = radar_target_y(target.range_mm)
+        let ty = if screen.radar_rows[slot] is .Some(row) { row.to_u32() } else { radar_target_y(target.range_mm) }
         let color = if target.close() { theme.bad } else { far_color }
         let dy0 = max_u32(ty - RADAR_RADIUS, y0)
         let dy1 = min_u32(ty + RADAR_RADIUS + 1, y1)

@@ -14,9 +14,9 @@ pub struct Target {
     pub closing_speed_cm_s: u16,
 }
 
-pub fn Target.close(t: Target) -> bool {
-    t.closing_speed_cm_s > 0 && (t.range_mm <= 40000 || t.range_mm <= t.closing_speed_cm_s.to_u32() * 60)
-}
+priv fn close_edge(t: Target) -> u32 { std.num.max(40000, t.closing_speed_cm_s.to_u32() * 60) }
+
+pub fn Target.close(t: Target) -> bool { t.closing_speed_cm_s > 0 && t.range_mm <= close_edge(t) }
 
 @derive(Copy, Eq, std.Json)
 pub enum Status { Unavailable, Ready, Error, ReservedThreat }

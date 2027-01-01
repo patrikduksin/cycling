@@ -168,6 +168,55 @@ test "SAVER redraws immediately on alerts, radar, transitions, interactions and 
     }
 }
 
+test "charging advances every 500 ms in both modes and lit standby keeps its own cadence" {
+    provide { Ram(64), Storage.Ram } {
+        let modes: [vana.preferences.DisplayMode; 2] = [.Normal, .Saver]
+        for mode in modes {
+            let app = App.empty()
+            let _ = app.pass(0, .DisplayMode(mode))?
+            let _ = app.pass(1000, .Battery(.Level { percent: 64, millivolts: .None }))?
+            app.frame_drawn(1000)
+            let _ = app.pass(1000, .Battery(.Power(0)))?
+            assert app.frame_due(1000) && app.screen(.Volatile).charge_step == .Some(2)
+            app.frame_drawn(1025)
+            let _ = app.pass(1499, .Tick)?
+            assert !app.frame_due(1499)
+            let _ = app.pass(1500, .Tick)?
+            assert app.frame_due(1500) && app.screen(.Volatile).charge_step == .Some(3)
+
+            let _ = app.pass(6000, .Tick)?
+            app.frame_drawn(6000)
+            let _ = app.pass(6001, .Tick)?
+            assert app.frame_due(6001) && app.screen(.Volatile).charge_step.is_none()
+            app.frame_drawn(6001)
+            let _ = app.pass(6501, .Tick)?
+            assert !app.frame_due(6501)
+            let _ = app.pass(7000, .Battery(.Power(0)))?
+            let _ = app.pass(7000, .Battery(.Level { percent: 100, millivolts: .None }))?
+            assert app.screen(.Volatile).charge_step == .Some(0)
+            app.frame_drawn(7000)
+            let _ = app.pass(7010, .Battery(.Power(255)))?
+            assert app.frame_due(7010) && app.screen(.Volatile).charge_step.is_none()
+            app.frame_drawn(7010)
+            let _ = app.pass(7510, .Tick)?
+            assert !app.frame_due(7510)
+
+            app.rest.mode = .Charging(7800, .Idle)
+            let _ = app.pass(7800, .Tick)?
+            app.frame_drawn(7800)
+            let _ = app.pass(8000, .Tick)?
+            assert !app.frame_due(8000)
+            let _ = app.pass(8300, .Tick)?
+            assert app.standby() == .Sheet && app.frame_due(8300)
+            let _ = app.pass(27800, .Battery(.Power(0)))?
+            assert app.standby() == .Black && app.frame_due(27800)
+            app.frame_drawn(27800)
+            let _ = app.pass(28300, .Tick)?
+            assert !app.frame_due(28300)
+        }
+    }
+}
+
 test "SAVER accounts for the sampled second when a panel transfer spans a clock tick" {
     provide { Ram(64), Storage.Ram, NullDisplay, vana.ui.Text.Silent } {
         let app = App.empty()

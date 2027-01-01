@@ -16,6 +16,7 @@ pub(super) enum Mode {
 pub(super) enum Offer {
     Ram,
     Card,
+    Recent,
     Saved(u32, u32),
 }
 
@@ -44,10 +45,11 @@ pub(super) fn mode(args: &Args, http: &Http, companion: bool) -> Result<Mode> {
         return match args.words.as_slice() {
             [] => Ok(Mode::Companion(Offer::Ram)),
             [flag] if flag == "--card" => Ok(Mode::Companion(Offer::Card)),
+            [flag, id] if flag == "--card" && id == "recent" => Ok(Mode::Companion(Offer::Recent)),
             [flag, id] if flag == "--card" => saved(id)
                 .map(Mode::Companion)
-                .ok_or_else(|| "expected a card activity id b<slot>-<ride>".into()),
-            _ => Err("--companion accepts only --card [id]".into()),
+                .ok_or_else(|| "expected recent or a card activity id b<slot>-<ride>".into()),
+            _ => Err("--companion accepts only --card [recent|id]".into()),
         };
     }
     if args.words.iter().any(|word| word.starts_with("--")) {
@@ -192,6 +194,7 @@ async fn open_phone(command: &mut Command<'_>, close: &mut bool, offer: Offer) -
     let begin = match offer {
         Offer::Ram => "PHONE OPEN",
         Offer::Card => "PHONE OPEN CARD",
+        Offer::Recent => "PHONE OPEN CARD RECENT",
         Offer::Saved(slot, ride) => &format!("PHONE OPEN CARD b{slot}-{ride}"),
     };
     let reply = command(begin, READY).map_err(|_| "USB PHONE OPEN failed")?;
@@ -332,12 +335,17 @@ mod tests {
             Ok(Mode::Companion(Offer::Card))
         ));
         assert!(matches!(
+            parse(&["--card", "recent"], 23, true),
+            Ok(Mode::Companion(Offer::Recent))
+        ));
+        assert!(matches!(
             parse(&["--card", "b7-3"], 23, true),
             Ok(Mode::Companion(Offer::Saved(7, 3)))
         ));
         for id in [
             "b7-0",
             "b07-3",
+            "recent\nRESTART",
             "b7-3\nRESTART",
             "i7-3",
             "b4294967296-3",
@@ -369,30 +377,24 @@ mod tests {
     async fn usb_reports_one_static_random_peer_in_display_order() {
         let data = "peer=c10203040506";
         let mut close = false;
-        assert_eq!(
-            open_phone(
+        for (offer, expected) in [
+            (Offer::Card, "PHONE OPEN CARD"),
+            (Offer::Recent, "PHONE OPEN CARD RECENT"),
+            (Offer::Saved(7, 3), "PHONE OPEN CARD b7-3"),
+        ] {
+            let peer = open_phone(
                 &mut |line, _| {
-                    assert_eq!(line, "PHONE OPEN CARD");
+                    assert_eq!(line, expected);
                     Ok(reply("OK", data))
                 },
                 &mut close,
-                Offer::Card
+                offer,
             )
             .await
-            .unwrap(),
-            ADDRESS
-        );
-        assert!(close);
-        open_phone(
-            &mut |line, _| {
-                assert_eq!(line, "PHONE OPEN CARD b7-3");
-                Ok(reply("OK", data))
-            },
-            &mut close,
-            Offer::Saved(7, 3),
-        )
-        .await
-        .unwrap();
+            .unwrap();
+            assert_eq!(peer, ADDRESS);
+            assert!(close);
+        }
         let mut steps = [
             ("PHONE OPEN", "ACCEPTED", ""),
             ("PHONE PEER", "BUSY", ""),

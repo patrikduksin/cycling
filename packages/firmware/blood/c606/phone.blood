@@ -71,6 +71,7 @@ priv fn phone_command(mut device: Device, now: u64, text: str) -> vana.console.R
             let catalog = vana.card.inspect() catch { e => return .{ status: "ERROR", data: "card=$e" } }
             if catalog.open.is_some() { return .{ status: "BUSY", data: "open ride" } }
             let choice: vana.phone.Selection = match selected {
+                .Some(id) if id == "RECENT" => .Recent,
                 .Some(id) => .Card(id.clone()),
                 .None => .Latest(.Bulk),
             }

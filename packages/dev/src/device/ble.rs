@@ -39,9 +39,9 @@ pub const USAGE: &str = "  ble-security STEP          refused | pair [--forget-f
                              (--piece N, --mtu N, --timeout S, --body, --keep, --adapters)
                              --usb-pair verifies a fresh RAM-only test peer over USB and
                              removes the temporary pairing afterwards
-  ble-http --usb-pair --companion [--card [id]]
+  ble-http --usb-pair --companion [--card [recent|id]]
                              One native sync pass over JSON lines on stdin and stdout.
-                             --card offers a closed eMMC ride by id or the latest (default RAM)
+                             --card offers the latest eMMC ride, recent offers up to 32, id selects one
   ble-sensor hr|csc          Advertise one temporary public HR (180D/2A37) or CSC (1816/2A5B)
                              test peripheral, connect the C606 over USB, send deterministic
                              notifications, verify BLE SENSOR STATUS and RIDE STATUS, and disconnect

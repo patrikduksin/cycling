@@ -7,6 +7,7 @@ mod sensor;
 mod usb_pair;
 
 use std::future::Future;
+use std::io::Read as _;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,7 @@ const PAIR: Duration = Duration::from_secs(40);
 const LEAVE: Duration = Duration::from_secs(5);
 const REMINDER: Duration = Duration::from_secs(45);
 const PHONE_FRAME: usize = 256;
+const MAX_BODY: usize = 4 * 1024 * 1024;
 const HTTP_MTU: u16 = 512;
 const METHODS: &[&str] = &["GET", "HEAD", "PUT", "POST", "DELETE", "OPTIONS"];
 const CHARACTERISTICS: &[(&str, &str)] = &[("0002", "psm"), ("0003", "revision"), ("0004", "ack")];
@@ -37,8 +39,11 @@ pub const USAGE: &str = "  ble-security STEP          refused | pair [--forget-f
   ble-http METHOD PATH [BODY|@FILE]...
                              HTTP over the bonded, encrypted L2CAP channel as the phone sends it
                              (--piece N, --mtu N, --timeout S, --body, --keep, --adapters)
-                             --usb-pair verifies a fresh RAM-only test peer over USB and
-                             removes the temporary pairing afterwards
+  ble-http --usb-pair [--card] METHOD PATH [BODY|@FILE]...
+                             Verify a fresh test peer over USB, send HTTP requests (bodies up to
+                             4 MiB), and remove the temporary pairing afterwards. Defaults to RAM
+                             (PHONE OPEN); --card opens eMMC (PHONE OPEN CARD) for card rides,
+                             /api/course and /api/workouts
   ble-http --usb-pair --companion [--card [recent|id]]
                              One native sync pass over JSON lines on stdin and stdout.
                              --card offers the latest eMMC ride, recent offers up to 32, id selects one
@@ -547,6 +552,21 @@ async fn security(mut args: Args) -> Result<ExitCode> {
 
 type Request = (String, String, Vec<u8>);
 
+fn read_body(path: &str) -> Result<Vec<u8>> {
+    if path.is_empty() {
+        return Err("expected a file path after @".into());
+    }
+    let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BODY as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{path}: {e}"))?;
+    if bytes.len() > MAX_BODY {
+        return Err(format!("{path}: request body exceeds {MAX_BODY} bytes"));
+    }
+    Ok(bytes)
+}
+
 fn requests(words: &[String]) -> Result<Vec<Request>> {
     let mut found = Vec::new();
     let mut words = words.iter().peekable();
@@ -555,10 +575,13 @@ fn requests(words: &[String]) -> Result<Vec<Request>> {
         let path = words.next().filter(|_| METHODS.contains(&method.as_str()));
         let path = path.ok_or_else(|| format!("expected METHOD PATH, got {method}"))?;
         let body = match words.next_if(|word| !METHODS.contains(&word.to_uppercase().as_str())) {
-            Some(file) if file.starts_with('@') => {
-                std::fs::read(&file[1..]).map_err(|e| format!("{}: {e}", &file[1..]))?
+            Some(file) if file.starts_with('@') => read_body(&file[1..])?,
+            Some(text) => {
+                if text.len() > MAX_BODY {
+                    return Err(format!("request body exceeds {MAX_BODY} bytes"));
+                }
+                text.as_bytes().to_vec()
             }
-            Some(text) => text.as_bytes().to_vec(),
             None => Vec::new(),
         };
         found.push((method, path.clone(), body));
@@ -705,6 +728,21 @@ struct Http {
     whole: bool,
 }
 
+fn check_usb_pair_flags(args: &Args, usb_pair: bool, companion: bool) -> Result<()> {
+    if companion && !usb_pair {
+        return Err("--companion requires --usb-pair".into());
+    }
+    if !usb_pair
+        && args
+            .words
+            .iter()
+            .any(|word| word == "--card" || word.starts_with("--card="))
+    {
+        return Err("--card requires --usb-pair".into());
+    }
+    Ok(())
+}
+
 async fn http(
     mut args: Args,
     paths: &Paths,
@@ -713,9 +751,7 @@ async fn http(
 ) -> Result<ExitCode> {
     let usb_pair = args.take_flag("usb-pair");
     let companion = args.take_flag("companion");
-    if companion && !usb_pair {
-        return Err("--companion requires --usb-pair".into());
-    }
+    check_usb_pair_flags(&args, usb_pair, companion)?;
     if !usb_pair && args.take_flag("adapters") {
         say(adapters());
         return Ok(ExitCode::SUCCESS);
@@ -879,6 +915,155 @@ mod tests {
             None,
             "a frame waits for all its bytes"
         );
+    }
+
+    #[test]
+    fn realistic_gpx_bodies_and_size_limits_are_enforced() {
+        let dir = std::env::temp_dir().join(format!("ble-http-body-{}", crate::nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Realistic GPX body (~200 KiB) with XML track points.
+        let mut gpx = String::from(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><gpx version=\"1.1\"><trk><trkseg>",
+        );
+        for i in 0..4_000 {
+            gpx.push_str(&format!(
+                "<trkpt lat=\"-33.{:06}\" lon=\"-70.{:06}\"><ele>620.5</ele></trkpt>",
+                300_000 + i,
+                600_000 + i
+            ));
+        }
+        gpx.push_str("</trkseg></trk></gpx>");
+        assert!(gpx.len() > 200_000 && gpx.len() < MAX_BODY);
+        let gpx_path = dir.join("course.gpx");
+        std::fs::write(&gpx_path, &gpx).unwrap();
+
+        let exact_path = dir.join("exact.bin");
+        std::fs::write(&exact_path, vec![b'a'; MAX_BODY]).unwrap();
+        let over_path = dir.join("over.bin");
+        std::fs::write(&over_path, vec![b'b'; MAX_BODY + 1]).unwrap();
+
+        let parsed = requests(&[
+            "PUT".into(),
+            "/api/course".into(),
+            format!("@{}", gpx_path.display()),
+            "GET".into(),
+            "/api/course".into(),
+        ])
+        .unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].0, "PUT");
+        assert_eq!(parsed[0].1, "/api/course");
+        assert_eq!(parsed[0].2, gpx.as_bytes());
+        assert!(parsed[1].2.is_empty());
+
+        let exact = requests(&[
+            "PUT".into(),
+            "/api/course".into(),
+            format!("@{}", exact_path.display()),
+        ])
+        .unwrap();
+        assert_eq!(exact[0].2.len(), MAX_BODY);
+
+        let wire = phone_frames(&request_bytes("PUT", "/api/course", &parsed[0].2));
+        let mut rest = wire.as_slice();
+        let mut reassembled = Vec::new();
+        while let Some(frame) = take_frame(rest) {
+            assert!(frame.len() >= 3 && frame.len() <= PHONE_FRAME);
+            reassembled.extend_from_slice(&frame[2..]);
+            rest = &rest[frame.len()..];
+        }
+        assert!(rest.is_empty());
+        assert_eq!(
+            reassembled,
+            request_bytes("PUT", "/api/course", gpx.as_bytes())
+        );
+
+        assert!(
+            requests(&[
+                "PUT".into(),
+                "/api/course".into(),
+                format!("@{}", over_path.display()),
+            ])
+            .unwrap_err()
+            .contains(&MAX_BODY.to_string())
+        );
+        assert!(
+            requests(&["PUT".into(), "/api/course".into(), "x".repeat(MAX_BODY + 1)])
+                .unwrap_err()
+                .contains(&MAX_BODY.to_string())
+        );
+        assert!(requests(&["PUT".into(), "/api/course".into(), "@".into()]).is_err());
+        assert!(
+            requests(&[
+                "PUT".into(),
+                "/api/course".into(),
+                format!("@{}", dir.join("missing.gpx").display()),
+            ])
+            .is_err()
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn card_and_companion_flags_require_usb_pair() {
+        let check = |words: &[&str], usb_pair, companion| {
+            let args = Args {
+                words: words.iter().map(|s| s.to_string()).collect(),
+            };
+            check_usb_pair_flags(&args, usb_pair, companion)
+        };
+        assert!(check(&["GET", "/api/course"], false, false).is_ok());
+        assert!(check(&["--card", "GET", "/api/course"], true, false).is_ok());
+        assert!(check(&["--card", "GET", "/api/course"], false, false).is_err());
+        assert!(check(&["--card=recent", "GET", "/api/course"], false, false).is_err());
+        assert!(check(&[], false, true).is_err());
+    }
+
+    #[tokio::test]
+    async fn channel_exchange_streams_a_multi_frame_gpx_upload() {
+        use std::os::{fd::IntoRawFd, unix::net::UnixDatagram};
+
+        let (host, peer) = UnixDatagram::pair().unwrap();
+        host.set_nonblocking(true).unwrap();
+        // SAFETY: transfer ownership of a live nonblocking packet socket.
+        let socket = unsafe { SeqPacket::from_raw_fd(host.into_raw_fd()).unwrap() };
+        let mut channel = Channel::new(socket, Duration::from_secs(5));
+
+        let mut gpx = String::from("<gpx><trk><trkseg>");
+        for i in 0..500 {
+            gpx.push_str(&format!(
+                "<trkpt lat=\"-33.{:06}\" lon=\"-70.{:06}\"/>",
+                100_000 + i,
+                500_000 + i
+            ));
+        }
+        gpx.push_str("</trkseg></trk></gpx>");
+        let request = request_bytes("PUT", "/api/course", gpx.as_bytes());
+        let expected_wire = phone_frames(&request);
+        let piece = 23;
+        let expected_sdus = expected_wire.len().div_ceil(piece);
+        let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{\"loaded\":true}";
+        let reply_frame = phone_frames(reply);
+
+        let server = std::thread::spawn(move || {
+            let mut received = Vec::new();
+            let mut buf = [0u8; 64];
+            for _ in 0..expected_sdus {
+                let n = peer.recv(&mut buf).unwrap();
+                received.extend_from_slice(&buf[..n]);
+            }
+            peer.send(&reply_frame).unwrap();
+            peer.send(&[0, 0]).unwrap();
+            received
+        });
+
+        let (response, sdus, _) = channel.exchange(&request, piece).await.unwrap();
+        let received = server.join().unwrap();
+        assert_eq!(sdus, expected_sdus);
+        assert_eq!(received, expected_wire);
+        assert_eq!(response, reply);
     }
 
     #[test]

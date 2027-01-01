@@ -8,7 +8,7 @@ const READY: Duration = Duration::from_secs(5);
 const CONFIRM: Duration = Duration::from_secs(3);
 
 pub(super) enum Mode {
-    Http(Vec<Request>),
+    Http(Offer, Vec<Request>),
     Companion(Offer),
 }
 
@@ -52,10 +52,14 @@ pub(super) fn mode(args: &Args, http: &Http, companion: bool) -> Result<Mode> {
             _ => Err("--companion accepts only --card [recent|id]".into()),
         };
     }
-    if args.words.iter().any(|word| word.starts_with("--")) {
+    let (offer, words) = match args.words.split_first() {
+        Some((flag, rest)) if flag == "--card" => (Offer::Card, rest),
+        _ => (Offer::Ram, args.words.as_slice()),
+    };
+    if words.iter().any(|word| word.starts_with("--")) {
         return Err("unsupported --usb-pair option".into());
     }
-    requests(&args.words).map(Mode::Http)
+    requests(words).map(|requests| Mode::Http(offer, requests))
 }
 
 pub(super) async fn run(
@@ -115,8 +119,7 @@ async fn exchange(
     window: &mut Window,
 ) -> Result<ExitCode> {
     let offer = match mode {
-        Mode::Companion(offer) => offer,
-        Mode::Http(_) => Offer::Ram,
+        Mode::Companion(offer) | Mode::Http(offer, _) => offer,
     };
     let address = open_phone(command, &mut window.close, offer).await?;
     let peer = discover(adapter, DISCOVERY, Some(address))
@@ -148,7 +151,7 @@ async fn exchange(
     if !device.is_connected().await.unwrap_or(false) {
         return Err("USB peer disconnected after pairing".into());
     }
-    let Mode::Http(requests) = mode else {
+    let Mode::Http(_, requests) = mode else {
         return companion::run(&device, peer, http).await;
     };
     let started = Instant::now();
@@ -342,7 +345,45 @@ mod tests {
             };
             mode(&args, &http, companion)
         };
-        assert!(parse(&["GET", "/"], 23, false).is_ok());
+        assert!(matches!(
+            parse(&["GET", "/"], 23, false),
+            Ok(Mode::Http(Offer::Ram, _))
+        ));
+        let dir = std::env::temp_dir().join(format!("usb-pair-card-{}", crate::nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let workout = dir.join("today.vw");
+        std::fs::write(&workout, b"VW02workout").unwrap();
+        let at_workout = format!("@{}", workout.display());
+        let Ok(Mode::Http(Offer::Card, plan_requests)) = parse(
+            &[
+                "--card",
+                "GET",
+                "/api/course",
+                "PUT",
+                "/api/workouts",
+                &at_workout,
+                "GET",
+                "/api/workouts",
+            ],
+            23,
+            false,
+        ) else {
+            panic!("expected --usb-pair --card HTTP requests to select Offer::Card");
+        };
+        assert_eq!(
+            plan_requests,
+            [
+                ("GET".into(), "/api/course".into(), vec![]),
+                (
+                    "PUT".into(),
+                    "/api/workouts".into(),
+                    b"VW02workout".to_vec()
+                ),
+                ("GET".into(), "/api/workouts".into(), vec![]),
+            ]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+
         assert!(matches!(
             parse(&[], 23, true),
             Ok(Mode::Companion(Offer::Ram))
@@ -370,7 +411,22 @@ mod tests {
         ] {
             assert!(parse(&["--card", id], 512, true).is_err());
         }
-        assert!(parse(&["--card", "GET", "/"], 23, false).is_err());
+        for bad in [
+            &["--card"][..],
+            &["--card", "--card", "GET", "/"],
+            &["--card=recent", "GET", "/"],
+            &["--card=b7-3", "GET", "/"],
+            &["--card=", "GET", "/"],
+            &["--card", "recent", "GET", "/"],
+            &["--card", "b7-3", "GET", "/"],
+            &["GET", "--card", "/"],
+            &["GET", "/", "--card"],
+            &["PUT", "/api/course", "--card"],
+            &["--card", "--keep", "GET", "/"],
+        ] {
+            assert!(parse(bad, 23, false).is_err(), "should reject {bad:?}");
+        }
+        assert!(parse(&["--card", "GET", "/"], 22, false).is_err());
         assert!(parse(&["--card", "--card"], 23, true).is_err());
         assert!(parse(&[], 22, true).is_err());
         assert!(parse(&["GET", "/"], 512, true).is_err());

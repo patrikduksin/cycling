@@ -93,9 +93,10 @@ Check `CARD STATUS` first. Both erase intent sectors must be clear. Pending,
 foreign or unreadable intent blocks all persistence for the boot, including
 recovery. Blood never formats volumes or clears ride journals.
 
-In slot A, any build can save settings. Ride builds can append to the 1 MiB
-internal journal. In slot B, [ESP-IDF protects both](c606/main/flash.c) as
-part of the running partition.
+Both slots can save settings. Ride builds can append to the 1 MiB internal
+journal. [The flash adapter](c606/main/flash.c) verifies the partition layout
+and checks that both the running image and B end before the journals.
+If verification fails, the journals are read-only for this boot.
 
 | Command | Effect |
 | --- | --- |
@@ -282,6 +283,8 @@ takes priority over ordinary chimes.
 | `ANT SCAN`, `ANT STATUS` | Passive discovery. Wait for companion readiness and settled channels. |
 | `ANT CONNECT POWER`, `ANT STATUS POWER`, `ANT DISCONNECT POWER` | Check `channel=connected`. Other profiles are `HR`, `SPEED`, `CADENCE`, `CSC` and `RADAR`. Disconnect suspends automatic reconnection for that channel. |
 | `BLE SCAN`, `BLE STATUS`, `BLE CANCEL` | Passive discovery omits names and addresses. `seen` requires one advertisement matching the saved fields. A name in a scan response can be missed. |
+| `BLE SELECT HRS 50756c7365 -`, `BLE FORGET` | Save a heart-rate strap named Pulse or clear the saved peer at Home or Done. Use HRS or CSC, followed by the name and six-byte address in hex. Either field can be `-`. Keep actual peer details private. |
+| `BLE CONNECT`, `BLE RECONNECT`, `BLE DISCONNECT` | Connect or disconnect the selected peer. The sensors image also connects automatically on boot. |
 | `BLE SENSOR CONNECT HR`, `BLE SENSOR CONNECT CSC` | Sensors image only. Use the saved selection or append the complete advertised name for this session. Active discovery matches the peer and service. |
 | `BLE SENSOR STATUS`, `BLE SENSOR DISCONNECT` | Wait for `sensor=connected`, then check `RIDE STATUS`. The client makes up to three attempts. Active BLE blocks injected `VANA BLE` events. |
 
@@ -371,8 +374,8 @@ checksum is required before the bike uses a saved turn list.
 The authenticated phone reads saved network names and signal strength
 with GET on `/api/wifi`. POST to `/api/wifi/scan` returns the sequence
 number to poll. PUT and DELETE on `/api/wifi` change settings on the ride
-image in slot A. The phone waits for the journal commit before changing
-the radio. Slot B refuses writes. A scan can run while connected.
+image in either slot. The phone waits for the journal commit before changing
+the radio. A scan can run while connected.
 Use `WIFI STATUS` for anonymous counts. Keep phone replies with names private.
 
 For local approval on `--ride`, pull down at Home and tap **Sync with phone**.
@@ -381,10 +384,10 @@ press ACT if they agree. BACK cancels. The bike offers up to 32 recent rides
 from each readable journal. The screen blocks `VANA` and `HARNESS` input. USB cannot confirm a
 local comparison or read the peer.
 
-In slot A the first comparison saves one authenticated phone. A failed
-commit ends the session before the phone can access data. Slot B can
-reconnect a saved phone. With no saved phone it offers one session only.
-To remove a pairing in slot A, open **Sync with phone**, choose **Forget**,
+The first comparison saves one authenticated phone on writable flash. A failed
+commit ends the session before the phone can access data. Read-only flash
+allows reconnection to a saved phone or one session if no phone was saved.
+To remove a pairing, open **Sync with phone**, choose **Forget**,
 wait a second and confirm. Rides stay on the bike. The remembered phone
 can also remove itself with `DELETE /api/phone`.
 

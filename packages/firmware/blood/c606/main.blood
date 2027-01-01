@@ -119,7 +119,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
             app: vana.app.App.empty(buttons, intent),
             cues: vana.app.Cues.new(),
             settings: move journal,
-            ble: vana.ble.Client.new(settings.ble),
+            ble: vana.ble.Client.new(settings.ble, settings.ble_profile),
             phone: vana.app.PhoneSync.new(std.mem.replace(mut settings.bond, .None), settings.bond_present),
             product: move model,
             wifi: vana.wifi.Client.new(std.mem.replace(mut settings.wifi, .None)),
@@ -133,6 +133,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
         })
         let device = owned.view_of_mut()
         if !prepare(mut device[0], settings, can_pair, writable) { return 1 }
+        if Board.ride() && Board.sensors() && intent == .Clear { let _ = device[0].ble.connect(uptime_us() / 1000) }
         // Once mounted, the journal never falls back to RAM during this boot.
         let ram: u32 = if device[0].app.on_card() || device[0].app.on_internal() { 0 }
             else if Board.largest() >= (slots + 16) * 256 { slots }

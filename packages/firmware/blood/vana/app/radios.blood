@@ -9,8 +9,28 @@ pub fn App.radio_ready(app: App, command: str, phone: bool, wifi: vana.wifi.Clie
         "BLE SCAN" => available && !wifi.active(),
         _ if command == "WIFI CONNECT" || command.starts_with("WIFI JOIN ") =>
             available && (!ble.active() || ble.streaming()),
-        _ if command.starts_with("BLE SENSOR CONNECT ") =>
+        _ if command.starts_with("BLE SENSOR CONNECT ") || command == "BLE CONNECT" || command == "BLE RECONNECT" =>
             available && (!wifi.active() || wifi.status().link == .Address),
         _ => true,
     }
+}
+
+pub fn App.select_ble(app: App, mut ble: vana.ble.Client, mut journal: vana.preferences.Journal, text: str,
+                      mut saved: Option<vana.preferences.Save>) -> vana.console.Reply
+    needs { vana.preferences.Reader, vana.preferences.Writer } {
+    let .Some(choice) = vana.ble.selection_command(text) else {
+        return .{ status: "INVALID", data: "sensor selection" }
+    }
+    if !app.can_save() || (ble.active() && !ble.streaming()) {
+        return .{ status: "UNAVAILABLE", data: "settings locked" }
+    }
+    let edit: vana.preferences.BleEdit = match choice {
+        .None => .Clear,
+        .Some((profile, selection)) => .Set(profile, selection),
+    }
+    let result = journal.save(.{}, .None, .Keep, .Keep, edit)
+    saved = .Some(result)
+    if result != .Saved && result != .Unchanged { return .{ status: "FAILED", data: "save=$result" } }
+    ble.select(choice)
+    .{ data: "saved=${choice.is_some()}" }
 }

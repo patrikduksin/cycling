@@ -38,10 +38,11 @@ priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
         cues: vana.app.Cues.new(),
         settings: move journal, source: settings.status,
         wifi: vana.wifi.Client.new(std.mem.replace(mut settings.wifi, .None)),
-        ble: vana.ble.Client.new(settings.ble),
+        ble: vana.ble.Client.new(settings.ble, settings.ble_profile),
         phone: vana.app.PhoneSync.new(std.mem.replace(mut settings.bond, .None), settings.bond_present),
     }
     if ride {
+        if app.intent() == .Clear { let _ = m.ble.connect(now) }
         app.enable_phone()
         m.link.enable_ride_sensors()
     }
@@ -127,7 +128,15 @@ priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, l
             if !app.radio_ready(command, m.phone.busy(), m.wifi, m.ble) { fail Bad { reason: "line $line: radio busy" } }
             m.wifi.command(command, now)
         },
-        _ if command.starts_with("BLE SENSOR ") || command == "BLE SCAN" ||
+        _ if command.starts_with("BLE SELECT") || command.starts_with("BLE FORGET") => {
+            if m.phone.busy() { fail Bad { reason: "line $line: radio busy" } }
+            let reply = app.select_ble(mut m.ble, mut m.settings, command, mut m.saved)
+            if m.saved == .Some(.Saved) { m.source = .Current }
+            reply
+        },
+        _ if (m.ble.configured() && command == "BLE CONNECT") || command == "BLE RECONNECT" ||
+            (command == "BLE DISCONNECT" && (m.ble.active() || m.ble.configured())) ||
+            command.starts_with("BLE SENSOR ") || command == "BLE SCAN" ||
             command == "BLE STATUS" || (command == "BLE CANCEL" && m.ble.scanning()) => {
             if !app.radio_ready(command, m.phone.busy(), m.wifi, m.ble) { fail Bad { reason: "line $line: radio busy" } }
             m.ble.command(command, now)

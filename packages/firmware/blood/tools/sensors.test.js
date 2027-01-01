@@ -1,9 +1,43 @@
 import { expect } from 'bun:test'
-import { replay, snapshots, test } from './simulator.js'
+import { fromStdin, replay, snapshots, test } from './simulator.js'
 
 const streams = 'a50c6ff10410f10100000000960049f6a50c6ff10410f102000000009600cb2ea50c6ff10410f1032efb159c9a007f1f'
 const meter = 'a50c6ff10410f3030b070001c30fef8a'
 const end = 'a50c6ff10410f30300000000000041ab'
+
+test('a saved BLE profile starts on ride boot and forget survives a second boot', () => {
+  const rows = snapshots(`0 BLE SELECT HRS 50756c7365 -
+10 SHOW
+100 BOOT
+200 PEER NOTIFY 0089
+220 SHOW
+300 BLE DISCONNECT
+360 SHOW
+380 BLE RECONNECT
+490 PEER NOTIFY 0091
+510 SHOW
+600 BLE FORGET
+700 TICK
+700 SHOW
+800 BOOT
+900 SHOW
+`, '--ride')
+  expect(rows.map(r => r.ble_sensor)).toEqual(['idle', 'connected', 'idle', 'connected', 'idle', 'idle'])
+  expect(rows.map(r => r.heart_bpm)).toEqual([null, 137, null, 145, null, null])
+  expect(rows[1].settings_source).toBe('Current')
+  expect(rows[4].save).toBe('Saved')
+  expect(JSON.stringify(rows)).not.toContain('Pulse')
+})
+
+test('invalid selections and flash errors reject a sensor change without echoing the peer', () => {
+  const bad = fromStdin('0 BLE SELECT HRS 7769746868656c64 bad\n', '--ride')
+  expect(bad.exitCode).not.toBe(0)
+  expect(bad.stderr.toString()).not.toContain('7769746868656c64')
+  const cut = fromStdin('0 FAIL SETTINGS BODY\n1 BLE SELECT CSC 5370696e -\n', '--ride')
+  expect(cut.exitCode).toBe(2)
+  expect(cut.stderr.toString()).toContain('FAILED')
+  expect(cut.stderr.toString()).not.toContain('5370696e')
+})
 const open = `100 RX ${streams}
 3000 RX ${streams}
 3100 DOWN 50 125

@@ -17,7 +17,7 @@ priv fn settle_power(mut device: Device, now: u64, writable: bool) needs { vana.
 priv fn save_settings(mut device: Device) -> vana.console.Reply
     needs { Board, vana.preferences.Reader, vana.preferences.Writer } {
     if device.app.intent() != .Clear { return .{ status: "READONLY", data: "unsettled erase intent" } }
-    if Board.flash_writable() != 1 { return .{ status: "READONLY", data: "settings require slot A" } }
+    if Board.flash_writable() != 1 { return .{ status: "READONLY", data: "unverified flash layout" } }
     if occupied(device) || !device.app.can_save() { return .{ status: "BUSY", data: "settings locked" } }
     let result = device.app.save(mut device.settings, device.link.view())
     device.last_save = .Some(result)

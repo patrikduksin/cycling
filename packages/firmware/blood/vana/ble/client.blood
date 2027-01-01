@@ -2,6 +2,7 @@ namespace vana.ble
 
 pub struct Client {
     priv scan: Scan,
+    priv profile: Option<Profile> = .None,
     priv session: Option<Session> = .None,
     priv generation: u32 = 0,
 }
@@ -24,7 +25,35 @@ priv struct Session {
     priv battery: BatteryPoll = BatteryPoll {},
 }
 
-pub fn Client.new(saved: Option<Selection> = .None) -> Client { Client { scan: Scan.new(saved) } }
+pub fn Client.new(saved: Option<Selection> = .None, profile: Option<Profile> = .None) -> Client {
+    Client { scan: Scan.new(saved), profile }
+}
+
+pub fn Client.configured(c: Client) -> bool { c.profile.is_some() && c.scan.saved.is_some() }
+
+pub fn Client.connect(mut c: Client, now: u64) -> bool {
+    if c.active() { return false }
+    let .Some(profile) = c.profile else { return false }
+    let .Some(target) = c.scan.saved else { return false }
+    c.session = .Some(.{ profile, target, since: now })
+    true
+}
+
+priv fn disconnect(mut c: Client) {
+    let .Some(s) = std.mem.replace(mut c.session, .None) else { return }
+    match s.state {
+        .Idle | .Failed | .Starting(_) | .Retry => s.state = .Idle,
+        .Closing { next, .. } => s.state = .Closing { retry: false, next },
+        _ => s.close(false),
+    }
+    c.session = .Some(s)
+}
+
+pub fn Client.select(mut c: Client, choice: Option<(Profile, Selection)>) {
+    disconnect(mut c)
+    c.scan = Scan.new(choice.map({ move pair => pair.1 }))
+    c.profile = choice.map({ move pair => pair.0 })
+}
 
 pub fn Client.active(c: Client) -> bool {
     if c.scan.active() { return true }
@@ -84,22 +113,19 @@ priv fn selection(text: str, saved: Option<Selection>) -> Option<(Profile, Selec
 }
 
 pub fn Client.command(mut c: Client, text: str, now_ms: u64) -> vana.console.Reply needs { Radio } {
+    if text == "BLE CONNECT" || text == "BLE RECONNECT" {
+        if !c.configured() { return c.status("UNCONFIGURED") }
+        return if c.connect(now_ms) { c.status("OK") } else { c.status("BUSY") }
+    }
+    if text == "BLE DISCONNECT" || text == "BLE SENSOR DISCONNECT" {
+        disconnect(mut c)
+        return c.status("OK")
+    }
     if !text.starts_with("BLE SENSOR ") {
         if text == "BLE SCAN" && !c.scan.active() && c.active() { return c.status("BUSY") }
         return c.scan.command(text, now_ms)
     }
     if text == "BLE SENSOR STATUS" { return c.status("OK") }
-    if text == "BLE SENSOR DISCONNECT" {
-        if std.mem.replace(mut c.session, .None) is .Some(s) {
-            match s.state {
-                .Idle | .Failed | .Starting(_) | .Retry => s.state = .Idle,
-                .Closing { next, .. } => s.state = .Closing { retry: false, next },
-                _ => s.close(false),
-            }
-            c.session = .Some(s)
-        }
-        return c.status("OK")
-    }
     let .Some((profile, target)) = selection(text, c.scan.saved) else {
         return .{ status: "ERROR", data: "invalid sensor selection" }
     }

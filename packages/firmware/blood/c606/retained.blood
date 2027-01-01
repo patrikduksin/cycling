@@ -8,13 +8,12 @@ priv extern service TraceRam {
     fn publish(data: [u8], seal: u32) = "board_trace_publish"
 }
 
-// CRC-32C over the stream up to first and end. The wire CRC-32 alone can't
-// distinguish a stale but complete frame from the frame we published.
+// The wire CRC-32 alone can't distinguish a stale but complete frame from the one published.
 @derive(Copy)
 priv struct Span {
     boot: Option<u32> = .None,
     first: u64 = 0,
-    end: u32 = 0,
+    end_crc: u32 = 0,
     failed: bool = false,
 }
 
@@ -35,7 +34,7 @@ priv fn save(c: vana.trace.Cursor, span: Span) needs { TraceRam } {
     std.bytes.store_u64_le_slice(mut data, 12, c.written)
     std.bytes.store_u64_le_slice(mut data, 20, c.end)
     std.bytes.store_u32_le_slice(mut data, 28, c.prefix)
-    std.bytes.store_u32_le_slice(mut data, 32, span.end)
+    std.bytes.store_u32_le_slice(mut data, 32, span.end_crc)
     TraceRam.publish(data, seal(data))
 }
 
@@ -176,7 +175,7 @@ priv fn events(data: [u8], previous: Option<u64>, initial: bool) -> Option<u64> 
 }
 
 @inline(never)
-priv fn validate(c: vana.trace.Cursor, end: u32) -> bool needs { TraceRam } {
+priv fn validate(c: vana.trace.Cursor, end_crc: u32) -> bool needs { TraceRam } {
     let size = TraceRam.capacity().to_u64()
     if size < 4096 || c.first > c.written || c.written >= c.end || c.end - c.first > size
         || c.end > std.u32.MAX.to_u64() * vana.card.STORE_PAYLOAD.to_u64() { return false }
@@ -206,7 +205,7 @@ priv fn validate(c: vana.trace.Cursor, end: u32) -> bool needs { TraceRam } {
         crc = std.hash.crc32c_from(crc, frame[..n])
         at += n
     }
-    crc == end
+    crc == end_crc
 }
 
 priv fn load_cursor() -> Option<vana.trace.Cursor> needs { TraceRam } {
@@ -222,8 +221,6 @@ priv fn load_cursor() -> Option<vana.trace.Cursor> needs { TraceRam } {
     .Some(c)
 }
 
-/// Read the previous cursor before recording. Publish Cursor {} after
-/// recovery, even when STORE was unavailable or declined the append.
 priv layer Retained: vana.trace.Memory, vana.trace.Retained needs { TraceRam } {
     let span: std.cell.Cell<Span> = std.cell.Cell.new(Span {})
 
@@ -232,7 +229,7 @@ priv layer Retained: vana.trace.Memory, vana.trace.Retained needs { TraceRam } {
     fn write(at: u64, data: [u8]) {
         let s = span.get()
         if !TraceRam.write(at.to_u32(), data) { s.failed = true }
-        s.end = std.hash.crc32c_from(s.end, data)
+        s.end_crc = std.hash.crc32c_from(s.end_crc, data)
         span.set(s)
     }
     fn publish(cursor: vana.trace.Cursor) {

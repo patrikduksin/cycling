@@ -228,12 +228,12 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
         .Switch(.Press(action)) | .Button(action) => {
             app.request_redraw()
             let pressed = press_button(mut app.controls, now, action)
-            if app.phone.view.is_some() {
-                if pressed == .Act || pressed == .Back { phone_choice(mut app.phone, now, pressed == .Act) }
+            if app.sheet_open() {
+                sheet_button(mut app, now, pressed)
+            } else if app.phone.view.is_some() {
+                phone_button(mut app.phone, now, pressed)
             } else if app.menu.view.is_some() {
                 sensor_button(mut app.menu, pressed, now)
-            } else if app.sheet_open() {
-                sheet_button(mut app, now, pressed)
             } else if app.summary().phase == .Home && app.page == .Detail && (pressed == .Act || pressed == .Back) {
                 app.page = .Main
                 app.controls.sensor_request = pressed == .Act

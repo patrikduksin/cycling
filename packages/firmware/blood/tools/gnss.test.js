@@ -170,7 +170,7 @@ test('phone pairing and a GNSS pause exclude each other in either order', () => 
   const menu = `10 DOWN 120 4
 40 DOWN 120 60
 55 UP
-110 DOWN 85 206
+110 DOWN 85 166
 135 UP`
   const ride = ['--ride', '--card', '@demo']
   const paired = fromStdin(`0 ${live}\n${menu}\n155 GNSS PAUSE 2000`, ...ride)

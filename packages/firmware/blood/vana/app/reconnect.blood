@@ -56,7 +56,7 @@ pub fn PhoneSync.usb_bond(link: PhoneSync, central: bool, source: vana.preferenc
 }
 
 pub fn PhoneSync.due(link: PhoneSync, app: App, now: u64) -> bool {
-    link.active() || app.phone.view.is_some() ||
+    link.active() || app.phone.view.is_some() || app.phone.row == .Connected ||
         (app.phone.enabled && link.known.is_some() && link.listener.due(now) && offerable(app, true))
 }
 

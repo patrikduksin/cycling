@@ -103,7 +103,7 @@ priv fn paint_workout_empty(screen: Screen, theme: Theme, band: Band, mut pixels
     draw_text_raw(band, mut pixels, .Tag, c_x, 202, c_w, .Left, theme.sub, "CAD")
     draw_buf(band, mut pixels, .Digits26, c_x, 222, c_w, .Left, theme.cadence, fmt_opt_u16(screen.cadence_rpm))
     if screen.storage != .Ready { draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 288) }
-    else { draw_text_raw(band, mut pixels, .Tag, 10, 298, 220, .Center, theme.sub, "MOVE VIEW") }
+    else if screen.sheet.is_none() { draw_text_raw(band, mut pixels, .Tag, 10, 298, 220, .Center, theme.sub, "MOVE VIEW") }
 }
 
 priv fn remaining_box(radar: bool) -> (u32, u32) {
@@ -177,7 +177,9 @@ priv fn workout_preview(screen: Screen, t: vana.workout.View, theme: Theme, band
             push_u64(mut zb, t.zone.to_u64())
             draw_buf(band, mut pixels, .Tag, zone_x, 284, 48, .Right, hdr_col, zb)
         }
-        draw_text_raw(band, mut pixels, .Tag, 10, 301, 220, .Center, theme.sub, "ACT START · MOVE VIEW")
+        if screen.sheet.is_none() {
+            draw_text_raw(band, mut pixels, .Tag, 10, 301, 220, .Center, theme.sub, "ACT START · MOVE VIEW")
+        }
     }
 }
 

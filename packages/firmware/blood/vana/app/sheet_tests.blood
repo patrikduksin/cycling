@@ -36,16 +36,16 @@ test "the bar tracks beyond both ends and only changed settings postpone saving"
     assert app.brightness() == 10
     let _ = app.input(100, .Contact(.Down { x: 239, y: 150 }))
     assert app.brightness() == 100
-    let _ = app.input(120, .Contact(.Down { x: 184, y: 36 }))
+    let _ = app.input(120, .Contact(.Down { x: 225, y: 36 }))
     assert app.input(140, .Contact(.Up)) == .Tick && app.sheet_open()
     assert app.deferred.changed == .Some(100) && app.edited()
     app.deferred = .{}
-    let _ = app.input(160, .Contact(.Down { x: 26, y: 36 }))
+    let _ = app.input(160, .Contact(.Down { x: 52, y: 310 }))
     assert app.sheet_view() is .Some(view) && view.pressed == .Some(.Dimmer)
     assert app.brightness() == 100 && app.deferred.changed.is_none()
     let _ = app.input(180, .Contact(.Up))
     assert app.brightness() == 90 && app.deferred.changed == .Some(180)
-    let _ = app.input(200, .Contact(.Down { x: 214, y: 36 }))
+    let _ = app.input(200, .Contact(.Down { x: 187, y: 310 }))
     let _ = app.input(220, .Contact(.Up))
     assert app.brightness() == 100 && app.deferred.changed == .Some(220)
 }
@@ -53,7 +53,7 @@ test "the bar tracks beyond both ends and only changed settings postpone saving"
 test "theme and sensor taps require a clean lift and an upward swipe takes the contact" {
     let app = App.empty()
     pull_sheet(mut app, 0)
-    let theme = Event.Contact(.Down { x: 120, y: 92 })
+    let theme = Event.Contact(.Down { x: 204, y: 112 })
     let _ = app.input(50, theme)
     let _ = app.input(60, .Contact(.Invalid))
     assert app.sheet_view() is .Some(view) && view.pressed.is_none()
@@ -62,9 +62,9 @@ test "theme and sensor taps require a clean lift and an upward swipe takes the c
     let _ = app.input(90, theme)
     let _ = app.input(100, .Contact(.Up))
     assert app.light() && app.edited() && app.deferred.changed == .Some(100)
-    let sensors = Event.Contact(.Down { x: 120, y: 148 })
+    let sensors = Event.Contact(.Down { x: 120, y: 112 })
     let _ = app.input(120, sensors)
-    let _ = app.input(140, theme)
+    let _ = app.input(140, .Contact(.Down { x: 120, y: 70 }))
     assert !app.sheet_open() && !app.take_sensor_request()
     assert app.input(160, .Contact(.Up)) == .Tick
     pull_sheet(mut app, 180)
@@ -76,9 +76,14 @@ test "theme and sensor taps require a clean lift and an upward swipe takes the c
 test "sheet controls leave the ride recording and the page unchanged" {
     provide { Ram(16), Storage.Ram } {
         let app = App.empty()
+        app.enable_phone()
         assert app.pass(0, .Button(.Act))? == .Some(.Start)
         assert app.pass(10, .Tick)? == .Some(.Sample)
         pull_sheet(mut app, 30)
+        assert app.sheet_view() is .Some(sheet) && sheet.recording && !sheet.phone
+        let _ = app.pass(80, .Contact(.Down { x: 120, y: 166 }))?
+        let _ = app.pass(90, .Contact(.Up))?
+        assert app.sheet_open() && app.phone_view().is_none()
         let _ = app.pass(100, .Button(.Move))?
         assert app.brightness() == 90 && app.page() == .Main
         assert app.pass(1010, .Button(.Act))? == .Some(.Sample)
@@ -143,7 +148,7 @@ impl verify.Model<SheetHistory, SheetStep> for SheetModel {
             let open = app.sheet_open()
             if !open && (!down || step == .Back) { return }
             let event: Event = match step {
-                .Theme => .Contact(.Down { x: 120, y: 92 }),
+                .Theme => .Contact(.Down { x: 204, y: 112 }),
                 .Bar => .Contact(.Down { x: 120, y: 36 }),
                 .Outside => .Contact(.Down { x: 200, y: 250 }),
                 .Loss => if m.drop_loss { .Tick } else { .Contact(.Invalid) },

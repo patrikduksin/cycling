@@ -411,18 +411,26 @@ image in either slot. The phone waits for the journal commit before changing
 the radio. A scan can run while connected.
 Use `WIFI STATUS` for anonymous counts. Keep phone replies with names private.
 
-For local approval on `--ride`, pull down at Home and tap **Sync with phone**.
-Compare all six digits. Wait one second after display, then tap **Match** or
-press ACT if they agree. BACK cancels. The bike offers up to 32 recent rides
-from each readable journal. The screen blocks `VANA` and `HARNESS` input. USB cannot confirm a
-local comparison or read the peer.
+For local approval on `--ride`, pull down at Home and tap **Phone**.
+Open VANA on the iPhone. Compare all six digits. Wait one second after
+the digits appear, then tap **Match** or press ACT if they agree.
+Tap **Cancel** or press BACK or MOVE to cancel. The digits stay visible
+until the driver authenticates the phone. The screen blocks `VANA` and
+`HARNESS` input. USB cannot confirm a local comparison or read the peer.
 
 The first comparison saves one authenticated phone on writable flash. A failed
 commit ends the session before the phone can access data. Read-only flash
 allows reconnection to a saved phone or one session if no phone was saved.
-To remove a pairing, open **Sync with phone**, choose **Forget**,
-wait a second and confirm. Rides stay on the bike. The remembered phone
-can also remove itself with `DELETE /api/phone`.
+Foreign settings prevent a new pairing. After a successful save, **iPhone
+paired** appears for three seconds. A tap or any key dismisses the tick
+and keeps the connection. The bike offers up to 32 recent rides from each
+readable journal.
+
+The sheet shows **Paired** for a saved phone and a green dot when connected.
+Open **Phone** to check the connection or choose **FORGET**. Wait one second
+and confirm, or press MOVE or BACK to keep the pairing. After removal, also
+forget VANA in iOS Settings. Rides stay on the bike. The remembered phone can
+also remove itself with `DELETE /api/phone`.
 
 At Home and Done the bike advertises to the saved phone automatically.
 Starting a ride, entering standby or starting radio discovery suspends

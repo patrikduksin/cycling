@@ -105,5 +105,7 @@ priv fn paint_done(screen: Screen, finish: Finish, theme: Theme, band: Band, mut
     }
     fill_focused_card(band, mut pixels, 14, 262, 226, 296, 12, theme.raised, theme)
     draw_text_raw(band, mut pixels, .Label, 14, 270, 212, .Center, theme.text, "Home")
-    draw_text_raw(band, mut pixels, .Tag, 10, 302, 220, .Center, theme.sub, "ANY KEY OR TAP")
+    if screen.sheet.is_none() {
+        draw_text_raw(band, mut pixels, .Tag, 10, 302, 220, .Center, theme.sub, "ANY KEY OR TAP")
+    }
 }

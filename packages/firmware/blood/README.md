@@ -207,7 +207,11 @@ running instant before a power cut. `BOOT` skips the intervening downtime.
 [phone.js](tools/phone.js) adds `--phone` and lists activities. Give it a
 trace file. After replay, stdin and stdout carry the [framed HTTP session](../../companion/data/src/link.rs)
 over an assumed paired link. Use [phone.trace](scenarios/phone.trace)
-to exercise the pairing UI. After `AIR PHONE OPEN`, `AIR PHONE RX <hex>`
+to exercise the pairing UI. Tap **Phone** at (85, 166) on the sheet.
+The six digits stay on screen after **Match** while `phone_link.state`
+is `Proving`. In the simulator, `AIR PHONE OPEN` supplies the proof. A
+successful save shows `Paired` for three seconds while sync continues.
+After `AIR PHONE OPEN`, `AIR PHONE RX <hex>`
 delivers one packet of up to 256 bytes. See [pairing.test.js](tools/pairing.test.js)
 for split uploads and link loss.
 

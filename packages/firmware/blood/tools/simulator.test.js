@@ -372,6 +372,10 @@ test('sheet saves settle only between rides and exclude USB edits', async () => 
   expect(rows.slice(0, 4).map(r => [r.sheet, r.options.brightness, r.options.light])).toEqual([
     [true, 100, false], [true, 50, false], [true, 50, false], [true, 60, true],
   ])
+  expect(rows[0].labels.map(label => label.text)).toContain('Night')
+  expect(rows[3].labels.map(label => label.text)).toContain('Day')
+  expect(rows[3].labels.map(label => label.text)).not.toContain('ACT START · MOVE SENSORS')
+  expect(rows[4].labels.map(label => label.text)).toContain('ACT START · MOVE SENSORS')
   expect(rows[4].save).toBeNull()
   expect(rows[5]).toMatchObject({ save: 'Saved', options: { sounds: false, edited: true } })
   expect(rows[6].options).toMatchObject({ sounds: true, edited: false, light: true, brightness: 60 })
@@ -465,7 +469,7 @@ test('Add sensor waits out an absent saved meter and owns the next scan', async 
   const rows = snapshots(setup + `14750 DOWN 120 4
 14790 DOWN 120 70
 14800 UP
-14850 DOWN 120 148
+14850 DOWN 120 112
 14900 UP
 14950 MOVE
 15300 ACT

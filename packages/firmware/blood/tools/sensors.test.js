@@ -48,7 +48,7 @@ function labels(row) {
 }
 
 test('the rider sees a low BLE strap battery until the peer disconnects', () => {
-  const [live, gone] = snapshots(`0 BLE SENSOR CONNECT HR Pulse
+  const trace = `0 BLE SENSOR CONNECT HR Pulse
 50 PEER BATTERY 17
 100 PEER NOTIFY 0089
 200 DOWN 120 4
@@ -57,12 +57,16 @@ test('the rider sees a low BLE strap battery until the peer disconnects', () => 
 300 SHOW
 400 BLE SENSOR DISCONNECT
 500 SHOW
-`, '--ride')
+`
+  const [live, gone] = snapshots(trace, '--ride')
+  const [good, disconnected] = snapshots(trace.replace('BATTERY 17', 'BATTERY 90'), '--ride')
   expect(live.sheet).toBe(true)
   expect(live.ble_battery_percent).toBe(17)
-  expect(labels(live)).toContain('LOW')
+  expect(good.ble_battery_percent).toBe(90)
   expect(gone.ble_battery_percent).toBeNull()
-  expect(labels(gone)).not.toContain('LOW')
+  expect(labels(live)).toContain('Sensors')
+  expect(live.rgb565_crc32).not.toBe(good.rgb565_crc32)
+  expect(gone.rgb565_crc32).toBe(disconnected.rgb565_crc32)
 })
 
 for (const input of ['ACT', 'tap']) {
@@ -220,7 +224,7 @@ test('ANT+ battery reports show in sensor list, detail and sheet glance, and cle
   const hrCrit = antFrame(120, [0x87, 0xff, 0x33, 0x52, 0, 0, 1, 140])
   const powerConnect = antFrame(1, [0x17, 11, 0x34, 0x12, 5, 3, 0, 0])
   const hrConnect = antFrame(1, [0x17, 120, 0x34, 0x12, 5, 3, 0, 0])
-  const [sheetOffline, sheetLive, listDark, detailDark, forgetDark, listLight, sheetLost] = snapshots(`100 RX ${streams}
+  const [sheetOffline, sheetLive, listDark, detailDark, forgetDark, listLight, sheetLight, sheetLost] = snapshots(`100 RX ${streams}
 3000 RX ${streams}
 3050 DOWN 120 4
 3100 DOWN 120 70
@@ -233,7 +237,7 @@ test('ANT+ battery reports show in sensor list, detail and sheet glance, and cle
 3190 RX ${powerLow}
 3200 RX ${hrCrit}
 3210 SHOW
-3220 DOWN 120 148
+3220 DOWN 120 112
 3240 UP
 3260 SHOW
 3620 ACT
@@ -247,7 +251,7 @@ test('ANT+ battery reports show in sensor list, detail and sheet glance, and cle
 5300 DOWN 120 4
 5340 DOWN 120 70
 5360 UP
-5380 DOWN 120 148
+5380 DOWN 120 112
 5400 UP
 5420 RX ${powerGood}
 5440 SHOW
@@ -255,16 +259,13 @@ test('ANT+ battery reports show in sensor list, detail and sheet glance, and cle
 5850 DOWN 120 4
 5890 DOWN 120 70
 5910 UP
+5915 SHOW
 5920 RX LOSS
 5940 SHOW`)
 
-  // Offline sheet replaces fixed Sensors label with real glance showing OFF.
   expect(sheetOffline.sheet).toBe(true)
-  expect(labels(sheetOffline)).not.toContain('Sensors')
-  expect(labels(sheetOffline)).toEqual(expect.arrayContaining(['PWR', 'HR', 'CSC', 'OFF']))
-
-  // Live sheet shows battery status for connected ANT+ sensors and OFF for unconnected CSC.
-  expect(labels(sheetLive)).toEqual(expect.arrayContaining(['PWR', 'LOW', 'HR', 'CRIT', 'CSC', 'OFF']))
+  expect(labels(sheetOffline)).toContain('Sensors')
+  expect(sheetLive.rgb565_crc32).not.toBe(sheetOffline.rgb565_crc32)
 
   // Saved sensor list shows battery warning + voltage on connected rows.
   expect(listDark.sensors.page).toBe('Saved')
@@ -284,12 +285,9 @@ test('ANT+ battery reports show in sensor list, detail and sheet glance, and cle
   expect(listLight.sensors.rows[0].battery).toEqual({ status: 'Good', volts_tenths: 30 })
   expect(labels(listLight)).toEqual(expect.arrayContaining(['CONNECTED', '3.0V', 'BATTERY CRITICAL', '2.2V']))
 
-  // UART loss clears battery and connectivity on the sheet glance.
   expect(sheetLost.sheet).toBe(true)
-  expect(labels(sheetLost)).not.toContain('LOW')
-  expect(labels(sheetLost)).not.toContain('CRIT')
-  expect(labels(sheetLost)).not.toContain('GOOD')
-  expect(labels(sheetLost)).toEqual(expect.arrayContaining(['PWR', 'HR', 'CSC', 'OFF']))
+  expect(labels(sheetLost)).toContain('Sensors')
+  expect(sheetLost.rgb565_crc32).not.toBe(sheetLight.rgb565_crc32)
 })
 
 test('a BLE battery level belongs to the active peer and refreshes independently', async () => {

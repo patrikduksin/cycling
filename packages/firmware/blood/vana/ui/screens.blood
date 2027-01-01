@@ -166,7 +166,6 @@ priv fn paint_today(today: Today, light: bool, theme: Theme, band: Band, mut pix
     fill_disc(band, mut pixels, 144, 1032, 48, theme.good)
     draw_play_icon(band, mut pixels, 37, 258, 9, 11, theme.on_tone)
     draw_text_raw(band, mut pixels, .Heading, 56, 247, 160, .Left, theme.text, "Just ride")
-    draw_text_raw(band, mut pixels, .Tag, 10, 300, 220, .Center, theme.sub, "MOVE SELECT · ACT START")
 }
 
 pub fn home_sensor_hit(x: u16, y: u16) -> bool {
@@ -208,6 +207,9 @@ priv fn paint_home(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) 
 
     if screen.today is .Some(today) {
         paint_today(today, screen.light, theme, band, mut pixels)
+        if screen.sheet.is_none() {
+            draw_text_raw(band, mut pixels, .Tag, 10, 300, 220, .Center, theme.sub, "MOVE SELECT · ACT START")
+        }
         return
     }
 
@@ -241,6 +243,7 @@ priv fn paint_home(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) 
     draw_play_icon(band, mut pixels, 45, 255, 13, 16, theme.on_tone)
     draw_text_raw(band, mut pixels, .Heading, 76, 244, 100, .Left, theme.text, "Ride")
     if !screen.home_detail { draw_text_raw(band, mut pixels, .Tag, 174, 249, 44, .Right, theme.sub, "ACT") }
+    if screen.sheet.is_some() { return }
     let hint = if screen.home_detail { "ACT SENSORS · BACK RIDE" } else { "ACT START · MOVE SENSORS" }
     draw_text_raw(band, mut pixels, .Tag, 10, 300, 220, .Center, theme.sub, hint)
 }
@@ -267,12 +270,14 @@ priv fn paint_paused(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]
     fill_rounded(band, mut pixels, 10, 254, 114, 298, 14, theme.raised)
     draw_stop_icon(band, mut pixels, 38, 276, 5, theme.bad)
     draw_text_raw(band, mut pixels, .Label, 50, 267, 56, .Left, theme.bad, "END")
-    draw_text_raw(band, mut pixels, .Tag, 10, 303, 104, .Center, theme.sub, "MOVE")
 
     fill_focused_card(band, mut pixels, 126, 254, 230, 298, 14, theme.good, theme)
     draw_play_icon(band, mut pixels, 138, 276, 9, 12, theme.on_tone)
     draw_text_raw(band, mut pixels, .Label, 148, 267, 78, .Left, theme.on_tone, "RESUME")
-    draw_text_raw(band, mut pixels, .Tag, 126, 303, 104, .Center, theme.sub, "ACT")
+    if screen.sheet.is_none() {
+        draw_text_raw(band, mut pixels, .Tag, 10, 303, 104, .Center, theme.sub, "MOVE")
+        draw_text_raw(band, mut pixels, .Tag, 126, 303, 104, .Center, theme.sub, "ACT")
+    }
 }
 
 priv fn paint_confirm(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {

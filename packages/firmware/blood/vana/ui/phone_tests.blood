@@ -78,7 +78,7 @@ priv fn assert_hits_in_bounds(view: PhoneView, hits: [TextHit]) {
     }
 }
 
-priv fn all_phone_views() -> [PhoneView; 19] {
+priv fn all_phone_views() -> [PhoneView; 16] {
     [
         .Waiting,
         .Foreign,
@@ -88,12 +88,9 @@ priv fn all_phone_views() -> [PhoneView; 19] {
         .Connected,
         .Offline,
         .Forget,
-        .Forgotten,
         .ReadOnly,
         .Compare(4219),
-        .Approved,
         .Serving,
-        .Closed,
         .Expired,
         .Failed,
         .Unavailable,
@@ -102,14 +99,11 @@ priv fn all_phone_views() -> [PhoneView; 19] {
     ]
 }
 
-priv fn single_action_phone_views() -> [PhoneView; 11] {
+priv fn single_action_phone_views() -> [PhoneView; 8] {
     [
         .Temporary,
-        .Forgotten,
         .ReadOnly,
-        .Approved,
         .Serving,
-        .Closed,
         .Expired,
         .Failed,
         .Unavailable,
@@ -265,7 +259,7 @@ test "invalid compare numbers are rejected in paint and touch targets" {
     }
 }
 
-test "phone copy covers every state accurately without overclaiming closure success" {
+test "phone copy distinguishes pairing, status and errors" {
     let (_, wait_hits) = capture_phone(.Waiting, false, 8)
     assert has_text(wait_hits.view_of(), "Open VANA on iPhone")
     assert has_text(wait_hits.view_of(), "Hold it close to pair")
@@ -300,13 +294,6 @@ test "phone copy covers every state accurately without overclaiming closure succ
         assert has_text(fv, word)
     }
 
-    let (_, forgotten_hits) = capture_phone(.Forgotten, false, 8)
-    let fgv = forgotten_hits.view_of()
-    assert has_text(fgv, "Phone forgotten")
-    assert has_text(fgv, "FORGOTTEN")
-    assert has_text(fgv, "Back") && has_text(fgv, "BACK")
-    assert !has_text(fgv, "ACT")
-
     let (_, ro_hits) = capture_phone(.ReadOnly, false, 8)
     let rv = ro_hits.view_of()
     assert has_text(rv, "READ ONLY")
@@ -315,20 +302,9 @@ test "phone copy covers every state accurately without overclaiming closure succ
     assert has_text(rv, "Back") && has_text(rv, "BACK")
     assert !has_text(rv, "ACT")
 
-    let (_, app_hits) = capture_phone(.Approved, false, 8)
-    assert has_text(app_hits.view_of(), "Ready for sync")
-
     let (_, srv_hits) = capture_phone(.Serving, false, 8)
     assert has_text(srv_hits.view_of(), "TRANSFERRING")
     assert has_text_containing(srv_hits.view_of(), "Transferring")
-
-    let (_, cls_hits) = capture_phone(.Closed, false, 8)
-    let cv = cls_hits.view_of()
-    assert has_text(cv, "Session ended")
-    assert !has_text_containing(cv, "Complete")
-    assert !has_text_containing(cv, "Synced")
-    assert !has_text_containing(cv, "Saved")
-    assert !has_text_containing(cv, "Success")
 
     let (_, exp_hits) = capture_phone(.Expired, false, 8)
     assert has_text(exp_hits.view_of(), "Session expired")

@@ -31,6 +31,8 @@ pub struct Controls {
 }
 
 pub fn App.configure(mut app: App, settings: vana.preferences.Settings) {
+    app.phone.foreign = settings.status is .Foreign | .ForeignApp
+    app.phone.row = if settings.bond_present { .Paired } else { .NotPaired }
     app.radar_paired = settings.saved.active(40).is_some()
     if valid_brightness(settings.brightness) { app.controls.brightness = settings.brightness }
     if valid_idle(settings.dim_secs, settings.dim_brightness) {
@@ -76,10 +78,13 @@ priv fn sheet_act(mut app: App, now: u64, control: vana.ui.SheetControl) {
     let next = match control {
         .Close | .Sensors | .Phone => {
             app.controls.sheet = false
-            if control == .Sensors { app.controls.sensor_request = true }
-            if control == .Phone && can_share(app) {
+            if control == .Sensors {
+                if app.phone.view.is_some() { app.phone.action = .Cancel }
+                app.controls.sensor_request = true
+            }
+            if control == .Phone && can_share(app) && !(app.phone.view is .Some(.Waiting | .Temporary | .Serving)) {
                 app.phone.action = .Open
-                app.phone.view = .Some(.Waiting)
+                present(mut app, .Some(.Waiting), now)
             }
             return
         },

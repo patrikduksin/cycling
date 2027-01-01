@@ -33,9 +33,9 @@ priv enum Surface {
 }
 
 priv fn touch_surface(app: App, now: u64) -> Surface {
+    if app.sheet_open() { return .Sheet(can_share(app)) }
     if app.phone.view is .Some(view) { return .Phone(view) }
     if app.menu.view.is_some() { return .Sensors }
-    if app.sheet_open() { return .Sheet(can_share(app)) }
     match (app.summary().phase, app.page) {
         (.Home, .Workout) => .Preview,
         (.Home, _) if app.choice.is_some() => .Choices,
@@ -76,11 +76,15 @@ pub fn App.sheet_view(app: App) -> Option<vana.ui.Sheet> {
         && touch.phase == app.summary().phase && touch.held is .Some((x, y)) {
         pressed = vana.ui.sheet_at(x, y, phone)
     }
-    .Some(.{ level: app.configured_brightness(), light: app.light, pressed, phone, glance: app.menu.glance })
+    .Some(.{
+        level: app.configured_brightness(), light: app.light, pressed, phone, glance: app.menu.glance,
+        paired: app.phone.row != .NotPaired, connected: app.phone.row == .Connected,
+        recording: !(app.summary().phase is .Home | .Done),
+    })
 }
 
 priv fn track_motion(mut touch: Touch, x: u16, y: u16) -> Option<Gesture> {
-    let modal = touch.surface == .Answer || touch.surface == .Sensors || touch.surface is .Phone(_)
+    let modal = touch.surface == .Answer || touch.surface == .Sensors || touch.surface is .Phone(.Compare(_) | .Paired)
     let (left, top) = touch.held?
     let open = touch.surface is .Sheet(_)
     let pull_down = !modal && top < 24 && touch.phase != .Confirm

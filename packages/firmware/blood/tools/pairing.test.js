@@ -8,6 +8,7 @@ import { fromStdin, replay, snapshots, test } from './simulator.js'
 const flags = ['--ride', '--card', '@demo']
 const training = ['--ride', '--card', '@training']
 const states = rows => rows.map(row => row.phone)
+const linkStates = rows => rows.map(row => row.phone_link?.state ?? null)
 const compare = n => ({ Compare: { 0: n } })
 const text = row => row.labels.map(label => label.text)
 const route = '<trk><name>Test hill</name><trkpt lat="0" lon="0"/><trkpt lat="0.001" lon="0"/></trk>'
@@ -21,7 +22,7 @@ const frameHex = value => {
 const open = `0 DOWN 120 4
 30 DOWN 120 70
 45 UP
-100 DOWN 85 206
+100 DOWN 85 166
 125 UP
 `
 
@@ -34,12 +35,16 @@ test('only an explicit match for the displayed number opens the phone session', 
   const rows = await replay('phone', ...flags)
   expect(states(rows)).toEqual([
     null, 'Waiting', compare(42), compare(42), compare(12345), compare(12345),
-    'Approved', 'Serving', 'Closed', null, 'Known', null,
+    compare(12345), 'Paired', 'Paired', null, 'Known', null,
   ])
-  expect(text(rows[0])).toContain('Sync with phone')
+  expect(text(rows[0])).toEqual(expect.arrayContaining(['Night', 'Phone', 'Not paired']))
+  expect(text(rows[1])).toEqual(['Open VANA on iPhone', 'Hold it close to pair'])
   expect(text(rows[2])).toContain('000042')
   expect(text(rows[4])).toContain('012345')
-  expect(text(rows[6])).not.toContain('012345')
+  expect(text(rows[6])).toEqual(text(rows[4]))
+  expect(linkStates(rows.slice(4, 9))).toEqual(['Pairable', 'Pairable', 'Proving', 'Serving', null])
+  expect(text(rows[7])).toEqual(['iPhone paired'])
+  expect(text(rows[10])).toContain('Not connected')
   expect(rows.slice(0, -1).every(row => row.phase === 'home' && row.rides === 2)).toBe(true)
   expect(rows.at(-1)).toMatchObject({ phase: 'recording', medium: 'emmc', fault: null })
 
@@ -80,7 +85,7 @@ test('a failed attempt can reopen without reusing the previous approval', () => 
 1500 DOWN 120 4
 1530 DOWN 120 70
 1545 UP
-1600 DOWN 85 206
+1600 DOWN 85 166
 1625 UP
 1650 SHOW
 1700 AIR PHONE 000000
@@ -89,7 +94,8 @@ test('a failed attempt can reopen without reusing the previous approval', () => 
 2800 ACT
 2810 SHOW
 `, ...flags)
-  expect(states(rows)).toEqual(['Approved', 'Failed', 'Waiting', compare(0), 'Approved'])
+  expect(states(rows)).toEqual([compare(0), 'Failed', 'Waiting', compare(0), compare(0)])
+  expect(linkStates(rows)).toEqual(['Proving', null, 'Pairable', 'Pairable', 'Proving'])
 })
 
 test('an empty card, a busy radio and a bench build never advertise rider sync', () => {
@@ -97,7 +103,7 @@ test('an empty card, a busy radio and a bench build never advertise rider sync',
   expect(snapshots('0 WIFI JOIN WPA3 6775657374 73796e746865746963\n' + open + '180 SHOW\n', ...flags)[0].phone).toBe('Busy')
   const bench = snapshots(open + '180 SHOW\n')[0]
   expect(bench.phone).toBeNull()
-  expect(bench.sheet).toBe(false)
+  expect(bench.sheet).toBe(true)
 })
 
 test('paired phone session deletes workout and uploads split course with immediate refresh and reboot persistence', async () => {
@@ -121,7 +127,7 @@ test('paired phone session deletes workout and uploads split course with immedia
 1750 SHOW
 `, ...training, '--save-card', saved)
 
-    expect(states(rows)).toEqual(['Serving', 'Serving', 'Serving', 'Serving', 'Closed'])
+    expect(linkStates(rows)).toEqual(['Serving', 'Serving', 'Serving', 'Serving', null])
     expect(rows[0]).toMatchObject({ workout_name: 'TEST SET', workout_steps: 3, course_total_m: 0 })
     expect(rows[1]).toMatchObject({ workout_name: '', workout_steps: 0, course_total_m: 0 })
     expect(rows[2]).toMatchObject({ workout_name: '', workout_steps: 0, course_total_m: 0 })
@@ -159,7 +165,7 @@ test('interrupted paired upload preserves the previous course and workout before
 1600 SHOW
 `, ...training, '--save-card', saved)
 
-    expect(states(rows)).toEqual(['Serving', 'Closed'])
+    expect(linkStates(rows)).toEqual(['Serving', null])
     expect(rows[0].course_total_m).toBeGreaterThan(0)
     expect(rows[0]).toMatchObject({ workout_name: 'TEST SET', workout_steps: 3 })
     expect(rows[1]).toMatchObject({
@@ -226,7 +232,7 @@ test('network setup keeps the phone connected and credentials out of simulator o
 2600 AIR PHONE DROP
 2700 SHOW
 `, ...training)
-  expect(states(rows)).toEqual(['Serving', 'Serving', 'Serving', 'Serving', 'Serving', 'Closed'])
+  expect(linkStates(rows)).toEqual(['Serving', 'Serving', 'Serving', 'Serving', 'Serving', null])
   expect(rows.map(row => row.wifi.link)).toEqual(['Idle', 'Associating', 'Dhcp', 'Address', 'Idle', 'Idle'])
   expect(rows[1]).toMatchObject({ save: 'Saved', settings_source: 'Current' })
   expect(JSON.stringify(rows)).not.toMatch(/Workshop|correct horse/)
@@ -241,7 +247,7 @@ test('only a durable network edit starts a connection after an interrupted save 
 2000 BOOT
 2100 SHOW
 `, ...training)
-    expect(before).toMatchObject({ save: 'Uncertain', phone: 'Serving', wifi: { link: 'Idle' } })
+    expect(before).toMatchObject({ save: 'Uncertain', phone_link: { state: 'Serving' }, wifi: { link: 'Idle' } })
     expect(after).toMatchObject({ settings_source: 'Current', wifi: { link: cut === 'ACK' ? 'Address' : 'Idle' } })
   }
 })
@@ -251,7 +257,7 @@ const reopen = `1700 AIR PHONE DROP
 1900 DOWN 120 4
 1930 DOWN 120 70
 1945 UP
-2000 DOWN 85 206
+2000 DOWN 85 166
 2025 UP
 `
 
@@ -268,11 +274,11 @@ test('only the confirmed phone can reconnect after a boot and forget itself', ()
 3400 DOWN 120 4
 3430 DOWN 120 70
 3445 UP
-3500 DOWN 85 206
+3500 DOWN 85 166
 3525 UP
 3570 SHOW
 `, ...training)
-  expect(states(rows)).toEqual(['Serving', 'Known', 'Connected', 'Forgotten', 'Forgotten', 'Waiting'])
+  expect(states(rows)).toEqual(['Paired', 'Known', 'Connected', null, null, 'Waiting'])
   expect(rows[0]).toMatchObject({ save: 'Saved', settings_source: 'Current' })
   expect(rows[3]).toMatchObject({ save: 'Saved', wifi: { link: 'Idle' } })
   expect(rows.every(row => row.phase === 'home' && row.rides === 2)).toBe(true)
@@ -291,10 +297,14 @@ test('forgetting a phone needs a fresh second choice and keeps the ride library'
 2390 SHOW
 3500 ACT
 3550 SHOW
-3600 BACK
+3600 DOWN 120 4
+3620 DOWN 120 70
+3640 UP
 3650 SHOW
 `, ...training)
-  expect(states(rows)).toEqual(['Known', 'Forget', 'Forget', 'Known', 'Forget', 'Forgotten', null])
+  expect(states(rows)).toEqual(['Known', 'Forget', 'Forget', 'Known', 'Forget', null, null])
+  expect(text(rows[1])).toEqual(expect.arrayContaining(['Also forget VANA', 'in iOS Settings']))
+  expect(text(rows[6])).toContain('Not paired')
   expect(rows.every(row => row.rides === 2 && row.phase === 'home')).toBe(true)
   expect(rows[5].save).toBe('Saved')
 })
@@ -335,8 +345,9 @@ test('a saved phone can be forgotten locally without a usable bond or ride libra
 1500 ACT
 1550 SHOW
 `, ...args, '--save-settings', cleared)
-      expect(states(rows)).toEqual(['Offline', 'Forget', 'Forget', 'Offline', 'Forgotten'])
-      expect(text(rows[0])).toContain('Forget')
+      const page = args.includes(legacy) ? 'Offline' : 'Known'
+      expect(states(rows)).toEqual([page, 'Forget', 'Forget', page, null])
+      expect(text(rows[0])).toContain(page === 'Offline' ? 'Forget' : 'FORGET')
       expect(text(rows[0])).not.toContain('REBOOT NEEDED')
       expect(rows.slice(0, 4).every(row => row.save === null)).toBe(true)
       expect(rows[4].save).toBe('Saved')
@@ -361,12 +372,12 @@ test('a last-moment match still needs proof and a durable write after the pairin
 60300 DOWN 120 4
 60330 DOWN 120 70
 60345 UP
-60400 DOWN 85 206
+60400 DOWN 85 166
 60425 UP
 60500 SHOW
 `, ...flags)
-  expect(pending).toMatchObject({ phone: 'Approved', save: null })
-  expect(connected).toMatchObject({ phone: 'Serving', save: 'Saved' })
+  expect(pending).toMatchObject({ phone: compare(42), phone_link: { state: 'Proving' }, save: null })
+  expect(connected).toMatchObject({ phone: 'Paired', phone_link: { state: 'Serving' }, save: 'Saved' })
   expect(rebooted.phone).toBe('Known')
   const [, lost] = snapshots(matched + '60150 AIR PHONE DROP\n60175 SHOW\n', ...flags)
   expect(lost).toMatchObject({ phone: 'Failed', save: null, settings_source: 'Empty' })
@@ -389,9 +400,9 @@ test('an uncertain first bond never grants application access in that session', 
 
 test('only a remembered phone returns automatically and it yields to the rider', async () => {
   const rows = await replay('reconnect', ...flags)
-  expect(states(rows)).toEqual(['Serving', ...Array(10).fill(null)])
+  expect(states(rows)).toEqual(['Paired', ...Array(10).fill(null)])
   const links = rows.map(row => row.phone_link)
-  expect(links[0]).toMatchObject({ automatic: false, state: 'Serving' })
+  expect(links[0]).toMatchObject({ automatic: true, state: 'Serving' })
   expect(links.slice(1).map(link => link?.state ?? null)).toEqual([
     'Proving', 'Serving', null, 'Proving', 'Serving', null, 'Proving', 'Serving', 'Serving', null,
   ])
@@ -434,10 +445,9 @@ test('a connected phone cannot hide Forget by reconnecting before its page opens
 3700 BOOT
 3800 SHOW
 `, ...flags)
-  expect(states(rows)).toEqual(['Connected', 'Forget', 'Forget', 'Forgotten', null])
-  expect(text(rows[0])).toContain('Forget')
-  expect(rows[0].phone_link).toMatchObject({ automatic: false, state: 'Serving' })
-  for (const row of rows.slice(1)) expect(row.phone_link).toBeUndefined()
+  expect(states(rows)).toEqual(['Connected', 'Forget', 'Forget', null, null])
+  expect(text(rows[0])).toEqual(expect.arrayContaining(['Connected', 'FORGET']))
+  expect(linkStates(rows)).toEqual(['Serving', 'Serving', 'Serving', null, null])
 })
 
 test('idle advertisements yield to radio discovery and the bounded GNSS pause', () => {
@@ -483,4 +493,149 @@ test('a resumed phone stays connected while configuring Wi-Fi', () => {
 `, ...flags)
   expect(rows.map(row => row.wifi.link)).toEqual(['Associating', 'Dhcp'])
   for (const row of rows) expect(row.phone_link).toMatchObject({ automatic: true, state: 'Serving' })
+})
+
+test('the tick lasts three seconds and leaves the authenticated phone connected', () => {
+  const rows = snapshots('0 DIM 1\n' + serving + `4299 TICK
+4299 SHOW
+4300 TICK
+4300 SHOW
+4350 DOWN 120 4
+4400 DOWN 120 70
+4440 UP
+4450 SHOW
+4500 AIR PHONE DROP
+4510 SHOW
+6600 AIR PHONE RESUME
+6610 SHOW
+6650 BACK
+6700 BACK
+6800 ACT
+6900 SHOW
+`, ...flags)
+  expect(states(rows)).toEqual(['Paired', null, null, null, null, null])
+  expect(rows[0].backlight).toBe(100)
+  expect(linkStates(rows)).toEqual(['Serving', 'Serving', 'Serving', null, 'Serving', null])
+  expect(rows[2].sheet).toBe(true)
+  expect(text(rows[2])).toContain('Phone')
+  expect(text(rows[2])).not.toContain('Paired')
+  expect(text(rows[2])).not.toContain('Not paired')
+  expect(text(rows[3])).toContain('Paired')
+  expect(rows[4].rgb565_crc32).toBe(rows[2].rgb565_crc32)
+  expect(rows[5].phase).toBe('recording')
+})
+
+test('dismissing the tick consumes the key or tap without closing sync', () => {
+  for (const dismiss of ['ACT', 'MOVE', 'BACK', 'DOWN 120 260\n1420 UP']) {
+    const [home, ride] = snapshots(serving + `1400 ${dismiss}
+1450 SHOW
+1500 ACT
+1550 SHOW
+`, ...flags)
+    expect(home).toMatchObject({ phone: null, phase: 'home', phone_link: { state: 'Serving' } })
+    expect(ride.phase).toBe('recording')
+    expect(ride.phone_link).toBeUndefined()
+  }
+})
+
+test('a comparison takes the sheet, holds full light and cancels while waiting for proof', () => {
+  for (const cancel of ['BACK', 'MOVE', 'DOWN 60 272\n2430 UP']) {
+    const rows = snapshots('0 DIM 1\n' + open + `150 DOWN 120 4
+180 DOWN 120 70
+190 UP
+195 SHOW
+200 AIR PHONE 042917
+205 SHOW
+230 DOWN 120 4
+260 DOWN 120 70
+280 UP
+2200 SHOW
+2300 ACT
+2350 SHOW
+2400 ${cancel}
+2500 SHOW
+2600 BOOT
+2700 SHOW
+`, ...flags)
+    expect(rows[0].sheet).toBe(true)
+    expect(states(rows)).toEqual(['Waiting', compare(42917), compare(42917), compare(42917), null, null])
+    expect(rows[2]).toMatchObject({ sheet: false, backlight: 100 })
+    expect(linkStates(rows)).toEqual(['Pairable', 'Pairable', 'Pairable', 'Proving', null, null])
+    expect(rows.every(row => row.phase === 'home' && row.save === null)).toBe(true)
+  }
+})
+
+test('MOVE or the back cue cancels Forget, and a fresh tap removes only the phone', () => {
+  const rows = snapshots(serving + `1400 MOVE
+1500 DOWN 120 4
+1530 DOWN 120 70
+1545 UP
+1600 DOWN 85 166
+1620 UP
+1700 ACT
+1710 SHOW
+1750 MOVE
+1760 SHOW
+1800 DOWN 187 315
+1820 UP
+1830 SHOW
+1850 DOWN 52 315
+1870 UP
+1880 SHOW
+1900 ACT
+2890 DOWN 180 284
+2920 UP
+2950 SHOW
+3000 DOWN 180 284
+3020 UP
+3040 SHOW
+3100 BOOT
+3200 SHOW
+`, ...flags)
+  expect(states(rows)).toEqual(['Forget', 'Connected', 'Forget', 'Connected', 'Forget', null, null])
+  expect(linkStates(rows)).toEqual(['Serving', 'Serving', 'Serving', 'Serving', 'Serving', null, null])
+  expect(rows.every(row => row.rides === 2)).toBe(true)
+})
+
+test('foreign settings block even a temporary pairing after declining the wipe', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vana-phone-foreign-'))
+  try {
+    const settings = join(dir, 'foreign')
+    await Bun.write(settings, Buffer.alloc(8192))
+    const [blocked, home] = snapshots(`0 SHOW
+380 BACK
+400 DOWN 120 4
+430 DOWN 120 70
+445 UP
+500 DOWN 85 166
+525 UP
+600 ACT
+610 SHOW
+700 BACK
+710 SHOW
+`, ...flags, '--settings', settings).slice(1)
+    expect(blocked).toMatchObject({ phone: 'Foreign', settings_source: 'Foreign', save: null })
+    expect(text(blocked)).toEqual(["Can't pair now", 'Run FORMAT FOREIGN'])
+    expect(blocked.phone_link).toBeUndefined()
+    expect(home).toMatchObject({ phone: null, phase: 'home', rides: 2 })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('the saved page follows the link and BACK leaves a resumed connection running', () => {
+  const rows = snapshots(serving + reopen.replace('1945 UP', '1945 UP\n1950 SHOW') + `2050 SHOW
+2100 AIR PHONE RESUME
+2150 SHOW
+2200 AIR PHONE DROP
+2250 SHOW
+4300 AIR PHONE RESUME
+4350 SHOW
+4400 BACK
+4450 SHOW
+`, ...flags)
+  expect(text(rows[0])).toContain('Paired')
+  expect(states(rows)).toEqual([null, 'Known', 'Connected', 'Known', 'Connected', null])
+  expect(linkStates(rows)).toEqual(['Proving', 'Proving', 'Serving', null, 'Serving', 'Serving'])
+  expect(rows[1].rgb565_crc32).toBe(rows[3].rgb565_crc32)
 })

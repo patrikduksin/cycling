@@ -8,12 +8,9 @@ pub enum PhoneView {
     Connected,
     Offline,
     Forget,
-    Forgotten,
     ReadOnly,
     Compare(u32),
-    Approved,
     Serving,
-    Closed,
     Expired,
     Failed,
     Unavailable,
@@ -164,8 +161,7 @@ priv fn draw_phone_badge(view: PhoneView, theme: Theme, light: bool, band: Band,
     let tone_ink = if light { theme.on_tone } else { theme.on_fill }
     let disc = match view {
         .Serving => theme.info
-        .Approved | .Forgotten => theme.good
-        .Closed | .Empty => theme.raised
+        .Empty => theme.raised
         .Temporary | .Offline | .ReadOnly | .Expired | .Unavailable | .Busy => theme.warn
         .Failed => theme.bad
         _ => return
@@ -173,10 +169,7 @@ priv fn draw_phone_badge(view: PhoneView, theme: Theme, light: bool, band: Band,
     fill_disc(band, mut pixels, (4 * PHONE_BADGE_CX).to_i32(), (4 * PHONE_BADGE_CY).to_i32(), 92, disc)
     match view {
         .Temporary => symbol("H", 113, PHONE_BADGE_CY, tone_ink, band, mut pixels)
-        .Approved => draw_check_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, theme.on_tone)
-        .Forgotten => draw_check_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, tone_ink)
         .Serving => draw_sync_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, theme.on_tone)
-        .Closed => draw_stop_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, 6, theme.text)
         .Expired => draw_clock_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, tone_ink)
         .Failed => draw_alert_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, theme.on_tone)
         .Offline | .ReadOnly | .Unavailable => draw_alert_icon(band, mut pixels, PHONE_BADGE_CX, PHONE_BADGE_CY, tone_ink)
@@ -213,11 +206,8 @@ priv fn draw_phone_body(view: PhoneView, theme: Theme, band: Band, mut pixels: [
             draw_text_raw(band, mut pixels, .Label, 20, 209, 200, .Center, theme.sub, "Not remembered")
         }
         .Offline => draw_status_card(band, mut pixels, theme, "SYNC UNAVAILABLE", theme.warn, "Back keeps pairing", "Forget removes it")
-        .Forgotten => draw_status_card(band, mut pixels, theme, "FORGOTTEN", theme.good, "Pairing removed", "Saved rides kept")
         .ReadOnly => draw_status_card(band, mut pixels, theme, "READ ONLY", theme.warn, "Phone settings", "cannot be saved")
-        .Approved => draw_status_card(band, mut pixels, theme, "CONNECTED", theme.good, "Ready for sync", "Keep phone nearby")
         .Serving => draw_status_card(band, mut pixels, theme, "TRANSFERRING", theme.info, "Transferring rides", "Keep phone nearby")
-        .Closed => draw_status_card(band, mut pixels, theme, "CLOSED", theme.sub, "Phone session ended", "Check app for status")
         .Expired => draw_status_card(band, mut pixels, theme, "TIMED OUT", theme.warn, "Session timed out", "Close to return")
         .Failed => draw_status_card(band, mut pixels, theme, "FAILED", theme.bad, "Could not pair or sync", "Close to return")
         .Unavailable => draw_status_card(band, mut pixels, theme, "REBOOT NEEDED", theme.warn, "Reboot before", "next pairing")
@@ -256,8 +246,8 @@ priv fn draw_phone_footer(view: PhoneView, theme: Theme, band: Band, mut pixels:
         return
     }
     let label = match view {
-        .Temporary | .Approved | .Serving => "Cancel"
-        .Forgotten | .ReadOnly => "Back"
+        .Temporary | .Serving => "Cancel"
+        .ReadOnly => "Back"
         _ => "Close"
     }
     let label_w = measure_str(.Label, label)
@@ -321,11 +311,8 @@ pub fn paint_phone(view: PhoneView, light: bool, y: u32, mut pixels: [u16]) need
         }
         .Temporary => "One-time pair"
         .Offline => "Saved pairing"
-        .Forgotten => "Phone forgotten"
         .ReadOnly => "Read-only"
-        .Approved => "Approved"
         .Serving => "Syncing"
-        .Closed => "Session ended"
         .Expired => "Session expired"
         .Failed => "Sync failed"
         .Unavailable => "Unavailable"

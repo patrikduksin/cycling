@@ -1,0 +1,152 @@
+namespace vana.companion
+
+priv const POWER: Peer = Peer { device_type: 11, number: 7, transmission: 1 }
+priv const RADAR: Peer = Peer { device_type: 40, number: 13, transmission: 2 }
+
+priv fn found(mut link: Link, now: u64, p: Peer) {
+    let report: [u8; 8] = [0xf3, 3, p.device_type, 0, 0, p.transmission, 195, 15]
+    std.bytes.store_u16_le_slice(mut report, 3, p.number)
+    let _ = feed(mut link, now, frame(16, report))
+}
+
+priv fn searching(saved: Saved = Saved.new()) -> Link {
+    let link = ride_link(saved)
+    assert link.start_pairing(3000)
+    assert transmit(mut link, 3001) == SCAN
+    assert link.pairing(3001) == .Searching
+    link
+}
+
+test "passive reports never become pairing candidates or reveal the selected address" {
+    let link = running()
+    assert link.ant_command("ANT SCAN", 3000).status == "OK"
+    assert transmit(mut link, 3001) == SCAN
+    found(mut link, 3002, HEART)
+    assert !link.start_pairing(3003)
+    assert link.pairing(3003) == .Idle && link.candidate(0, 3003).is_none()
+    assert !link.pair(0, 3003)
+    deliver(mut link, 9001, .End, false)
+    assert link.start_pairing(9002)
+    found(mut link, 9003, HEART)
+    assert link.candidate(0, 9003).is_none()
+    assert transmit(mut link, 9004) == SCAN
+    found(mut link, 9005, POWER)
+    let reply = link.ant_command("ANT STATUS", 9005)
+    assert reply.data == "passive=listening reports=1 peak_rssi=-61 hr=false power=true cadence=false speed=false"
+    assert link.candidate(0, 9005) == .Some(POWER)
+    assert link.saved().count() == 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pick_second() {
+    let link = searching()
+    found(mut link, 3002, RADAR)
+    found(mut link, 3002, .{ device_type: 11, number: 0, transmission: 1 })
+    found(mut link, 3002, .{ device_type: 11, number: 1, transmission: 0 })
+    deliver(mut link, 3003, .Invalid, false)
+    deliver(mut link, 3004, .Corrupt, false)
+    found(mut link, 3005, HEART)
+    found(mut link, 3006, HEART)
+    found(mut link, 8000, OTHER_HEART)
+    found(mut link, 8001, POWER)
+    assert link.candidate(0, 8001) == .Some(HEART)
+    assert link.candidate(1, 8001) == .Some(OTHER_HEART)
+    assert link.candidate(2, 8001).is_none()
+    assert !link.pair(std.u64.MAX, 8001)
+    assert link.pair(1, 8001)
+    assert link.pairing(8001) == .Idle && link.candidate(0, 8001).is_none()
+    assert link.saved().count() == 1 && link.saved().get(0) == .Some(OTHER_HEART)
+    assert link.poll(9000).is_none()
+    deliver(mut link, 9001, .End, false)
+    assert transmit(mut link, 9001)[7..11] == [120, 0x34, 0x13, 5]
+}
+
+test "pair the chosen full identity from stable unique supported candidates" {
+    pick_second()
+}
+
+test "cancel, failure and timeout revoke access even across an outstanding scan" {
+    let queued = running()
+    assert queued.start_pairing(3000)
+    queued.cancel_pairing()
+    assert queued.poll(3000).is_none()
+    assert queued.start_pairing(3001)
+    assert queued.pairing(5001) == .Failed
+    assert queued.poll(5001).is_none()
+    for scenario in 0..4 {
+        let link = searching()
+        found(mut link, 3002, HEART)
+        assert link.candidate(0, 3002) == .Some(HEART)
+        let now: u64 = 3003
+        if scenario == 0 {
+            link.cancel_pairing()
+            found(mut link, 3003, POWER)
+            assert !link.start_pairing(3003)
+            assert link.pairing(3003) == .Idle
+        } else if scenario == 1 {
+            link.loss(3003)
+        } else if scenario == 2 {
+            now = 11001
+        } else {
+            deliver(mut link, 9001, .End, false)
+            assert link.pairing(9001) == .Ready
+            assert link.candidate(0, 62999) == .Some(HEART)
+            now = 63000
+        }
+        if scenario != 0 { assert link.pairing(now) == .Failed }
+        assert link.candidate(0, now).is_none()
+        assert !link.pair(0, now) && link.saved().count() == 0
+    }
+}
+
+test "slot order is independent of rank and a gap is reused across profiles" {
+    let saved = Saved.new()
+    saved.remember(2, HEART)
+    saved.remember(0, RADAR)
+    saved.remember(1, OTHER_HEART)
+    saved.remember(3, OTHER_HEART)
+    saved.remember(2, POWER)
+    assert saved.count() == 3 && saved.get(1) == .Some(RADAR)
+    assert saved.active(120) == .Some(OTHER_HEART)
+    assert saved.active(40) == .Some(RADAR)
+    let link = ride_link(saved)
+    assert link.prefer(OTHER_HEART, 3002) && link.saved() == saved
+    assert !link.prefer(POWER, 3002)
+    assert link.prefer(HEART, 3002)
+    assert link.saved().rank(0) == .Some(0) && link.saved().rank(1) == .Some(1)
+    assert link.saved().rank(2) == .Some(2)
+    assert link.forget(HEART, 3003) && !link.forget(HEART, 3003)
+    assert link.saved().get(0).is_none() && link.saved().rank(0).is_none()
+    assert link.saved().active(120) == .Some(OTHER_HEART)
+    assert link.saved().rank(1) == .Some(0) && link.saved().rank(2) == .Some(1)
+    assert link.start_pairing(3004)
+    assert transmit(mut link, 3004) == SCAN
+    found(mut link, 3004, POWER)
+    assert link.pair(0, 3004)
+    assert link.saved().get(0) == .Some(POWER) && link.saved().rank(0) == .Some(0)
+    assert link.saved().get(1) == .Some(RADAR) && link.saved().rank(1) == .Some(1)
+    assert link.saved().get(2) == .Some(OTHER_HEART) && link.saved().rank(2) == .Some(2)
+    assert link.saved().get(10).is_none() && link.saved().rank(std.u64.MAX).is_none()
+}
+
+test "ten peers fit, overflow never evicts, pairing a saved peer still promotes it" {
+    let saved = Saved.new()
+    for i in 0..10 {
+        saved.remember(i.to_u8(), .{ device_type: 11, number: (i + 1).to_u16(), transmission: 1 })
+    }
+    let link = searching(saved)
+    found(mut link, 3002, HEART)
+    for i in 0..11 {
+        found(mut link, 3002, .{ device_type: 11, number: (i + 1).to_u16(), transmission: 1 })
+    }
+    deliver(mut link, 9001, .End, false)
+    assert !link.pair(0, 9002) && link.saved() == saved
+    assert link.candidate(9, 9002) == saved.get(8) && link.candidate(10, 9002).is_none()
+    assert link.pair(7, 9002)
+    assert link.saved().active(11) == .Some(POWER) && link.saved().count() == 10
+    for i in 0..10 {
+        assert link.saved().get(i) == saved.get(i)
+        let rank: u64 = if i < 6 { i + 1 } else if i == 6 { 0 } else { i }
+        assert link.saved().rank(i) == .Some(rank.to_u8())
+    }
+}

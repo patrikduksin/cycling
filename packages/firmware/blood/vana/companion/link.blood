@@ -33,6 +33,8 @@ pub struct Link {
 
 priv struct Receiver {
     priv saved: Saved,
+    priv fallback: [Option<Peer>; 5] = [.None; 5],
+    priv search: Search = Search {},
     priv automatic: bool = false,
     priv next_channel: u8 = 0,
     priv choice_due: u64 = 0,
@@ -54,7 +56,8 @@ pub fn Link.new(now_ms: u64, saved: Saved = Saved.new()) -> Link {
 pub fn Link.status(link: Link) -> Status { link.rx.status }
 
 priv fn expire(mut rx: Receiver, now: u64) {
-    expire_scan(mut rx.scan, now)
+    rx.scan.phase = scan_phase(rx.scan, now)
+    expire_search(mut rx, now)
     if rx.status.power is .Waiting && now.saturating_sub(rx.since) >= 10000 {
         rx.status.power = .TimedOut
     }
@@ -78,6 +81,7 @@ pub fn Link.loss(mut link: Link, now_ms: u64) {
     link.used = 0
     expire(mut link.rx, now_ms)
     scan_loss(mut link.rx.scan)
+    expire_search(mut link.rx, now_ms)
     fault(mut link.rx, .Uart, now_ms)
 }
 
@@ -120,7 +124,7 @@ priv fn Link.control(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
         link.rx.scan.phase = .Pending
         return .Some(SCAN)
     }
-    if link.used == 0 && radio_ready(link.status()) {
+    if link.used == 0 && radio_ready(link.status()) && !blocks_connect(link.rx.scan) {
         for i in 0..link.rx.channels.len() {
             if link.rx.channels[i].poll(now_ms) is .Some(bytes) {
                 link.rx.pending = .Some(i)
@@ -164,6 +168,7 @@ pub fn Link.submitted(mut link: Link, now_ms: u64, ok: bool) {
     } else if link.rx.scan.phase is .Pending {
         link.rx.scan.phase = if ok { .Listening } else { .Uncertain }
         link.rx.scan.since = now_ms
+        expire_search(mut link.rx, now_ms)
         if link.rx.automatic { link.rx.choice_due = now_ms.saturating_add(SILENCE_MS) }
     } else if link.rx.pending is .Some(i) {
         link.rx.channels[i].submitted(now_ms, ok)

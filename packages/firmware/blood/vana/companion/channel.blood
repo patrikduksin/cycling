@@ -14,7 +14,7 @@ pub fn Peer.valid(peer: Peer) -> bool {
 priv const CONNECT_TIMEOUT_MS: u64 = 10000
 
 @derive(Copy)
-priv enum Dispatch { Queued, Pending, Sent }
+priv enum Dispatch { Fresh, Queued, Pending, Sent }
 
 @derive(Copy)
 priv enum ChannelPhase {
@@ -51,7 +51,9 @@ pub fn Channel.connect(mut c: Channel, peer: Peer, now: u64) -> bool {
     c.paused = false
     c.closes = 0
     c.peer = .Some(peer)
-    c.phase = .Connecting(.Queued)
+    c.phase = if c.phase is .Idle || c.phase is .Disconnected {
+        .Connecting(.Fresh)
+    } else { .Connecting(.Queued) }
     c.until = now.saturating_add(CONNECT_TIMEOUT_MS)
     true
 }
@@ -70,7 +72,7 @@ pub fn Channel.poll(mut c: Channel, now: u64) -> Option<[u8; 16]> {
     let .Some(peer) = c.peer else { return .None }
     let bytes: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 1, 0x17, peer.device_type, 0, 0, 0, 0, 0, 0, 0, 0]
     match c.phase {
-        .Connecting(.Queued) => {
+        .Connecting(.Fresh) | .Connecting(.Queued) => {
             std.bytes.store_u16_le_slice(mut bytes, 8, peer.number)
             bytes[10] = peer.transmission
             std.bytes.store_u16_le_slice(mut bytes, 12, (CONNECT_TIMEOUT_MS / 1000).to_u16())
@@ -133,7 +135,7 @@ pub fn Channel.expire(mut c: Channel, now: u64) {
 }
 
 pub fn Channel.loss(mut c: Channel, now: u64 = 0) {
-    if c.peer.is_some() { finish(mut c, .TransportLost, now) }
+    if c.peer.is_some() && !(c.phase is .Disconnected) { finish(mut c, .TransportLost, now) }
 }
 
 pub fn Channel.owns(c: Channel, device_type: u8) -> bool {

@@ -1,29 +1,108 @@
 namespace vana.companion
 
-/// The settings rank is unique across all profiles. Lower ranks win.
+/// A missing rank marks a free slot. Keep all ten slots in 60 bytes.
+@derive(Copy, Eq)
+priv struct Slot {
+    priv peer: Peer = Peer { device_type: 0, number: 0, transmission: 0 },
+    priv rank: Option<u8> = .None,
+}
+
+/// Slots keep their positions until reboot. Rank is global across profiles.
 @derive(Copy, Eq)
 pub struct Saved {
-    priv peers: [Option<Peer>; 10] = [.None; 10],
+    priv slots: [Slot; 10] = [Slot {}; 10],
 }
 
 pub fn Saved.new() -> Saved { Saved {} }
 
+/// Restore validated settings in wire order, including types without a ride decoder.
 pub fn Saved.remember(mut saved: Saved, rank: u8, peer: Peer) {
-    let i = rank.to_u64()
-    if peer.valid() && i < saved.peers.len() && saved.peers[i].is_none() {
-        saved.peers[i] = .Some(peer)
+    if peer.device_type == 0 || peer.number == 0 || peer.transmission == 0
+        || rank.to_u64() >= saved.slots.len() { return }
+    for entry in saved.slots {
+        if entry.rank == .Some(rank) || entry.peer == peer { return }
     }
+    if vacant(saved) is .Some(i) { saved.slots[i] = Slot { peer, rank: .Some(rank) } }
+}
+
+pub fn Saved.count(saved: Saved) -> u64 {
+    let count: u64 = 0
+    for entry in saved.slots {
+        if entry.rank.is_some() { count += 1 }
+    }
+    count
+}
+
+pub fn Saved.get(saved: Saved, slot: u64) -> Option<Peer> {
+    if saved.rank(slot).is_none() { return .None }
+    .Some(saved.slots[slot].peer)
+}
+
+pub fn Saved.rank(saved: Saved, slot: u64) -> Option<u8> {
+    if slot >= saved.slots.len() { return .None }
+    saved.slots[slot].rank
+}
+
+priv fn vacant(saved: Saved) -> Option<u64> {
+    std.slice.find_index(saved.slots[..], { e => e.rank.is_none() })
+}
+
+priv fn slot_of(saved: Saved, peer: Peer) -> Option<u64> {
+    std.slice.find_index(saved.slots[..], { e => e.rank.is_some() && e.peer == peer })
 }
 
 priv fn preferred(saved: Saved, kind: u8) -> Option<u64> {
-    for i in 0..saved.peers.len() {
-        if saved.peers[i] is .Some(p) && p.device_type == kind { return .Some(i) }
+    let best: Option<u64> = .None
+    let rank: u8 = 10
+    for i in 0..saved.slots.len() {
+        let slot = saved.slots[i]
+        if slot.peer.device_type == kind && slot.rank is .Some(r) && r < rank {
+            best = .Some(i)
+            rank = r
+        }
     }
-    .None
+    best
 }
 
 pub fn Saved.active(saved: Saved, kind: u8) -> Option<Peer> {
-    saved.peers[preferred(saved, kind)?]
+    saved.get(preferred(saved, kind)?)
+}
+
+// A repeat choice must leave the order across unrelated profiles intact.
+priv fn promote(mut saved: Saved, slot: u64, peer: Peer) {
+    if saved.active(peer.device_type) == .Some(peer) { return }
+    let from = saved.rank(slot) ?? 10
+    for i in 0..saved.slots.len() {
+        if saved.slots[i].rank is .Some(r) && r < from { saved.slots[i].rank = .Some(r + 1) }
+    }
+    saved.slots[slot] = Slot { peer, rank: .Some(0) }
+}
+
+pub fn Link.saved(link: Link) -> Saved { link.rx.saved }
+
+pub fn Link.connected(link: Link, peer: Peer) -> bool {
+    let .Some(i) = index_of(peer.device_type) else { return false }
+    link.rx.channels[i].peer == .Some(peer) && link.rx.channels[i].owns(peer.device_type)
+}
+
+pub fn Link.prefer(mut link: Link, peer: Peer, now: u64) -> bool {
+    let .Some(slot) = slot_of(link.rx.saved, peer) else { return false }
+    promote(mut link.rx.saved, slot, peer)
+    link.cancel_pairing()
+    reselect(mut link.rx, peer.device_type, now)
+    true
+}
+
+pub fn Link.forget(mut link: Link, peer: Peer, now: u64) -> bool {
+    let .Some(slot) = slot_of(link.rx.saved, peer) else { return false }
+    let assert .Some(rank) = link.rx.saved.rank(slot)
+    let selected_before = index_of(peer.device_type) is .Some(i) && target_peer(link.rx, i) == .Some(peer)
+    link.rx.saved.slots[slot] = Slot {}
+    for i in 0..link.rx.saved.slots.len() {
+        if link.rx.saved.slots[i].rank is .Some(r) && r > rank { link.rx.saved.slots[i].rank = .Some(r - 1) }
+    }
+    if selected_before { reselect(mut link.rx, peer.device_type, now) }
+    true
 }
 
 priv const TYPES: [u8; 5] = [11, 120, 121, 122, 123]
@@ -58,11 +137,11 @@ priv fn request(mut link: Link, text: str, now: u64) -> vana.console.Reply {
     }
     let .Some(i) = index_of(kind) else { return vana.console.unsupported() }
     link.rx.channels[i].expire(now)
-    let selected = link.rx.saved.active(kind)
+    let selected = target_peer(link.rx, i)
     if verb == "CONNECT" {
         let .Some(peer) = selected else { return .{ status: "UNAVAILABLE", data: "saved=false" } }
         if !radio_ready(link.status()) { return .{ status: "UNAVAILABLE", data: "ready=false" } }
-        if link.ride_sensors_enabled() && blocks_connect(link.rx.scan) {
+        if blocks_connect(link.rx.scan) {
             return .{ status: "BUSY", data: "passive=${scan_name(link.rx.scan.phase)}" }
         }
         if !link.rx.channels[i].connect(peer, now) {

@@ -1,0 +1,90 @@
+namespace vana.companion
+
+priv fn two_hearts() -> Saved {
+    let saved = saved_heart()
+    saved.remember(1, OTHER_HEART)
+    saved
+}
+
+test "changing an unsent open cancels it, a handed-off open must close even if its write fails" {
+    for step in 0..4 {
+        let link = ride_link(two_hearts())
+        assert link.ant_command("ANT CONNECT HR", 3000).status == "OK"
+        if step > 0 { assert link.poll(3000).is_some() }
+        if step == 3 { link.submitted(3000, true) }
+        assert link.prefer(OTHER_HEART, 3001)
+        if step == 1 || step == 2 {
+            assert link.poll(3001).is_none()
+            link.submitted(3001, step == 1)
+        }
+        let _ = feed(mut link, 3002, frame(1, OPENED))
+        assert !link.owns(120)
+        if step > 0 {
+            assert transmit(mut link, 3003)[7..12] == [120, 0, 0, 0, 1]
+            assert link.poll(3004).is_none()
+            let _ = feed(mut link, 3004, frame(1, CLOSED))
+        }
+        assert transmit(mut link, 3005)[7..12] == [120, 0x34, 0x13, 5, 0]
+        let _ = feed(mut link, 3006, frame(1, [0x17, 120, 0x34, 0x12, 5, 3, 0, 0]))
+        assert !link.owns(120)
+        let _ = feed(mut link, 3007, frame(1, OPENED))
+        assert link.connected(OTHER_HEART) && !link.connected(HEART)
+    }
+}
+
+test "a preference change rejects a partial page and a second edit cannot revive the old channel" {
+    let link = ride_link(two_hearts())
+    let _ = transmit(mut link, 3000)
+    let _ = feed(mut link, 3001, frame(1, OPENED))
+    let page = frame(120, [0, 0, 0, 0, 0, 0, 0, 72])
+    assert feed(mut link, 3002, page).is_some() && link.channels_changed()
+    let _ = feed(mut link, 3003, page[..12])
+    assert link.prefer(OTHER_HEART, 3003)
+    assert link.channels_changed() && !link.owns(120)
+    assert link.poll(3003).is_none()
+    assert feed(mut link, 3004, page[12..]).is_none()
+    assert transmit(mut link, 3004)[11] == 1
+    assert link.forget(OTHER_HEART, 3005)
+    let _ = feed(mut link, 3005, frame(1, OPENED))
+    assert !link.owns(120) && link.poll(3005).is_none()
+    let _ = feed(mut link, 3006, frame(1, CLOSED))
+    assert transmit(mut link, 3006)[7..11] == [120, 0x34, 0x12, 5]
+    assert feed(mut link, 3007, page).is_none()
+    let _ = feed(mut link, 3008, frame(1, OPENED))
+    assert link.connected(HEART) && feed(mut link, 3009, page).is_some()
+}
+
+test "forgetting the last sensor revokes pages and bounds cleanup after failed writes" {
+    let link = ride_link(saved_heart())
+    let _ = transmit(mut link, 3000)
+    let _ = feed(mut link, 3001, frame(1, OPENED))
+    assert link.connected(HEART) && link.forget(HEART, 3002)
+    assert !link.owns(120) && link.saved().count() == 0
+    let retries: [u64; 3] = [3002, 4002, 6002]
+    for now in retries {
+        assert transmit(mut link, now, false)[11] == 1
+        let _ = feed(mut link, now, frame(1, OPENED))
+        assert !link.owns(120)
+    }
+    assert link.poll(60000).is_none()
+}
+
+test "a fallback is temporary and choosing the persisted preference switches the live peer" {
+    let saved = two_hearts()
+    let link = ride_link(saved)
+    let _ = transmit(mut link, 3000)
+    assert transmit(mut link, 33000) == SCAN
+    found(mut link, 33001, OTHER_HEART)
+    assert link.candidate(0, 33001).is_none()
+    deliver(mut link, 39000, .End, false)
+    assert transmit(mut link, 39000)[11] == 1
+    let _ = feed(mut link, 39001, frame(1, CLOSED))
+    assert transmit(mut link, 39001)[7..11] == [120, 0x34, 0x13, 5]
+    let _ = feed(mut link, 39002, frame(1, OPENED))
+    assert link.connected(OTHER_HEART) && link.saved() == saved
+    assert link.prefer(HEART, 39003) && !link.owns(120)
+    assert transmit(mut link, 39003)[11] == 1
+    let _ = feed(mut link, 39004, frame(1, CLOSED))
+    assert transmit(mut link, 39004)[7..11] == [120, 0x34, 0x12, 5]
+    assert link.saved() == saved
+}

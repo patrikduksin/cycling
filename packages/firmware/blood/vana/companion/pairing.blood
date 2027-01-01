@@ -1,0 +1,74 @@
+namespace vana.companion
+
+@derive(Copy, Eq)
+pub enum Pairing { Idle, Searching, Ready, Failed }
+
+priv struct Search {
+    priv phase: Pairing = .Idle,
+    priv until: u64 = 0,
+    priv candidates: [Option<Peer>; 10] = [.None; 10],
+}
+
+priv fn failed(phase: ScanPhase) -> bool {
+    phase is .NotSent || phase is .Expired || phase is .Uncertain
+}
+
+priv fn expire_search(mut rx: Receiver, now: u64) {
+    if rx.search.phase == .Idle || rx.search.phase == .Failed { return }
+    if now >= rx.search.until || failed(rx.scan.phase) {
+        rx.search = Search { phase: .Failed }
+    }
+}
+
+pub fn Link.start_pairing(mut link: Link, now: u64) -> bool {
+    expire(mut link.rx, now)
+    if !radio_ready(link.status()) || settling(mut link.rx, now) { return false }
+    match link.rx.scan.phase {
+        .Idle | .Done | .NotSent => {},
+        _ => return false,
+    }
+    link.rx.scan = Scan { phase: .Queued, since: now, pairing: true }
+    link.rx.search = Search { phase: .Searching, until: now.saturating_add(60000) }
+    true
+}
+
+// Let an already submitted scan drain. Its end has no request ID.
+pub fn Link.cancel_pairing(mut link: Link) {
+    if link.rx.search.phase == .Searching && link.rx.scan.phase is .Queued {
+        link.rx.scan = Scan {}
+    }
+    link.rx.search = Search {}
+}
+
+pub fn Link.pairing(link: Link, now: u64) -> Pairing {
+    if link.rx.search.phase == .Idle { return .Idle }
+    if now >= link.rx.search.until || failed(scan_phase(link.rx.scan, now)) { return .Failed }
+    link.rx.search.phase
+}
+
+priv fn offer(mut search: Search, peer: Peer) {
+    if !peer.valid() { return }
+    for i in 0..search.candidates.len() {
+        if search.candidates[i] == .Some(peer) { return }
+        if search.candidates[i].is_none() {
+            search.candidates[i] = .Some(peer)
+            return
+        }
+    }
+}
+
+/// Candidate positions remain stable as reports arrive.
+pub fn Link.candidate(link: Link, index: u64, now: u64) -> Option<Peer> {
+    if index >= link.rx.search.candidates.len() || link.pairing(now) == .Failed { return .None }
+    link.rx.search.candidates[index]
+}
+
+pub fn Link.pair(mut link: Link, index: u64, now: u64) -> bool {
+    expire(mut link.rx, now)
+    let .Some(peer) = link.candidate(index, now) else { return false }
+    let slot = slot_of(link.rx.saved, peer) ?? vacant(link.rx.saved) ?? return false
+    promote(mut link.rx.saved, slot, peer)
+    link.cancel_pairing()
+    reselect(mut link.rx, peer.device_type, now)
+    true
+}

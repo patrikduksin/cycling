@@ -44,17 +44,39 @@ priv fn can_choose(c: Channel, now: u64) -> bool {
 }
 
 priv fn needs_scan(rx: Receiver, now: u64) -> bool {
-    if now < rx.choice_due || rx.scan.phase is .Expired { return false }
+    if now < rx.choice_due || rx.scan.phase is .Expired || rx.search.phase is .Ready { return false }
     let needed = false
     for i in 0..TYPES.len() {
         let c = rx.channels[i]
         if !c.paused && c.phase is .Idle && rx.saved.active(TYPES[i]).is_some() { return false }
         if !can_choose(c, now) { continue }
-        for peer in rx.saved.peers {
-            if peer is .Some(p) && p.device_type == TYPES[i] && peer != c.peer { needed = true }
+        for entry in rx.saved.slots {
+            if entry.rank.is_some() && entry.peer.device_type == TYPES[i] && c.peer != .Some(entry.peer) { needed = true }
         }
     }
     needed
+}
+
+priv fn target_peer(rx: Receiver, i: u64) -> Option<Peer> {
+    if rx.fallback[i] is .Some(peer) { return .Some(peer) }
+    rx.saved.active(TYPES[i])
+}
+
+// Revoke ownership before the next byte. Only a fresh, unsent open
+// can be discarded without a matching close from the old peer.
+priv fn reselect(mut rx: Receiver, kind: u8, now: u64) {
+    let .Some(i) = index_of(kind) else { return }
+    rx.fallback[i] = .None
+    rx.channels[i].paused = false
+    let c = rx.channels[i]
+    let same = c.peer == rx.saved.active(kind)
+    if !same || !(c.phase is .Connected) { rx.channels[i].quiet_since = now }
+    if same || c.phase is .Disconnected || c.phase is .Idle { return }
+    if c.phase is .Connecting(.Fresh) {
+        rx.channels[i] = Channel.new()
+    } else if rx.channels[i].disconnect(now) {
+        rx.changed = true
+    }
 }
 
 // Use only this completed window. A heard active sensor always wins.
@@ -62,18 +84,18 @@ priv fn needs_scan(rx: Receiver, now: u64) -> bool {
 priv fn choose(mut rx: Receiver, now: u64) {
     for i in 0..TYPES.len() {
         if !can_choose(rx.channels[i], now) { continue }
-        let .Some(rank) = preferred(rx.saved, TYPES[i]) else { continue }
-        if rx.scan.heard[rank] >= -128 { continue }
-        let best = rank
-        for j in 0..rx.saved.peers.len() {
-            if rx.saved.peers[j] is .Some(p) && p.device_type == TYPES[i] && rx.scan.heard[j] > rx.scan.heard[best] {
-                best = j
+        let .Some(active) = preferred(rx.saved, TYPES[i]) else { continue }
+        let best = active
+        if rx.scan.heard[active] < -128 {
+            for j in 0..rx.saved.slots.len() {
+                if rx.saved.get(j) is .Some(p) && p.device_type == TYPES[i] && rx.scan.heard[j] > rx.scan.heard[best] {
+                    best = j
+                }
             }
         }
-        if best != rank {
-            let previous = rx.saved.peers[rank]
-            rx.saved.peers[rank] = rx.saved.peers[best]
-            rx.saved.peers[best] = previous
+        let fallback: Option<Peer> = if best == active { .None } else { rx.saved.get(best) }
+        if rx.fallback[i] != fallback {
+            rx.fallback[i] = fallback
             rx.channels[i].attempts = 0
             rx.channels[i].quiet_since = now
             rx.channels[i].until = now
@@ -82,9 +104,16 @@ priv fn choose(mut rx: Receiver, now: u64) {
 }
 
 @derive(Copy)
-priv enum Need { Wait, Connect, Close }
+priv enum Need { Wait, Connect(Peer), Close }
 
-priv fn need(c: Channel, peer: Peer, now: u64) -> Need {
+priv fn need(c: Channel, target: Option<Peer>, now: u64) -> Need {
+    let .Some(peer) = target else {
+        // Match Rust's bounded cleanup after the last peer is forgotten.
+        if (c.phase is .TimedOut || c.phase is .TransportLost) && c.closes < 3 && now >= c.until {
+            return .Close
+        }
+        return .Wait
+    }
     if c.paused { return .Wait }
     match c.phase {
         .Connecting(_) | .Disconnecting(_) => .Wait,
@@ -92,9 +121,10 @@ priv fn need(c: Channel, peer: Peer, now: u64) -> Need {
             .Close
         } else { .Wait },
         .Idle | .Disconnected | .TimedOut | .TransportLost => {
+            if c.phase is .Disconnected && c.peer != target { return .Connect(peer) }
             if now < c.until { return .Wait }
-            if c.peer.is_some() && c.peer != .Some(peer) && !(c.phase is .Disconnected) { return .Close }
-            .Connect
+            if c.peer.is_some() && c.peer != target { return .Close }
+            .Connect(peer)
         },
     }
 }
@@ -110,10 +140,9 @@ priv fn ride_command(mut rx: Receiver, now: u64) -> Option<[u8; 16]> {
     }
     for offset in 0..TYPES.len() {
         let i = (rx.next_channel.to_u64() + offset) % TYPES.len()
-        let .Some(peer) = rx.saved.active(TYPES[i]) else { continue }
-        match need(rx.channels[i], peer, now) {
+        match need(rx.channels[i], target_peer(rx, i), now) {
             .Wait => continue,
-            .Connect => if !rx.channels[i].connect(peer, now) { continue },
+            .Connect(peer) => if !rx.channels[i].connect(peer, now) { continue },
             .Close => {
                 if !rx.channels[i].disconnect(now) { continue }
                 rx.changed = true
@@ -128,7 +157,7 @@ priv fn ride_command(mut rx: Receiver, now: u64) -> Option<[u8; 16]> {
 }
 
 priv fn ride_state(rx: Receiver, i: u64, now: u64) -> str {
-    let .Some(peer) = rx.saved.active(TYPES[i]) else { return "unsaved" }
+    let .Some(peer) = target_peer(rx, i) else { return "unsaved" }
     let c = rx.channels[i]
     if c.paused { return "paused" }
     if c.peer.is_some() && c.peer != .Some(peer) && !(c.phase is .Disconnected) { return "switching" }

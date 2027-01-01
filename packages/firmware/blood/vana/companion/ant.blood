@@ -14,20 +14,24 @@ priv struct Scan {
     priv phase: ScanPhase = .Idle,
     priv since: u64 = 0,
     priv reports: u32 = 0,
+    priv pairing: bool = false,
     priv peak: i32 = -128,
     priv heart: bool = false,
     priv power: bool = false,
     priv cadence: bool = false,
     priv speed: bool = false,
-    // Signed RSSI by saved rank. No unsaved identity survives a report.
+    // Passive scans retain only signed RSSI by saved slot.
     priv heard: [i16; 10] = [-129; 10],
 }
 
-priv fn expire_scan(mut scan: Scan, now: u64) {
+priv fn scan_phase(scan: Scan, now: u64) -> ScanPhase {
     let elapsed = now.saturating_sub(scan.since)
-    if scan.phase is .Queued && elapsed >= 2000 { scan.phase = .NotSent }
-    if scan.phase is .Listening && elapsed >= WINDOW_MS { scan.phase = .Draining }
-    if scan.phase is .Draining && elapsed >= TIMER_MS + 2000 { scan.phase = .Expired }
+    match scan.phase {
+        .Queued if elapsed >= 2000 => .NotSent,
+        .Listening | .Draining if elapsed >= TIMER_MS + 2000 => .Expired,
+        .Listening if elapsed >= WINDOW_MS => .Draining,
+        _ => scan.phase,
+    }
 }
 
 priv fn scan_loss(mut scan: Scan) {
@@ -38,23 +42,24 @@ priv fn scan_loss(mut scan: Scan) {
     }
 }
 
-// Class 4, group 16, F3 03. Never retain device number or transmission type.
+// Class 4, group 16, F3 03.
 priv fn discovery(mut rx: Receiver, p: [u8], now: u64) {
     if p[7] == 0 {
         if rx.scan.phase is .Draining && now.saturating_sub(rx.scan.since) >= TIMER_MS {
             rx.scan.phase = .Done
-            if rx.automatic { choose(mut rx, now) }
+            if rx.search.phase == .Searching { rx.search.phase = .Ready }
+            else if !rx.scan.pairing && rx.automatic { choose(mut rx, now) }
         }
         return
     }
     if !(rx.scan.phase is .Listening) || p[7] > 15 { return }
     let raw = p[6].to_i32()
     let rssi = if raw >= 128 { raw - 256 } else { raw }
-    if rx.automatic {
-        let peer = Peer { device_type: p[2], number: std.bytes.load_u16_le(p, 3), transmission: p[5] }
-        for i in 0..rx.saved.peers.len() {
-            if rx.saved.peers[i] == .Some(peer) { rx.scan.heard[i] = rssi.to_i16() }
-        }
+    let peer = Peer { device_type: p[2], number: std.bytes.load_u16_le(p, 3), transmission: p[5] }
+    if rx.search.phase == .Searching {
+        offer(mut rx.search, peer)
+    } else if !rx.scan.pairing && rx.automatic && slot_of(rx.saved, peer) is .Some(i) {
+        rx.scan.heard[i] = rssi.to_i16()
     }
     note(mut rx.scan, p[2], rssi)
 }
@@ -90,6 +95,7 @@ pub fn Link.ant_command(mut link: Link, text: str, now_ms: u64) -> vana.console.
         if !radio_ready(state) {
             return .{ status: "UNAVAILABLE", data: "power=${state.power} gnss=${state.gnss}" }
         }
+        if link.rx.search.phase == .Ready { return .{ status: "BUSY", data: "pairing=true" } }
         if link.rx.automatic && settling(mut link.rx, now_ms) {
             return .{ status: "BUSY", data: "channels=settling" }
         }

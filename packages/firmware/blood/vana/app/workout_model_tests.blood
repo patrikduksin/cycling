@@ -171,7 +171,6 @@ priv fn check_workout_ui_history(h: WorkoutUiHistory, mutant: WorkoutUiMutant) -
         }
         let got_notice: Option<vana.ui.Notice> = match app.notice() {
             .Some(.Transition(.Recording | .Resumed) | .RecordingLeft(_)) if after_phase == .Recording => .None,
-            .Some(.Transition(.SyncToSave)) if after_phase == .Done => .None,
             other => other,
         }
         if want_lap is .Some(n) {

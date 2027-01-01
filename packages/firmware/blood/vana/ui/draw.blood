@@ -491,11 +491,9 @@ priv fn content_band(screen: Screen, theme: Theme, y: u32, mut pixels: [u16]) ->
     if y >= HEIGHT || pixels.len() < WIDTH.to_u64() { return .None }
     let rows = std.num.min(pixels.len() / WIDTH.to_u64(), (HEIGHT - y).to_u64())
     let band = Band { y, rows: rows.to_u32() }
-    // On Done the action label extends into the usual notice band.
-    let top = if screen.ride.phase == .Done && screen.notice.is_some() { 298u32 } else { NEWS_TOP }
-    if band_end(band) > top && has_toast(screen) {
+    if band_end(band) > NEWS_TOP && has_toast(screen) {
         if screen.notice is .Some(notice) {
-            draw_notice(notice, screen, theme, top, band, mut pixels)
+            draw_notice(notice, screen, theme, band, mut pixels)
         } else if screen.battery_news is .Some(news) {
             draw_news(news, theme, screen.light, band, mut pixels)
         } else if screen.alert is .Some(alert) && alert != .Remind {
@@ -503,8 +501,8 @@ priv fn content_band(screen: Screen, theme: Theme, y: u32, mut pixels: [u16]) ->
         } else {
             draw_pause_status(screen, theme, band, mut pixels)
         }
-        if y >= top { return .None }
-        band.rows = top - y
+        if y >= NEWS_TOP { return .None }
+        band.rows = NEWS_TOP - y
     }
     fill_bg(band, mut pixels, theme.bg)
     .Some(band)

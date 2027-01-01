@@ -241,7 +241,7 @@ test "interrupted mid-workout finish clears cues, consumes Today and keeps MOVE 
         let _ = pass_ok(mut app, 4400, .Button(.Move))
         assert app.summary().phase == .Confirm && app.notice().is_none()
         let _ = pass_ok(mut app, 4600, .Button(.Act))
-        assert app.summary().phase == .Done && app.notice() == .Some(.Transition(.SyncToSave))
+        assert app.summary().phase == .Done && app.notice().is_none()
         assert app.training().steps_done == 1 && app.training().status != .Done
         let _ = pass_ok(mut app, 4800, .Button(.Act))
         assert app.summary().phase == .Home && app.page() == .Main

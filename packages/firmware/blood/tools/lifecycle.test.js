@@ -3,7 +3,7 @@ import { snapshots, test } from './simulator.js'
 
 const labels = row => row.labels.map(hit => hit.text)
 const notices = row => labels(row).filter(text =>
-  /^(RECORDING|RESUMED|RIDE SAVED|SYNC TO SAVE|RIDE RECOVERED|STORAGE NOT READY|AUTO PAUSE OFF|REC \d+M LEFT)$/.test(text))
+  /^(RECORDING|RESUMED|RIDE RECOVERED|STORAGE NOT READY|AUTO PAUSE OFF|REC \d+M LEFT)$/.test(text))
 
 test('start and resume last two seconds, missing speed counts only the first eight active seconds', () => {
   for (const automatic of ['ON', 'OFF']) {
@@ -42,30 +42,6 @@ test('start and resume last two seconds, missing speed counts only the first eig
     expect(rows[2].frames).toBe(rows[1].frames + 1)
     expect(rows[3].frames).toBe(rows[2].frames + 1)
     expect(rows[2].rgb565_crc32).not.toBe(rows[3].rgb565_crc32)
-  }
-})
-
-test('only committed card and internal rides say saved, RAM needs sync', () => {
-  for (const [message, ...args] of [
-    ['RIDE SAVED', '--ride', '--card', '@empty'],
-    ['RIDE SAVED', '--ride', '--internal', '@blank'],
-    ['SYNC TO SAVE', '--ride'],
-  ]) {
-    const rows = snapshots(`0 ACT
-3000 ACT
-3200 BACK
-3400 ACT
-3400 SHOW
-5399 TICK
-5399 SHOW
-5400 TICK
-5400 SHOW
-6000 ACT
-6000 SHOW
-`, ...args)
-    expect(rows.map(r => r.phase)).toEqual(['done', 'done', 'done', 'home'])
-    expect(rows.map(notices)).toEqual([[message], [message], [], []])
-    expect(rows[2].rgb565_crc32).not.toBe(rows[1].rgb565_crc32)
   }
 })
 

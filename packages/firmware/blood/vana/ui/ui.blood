@@ -31,7 +31,7 @@ pub struct WorkoutStepNotice {
 }
 
 @derive(Copy, Eq, Hash, Show)
-pub enum Transition { Recording, Resumed, RideSaved, SyncToSave, Recovered, StorageNotReady }
+pub enum Transition { Recording, Resumed, Recovered, StorageNotReady }
 
 @derive(Copy, Eq, Hash, Show)
 pub enum Notice {

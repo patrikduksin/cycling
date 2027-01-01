@@ -47,13 +47,7 @@ priv fn update_notices(mut n: Notices, now: u64, step: NoticeStep, journal: Jour
     match step.mark {
         .Some(.Start) => n = Notices { announcement: .Shown(now, .Recording) },
         .Some(.Resume) => n.announcement = if step.action == .Tick { .AutoResume(now) } else { .Shown(now, .Resumed) },
-        .Some(.Finish) => {
-            n = Notices {}
-            if !journal.truncated {
-                let saved = journal.on_card() || on_nor(journal)
-                n.announcement = .Shown(now, if saved { .RideSaved } else { .SyncToSave })
-            }
-        },
+        .Some(.Finish) => n = Notices {},
         _ if step.before.phase != step.after.phase => n.announcement = .Quiet,
         _ => {},
     }

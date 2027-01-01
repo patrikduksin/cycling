@@ -259,7 +259,6 @@ priv fn check_notice_history(h: NoticeHistory, skip_confirm_clear: bool) -> bool
             transition = match after.phase {
                 .Recording if before.phase == .Home => .Some((now, .Recording)),
                 .Recording => .Some((now, .Resumed)),
-                .Done => .Some((now, .SyncToSave)),
                 _ => .None,
             }
         }

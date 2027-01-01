@@ -223,7 +223,6 @@ test "failed journal write never mutates workout, emits cues or leaves Workout" 
         let assert .Ok(_) = try app.load_workout(bytes[..len])
         assert pass_ok(mut app, 0, .Button(.Act)) == .Some(.Start)
         assert app.page() == .Workout && app.training().position == 0
-        // Pause flushes a new journal slot at t=1000 right as the 1 s step would complete.
         let assert .Err(.Write) = try app.pass(1000, .Button(.Act))
         assert app.page() == .Workout
         assert app.training().position == 0 && app.training().steps_done == 0

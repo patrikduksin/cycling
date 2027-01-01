@@ -108,7 +108,6 @@ priv fn check_workout_ui_history(h: WorkoutUiHistory, mutant: WorkoutUiMutant) -
         let after_laps = app.summary().laps
         let stepped = after_steps > before_steps
 
-        // Once any pause-drain sample has flushed, plain ticks while paused never advance steps.
         if (before_phase == .Paused || before_phase == .AutoPaused) && !before_draining
             && (action == .Advance || action == .Wait) {
             if stepped { return false }

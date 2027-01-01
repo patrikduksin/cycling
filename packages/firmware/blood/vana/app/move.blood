@@ -19,8 +19,6 @@ priv fn move_view(app: App) -> MoveView {
     .{ phase: app.summary().phase, page: app.page, pause: app.pause, choice: app.choice }
 }
 
-/// The first report turns the page immediately. Remember what that press
-/// changed so a hold can put it back without undoing a later gesture.
 @budget(max_heap_allocs: 0)
 priv fn move_press(mut app: App, gesture: Gesture, phase: vana.ride.Phase) -> vana.ride.Action {
     if gesture != .Button(.Move) || !(phase == .Home || phase == .Recording || inspecting(app)) {

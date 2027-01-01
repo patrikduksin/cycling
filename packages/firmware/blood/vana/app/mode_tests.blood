@@ -68,7 +68,6 @@ test "SAVER latches ride numbers to ride-clock seconds while NORMAL updates on a
     let saver_frames: u32 = provide { Ram(64), Storage.Ram, NullDisplay, vana.ui.Text.Silent } {
         let saver = App.empty()
         let _ = saver.pass(0, .DisplayMode(.Saver))?
-        // Start 370 ms into a wall second so ride-clock seconds differ from wall seconds.
         let _ = saver.pass(370, .Button(.Act))?
         saver.frame_drawn(370)
         let frames: u32 = 0
@@ -87,7 +86,6 @@ test "SAVER latches ride numbers to ride-clock seconds while NORMAL updates on a
                 assert saver.screen(.Volatile).cadence_rpm == .Some(rpm)
             } else {
                 assert !drew
-                // Live telemetry updates immediately even while displayed numbers stay latched.
                 assert saver.heart() == .Some(bpm) && saver.cadence() == .Some(rpm)
                 assert saver.screen(.Volatile).heart_bpm != .Some(bpm)
             }
@@ -110,7 +108,6 @@ test "SAVER redraws immediately on alerts, radar, transitions, interactions and 
             alerts: .{ heart_high_bpm: 160, radar: true },
         })
         let _ = app.pass(370, .Button(.Act))?
-        // Hold HR above 160 starting mid-second at 620 ms so HeartHigh fires mid-second at 10620 ms.
         for s in 0u64..=9 {
             let _ = app.pass(620 + s * 1000, .Heart(165))?
         }
@@ -118,7 +115,6 @@ test "SAVER redraws immediately on alerts, radar, transitions, interactions and 
         app.frame_drawn(10370)
         assert app.alert().is_none() && !app.frame_due(10500)
 
-        // Mid-second alert triggers an immediate redraw while keeping displayed HR latched at 165.
         let _ = app.pass(10620, .Heart(168))?
         assert app.alert() == .Some(.HeartHigh(168))
         assert app.frame_due(10620)
@@ -126,13 +122,11 @@ test "SAVER redraws immediately on alerts, radar, transitions, interactions and 
         app.frame_drawn(10620)
         assert !app.frame_due(10800)
 
-        // Ride-clock second rollover at 11370 ms is not delayed by the 10620 ms alert redraw.
         let _ = app.pass(11370, .Tick)?
         assert app.frame_due(11370)
         assert app.screen(.Volatile).heart_bpm == .Some(168)
         app.frame_drawn(11370)
 
-        // Radar vehicle mid-second triggers an immediate redraw; identical repeat does not.
         let car: [u8; 8] = [0x30, 0x01, 0x00, 0x20, 0x00, 0x00, 0x04, 0x00]
         let _ = app.companion(11500, .Radar(car))
         let _ = app.pass(11500, .Tick)?
@@ -142,7 +136,6 @@ test "SAVER redraws immediately on alerts, radar, transitions, interactions and 
         let _ = app.pass(11650, .Tick)?
         assert !app.frame_due(11650)
 
-        // Mid-second page transition redraws and refreshes numbers for the newly shown page.
         let _ = app.pass(11700, .Heart(152))?
         assert !app.frame_due(11700)
         let _ = app.pass(11750, .Button(.Move))?
@@ -150,13 +143,11 @@ test "SAVER redraws immediately on alerts, radar, transitions, interactions and 
         assert app.screen(.Volatile).heart_bpm == .Some(152)
         app.frame_drawn(11750)
 
-        // Mid-second display mode switch back to NORMAL redraws immediately.
         let _ = app.pass(11800, .DisplayMode(.Normal))?
         assert app.frame_due(11800)
         app.frame_drawn(11800)
         assert !app.frame_due(12040) && app.frame_due(12050)
 
-        // Standby Black paints once and stays silent until wake.
         let _ = app.pass(12100, .DisplayMode(.Saver))?
         let _ = app.pass(12100, .Button(.Act))?
         let _ = app.pass(12200, .Button(.Move))?

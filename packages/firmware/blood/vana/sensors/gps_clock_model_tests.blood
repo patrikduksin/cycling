@@ -39,7 +39,6 @@ impl verify.Model<ClockState, ClockReading> for ClockModel {
         let assert .Some(clock) = read_clock(.Some(before), 1250, 1250 + offset)
         let wrong_utc = clock.at != 1250 || clock.at_zero_ms != expected
 
-        // Rebase time and UTC after checking the result, preserving confirmation age.
         clock.at = 1000
         clock.at_zero_ms = 10000
         clock.behind_at = clock.behind_at.saturating_sub(250)

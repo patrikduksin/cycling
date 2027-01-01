@@ -2,6 +2,7 @@ namespace sim
 
 priv struct Machine {
     link: vana.companion.Link,
+    fail_gnss: bool = false,
     cues: vana.app.Cues,
     settings: vana.preferences.Journal,
     source: vana.preferences.Status,
@@ -46,7 +47,11 @@ priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
 priv fn pump(mut m: Machine, mut app: vana.app.App, now: u64) -> bool {
     m.cues.observe(app, mut m.link.sound, now)
     let sent = m.link.poll(now, app.standby() == .Awake).is_some()
-    if sent { m.link.submitted(now, true) }
+    if sent {
+        let failed = m.fail_gnss && m.link.gnss_boundary()
+        if failed { m.fail_gnss = false }
+        app.gnss_submitted(mut m.link, now, !failed)
+    }
     app.reconcile(mut m.link)
     sent
 }
@@ -70,6 +75,16 @@ priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, l
             Peer, AccessPoint, vana.ntp.Udp, TimePeer, PhonePeer }
     fails { Bad } {
     let reply: vana.console.Reply = match command {
+        "FAIL GNSS" => {
+            if m.fail_gnss { fail Bad { reason: "line $line: GNSS fault already armed" } }
+            m.fail_gnss = true
+            return true
+        },
+        _ if command == "GNSS" || command.starts_with("GNSS ") => {
+            let reply = app.gnss_command(mut m.link, command, now, m.phone.active())
+            if reply.status == "ACCEPTED" { return true }
+            reply
+        },
         "SETTINGS SAVE" => {
             if m.ble.active() || m.wifi.active() || m.phone.active() { fail Bad { reason: "line $line: radio active" } }
             let result = app.save(mut m.settings, m.link)
@@ -105,7 +120,7 @@ priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, l
         },
         _ if command.starts_with("BLE ") && m.ble.active() => fail Bad { reason: "line $line: live sensor" },
         _ if command.starts_with("SOUND ") => m.link.sound.command(command, now),
-        "POWER SLEEP" if m.ble.active() || m.wifi.active() => return true,
+        "POWER SLEEP" if m.ble.active() || m.wifi.active() || m.link.gnss_status().active() => return true,
         _ => return false,
     }
     if reply.status != "OK" { fail Bad { reason: "line $line: device command returned ${reply.status}" } }

@@ -70,7 +70,7 @@ priv fn pairing(mut m: Machine, mut app: vana.app.App, now: u64)
             vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel } {
     let before = app.phone_view()
     if before.is_none() && !m.phone.active() { return }
-    m.phone.poll(mut app, now, .{ name: "VANA C606", fit_id: 606 }, !m.wifi.active() && !m.ble.active())
+    m.phone.poll(mut app, now, .{ name: "VANA C606", fit_id: 606 }, !m.wifi.active() && !m.ble.active() && !m.link.gnss_status().active())
     if app.phone_view() != before && app.phone_view() is .Some(.Compare(_)) {
         provide { Preview, vana.ui.Text.Silent } {
             let assert .Ok(_) = try app.render(.Volatile)

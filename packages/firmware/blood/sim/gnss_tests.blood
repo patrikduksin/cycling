@@ -1,0 +1,17 @@
+namespace sim
+
+test "GNSS status stays readable during a conflicting operation" {
+    let app = vana.app.App.empty()
+    let link = vana.companion.Link.new(0)
+    assert link.poll(0).is_some()
+    app.gnss_submitted(mut link, 0, true)
+    assert app.gnss_uart(mut link, 100, b"$GNRMC,120000.00,V,,,,,,,010127,,,N*65\r\n")
+    assert app.gnss_command(mut link, "GNSS PAUSE 2000", 110, true).status == "UNAVAILABLE"
+    assert app.gnss_command(mut link, "GNSS RESUME", 110, true).status == "UNAVAILABLE"
+    let status = app.gnss_command(mut link, "GNSS STATUS", 110, true)
+    assert status.status == "OK"
+    assert status.data == "state=Receiving at_ms=100 resume_at_ms=None control=stream electrical_power=unknown"
+    assert app.gnss_command(mut link, "GNSS PAUSE 2000", 120, false).status == "ACCEPTED"
+    assert app.gnss_command(mut link, "GNSS", 120, false).data
+        == "state=PauseQueued at_ms=120 resume_at_ms=Some(2120) control=stream electrical_power=unknown"
+}

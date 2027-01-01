@@ -1,0 +1,47 @@
+namespace vana.app
+
+pub fn App.gnss_command(app: App, mut link: vana.companion.Link, text: str, now: u64, busy: bool) -> vana.console.Reply {
+    if text == "GNSS" || text == "GNSS STATUS" {
+        let s = link.gnss_status()
+        let state = match s.state {
+            .Waiting => "Waiting", .Receiving => "Receiving",
+            .PauseQueued => "PauseQueued", .PauseSubmitted => "PauseSubmitted",
+            .SilenceObserved => "SilenceObserved", .CloseUncertain => "CloseUncertain",
+            .ResumeQueued => "ResumeQueued", .ResumeSubmitted => "ResumeSubmitted",
+            .OpenUncertain => "OpenUncertain", .TimedOut => "TimedOut",
+        }
+        let due = if s.resume_at_ms is .Some(at) { "Some($at)" } else { "None" }
+        return .{ data: "state=$state at_ms=${s.at_ms} resume_at_ms=$due control=stream electrical_power=unknown" }
+    }
+    let unavailable = busy || app.standby() != .Awake || app.phone_view().is_some() || app.replaying(now)
+    let request: vana.companion.GnssRequest = if text == "GNSS RESUME" {
+        if unavailable { .Unavailable } else { link.gnss_resume(now) }
+    } else {
+        let value = std.text.strip_prefix(text, "GNSS PAUSE ") ?? ""
+        let duration = std.num.parse_u64(value) ?? 0
+        if duration < 2000 || duration > 10000 { .Invalid }
+        else if unavailable || app.summary().phase != .Home { .Unavailable }
+        else { link.gnss_pause(now, duration) }
+    }
+    match request {
+        .Accepted => .{ status: "ACCEPTED", data: "" },
+        .Invalid => .{ status: "INVALID", data: "" },
+        .Unavailable => .{ status: "UNAVAILABLE", data: "" },
+    }
+}
+
+/// Only a sentence completed by this live chunk can prove reception.
+pub fn App.gnss_uart(mut app: App, mut link: vana.companion.Link, now: u64, bytes: [u8]) -> bool {
+    if bytes.is_empty() { return false }
+    let before = app.sentences()
+    app.nmea(now, bytes)
+    let valid = app.sentences() != before
+    link.gnss_rx(now, valid)
+    valid
+}
+
+/// Complete any companion write. An uncertain stream change also breaks framing.
+pub fn App.gnss_submitted(mut app: App, mut link: vana.companion.Link, now: u64, ok: bool) {
+    if link.gnss_boundary() { app.gps_loss() }
+    link.submitted(now, ok)
+}

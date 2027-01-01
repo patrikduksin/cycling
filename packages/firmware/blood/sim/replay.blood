@@ -53,6 +53,7 @@ priv struct Snapshot {
     ble_sensor: str,
     ant_auto: bool,
     sound: vana.sound.Snapshot,
+    gnss: vana.companion.GnssStatus,
     alert: Option<vana.alerts.Alert>,
     radar: Option<Traffic>,
     course_m: u32,
@@ -121,6 +122,7 @@ priv fn show(mut app: vana.app.App, m: Machine, now: u64, quiet: bool) -> Captur
         standby: app.standby(), sheet: app.sheet_open(), options: app.options(), settings_source: m.source, save: m.saved,
         sensors: sensor_panel(app), phone: app.phone_view(),
         wifi: m.wifi.status(), ble_sensor: m.ble.sensor_state(), sound: m.link.sound.snapshot(),
+        gnss: m.link.gnss_status(),
         network_time: app.time_status(), time_source: app.time_source(), utc_ms: app.utc(now),
         alert: app.alert(), radar: traffic(app), ant_auto: m.link.ride_sensors_enabled(),
         course_m: course.progress_m, course_total_m: course.total_m,
@@ -276,6 +278,7 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
             }
         }
         if restart {
+            if m.fail_gnss { fail Bad { reason: "line $number: unused GNSS fault before BOOT" } }
             vana.ntp.Udp.close()
             if injected && (!Media.fired() || !Nor.fired()) {
                 fail Bad { reason: "line $number: unused write fault before BOOT" }
@@ -331,9 +334,16 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
                 if !pump(mut m, mut app, now) { fail Bad { reason: "line $number: companion busy" } }
                 advance(mut app, now, .Tick, injected)?
             },
+            _ if command.starts_with("GPS UART ") => {
+                let bytes = std.enc.hex_decode_vec(command[9..]) catch {
+                    std.Malformed { .. } => fail Bad { reason: "line $number: invalid GPS UART hex" }
+                }
+                let _ = app.gnss_uart(mut m.link, now, bytes)
+                advance(mut app, now, .Tick, injected)?
+            },
             _ if std.text.starts_with(command, "NMEA ") => {
                 let sentence = std.text.strip_prefix(command, "NMEA ") ?? ""
-                app.nmea(now, "$sentence\n")
+                if !app.inject_nmea(now, sentence) { fail Bad { reason: "line $number: invalid NMEA" } }
                 advance(mut app, now, .Tick, injected)?
             },
             _ => {
@@ -351,6 +361,7 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
         last = .Some(show(mut app, m, now, quiet)?)
     }
     if injected && (!Media.fired() || !Nor.fired()) { fail Bad { reason: "unused write fault at end of trace" } }
+    if m.fail_gnss { fail Bad { reason: "unused GNSS fault at end of trace" } }
     if cut && !Config.fired() { fail Bad { reason: "unused settings fault at end of trace" } }
     if last is .Some(frame) { return frame }
     show(mut app, m, now, quiet)?

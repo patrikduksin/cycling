@@ -6,6 +6,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod internal;
 mod wifi;
 
 pub(super) struct Peer {
@@ -172,7 +173,7 @@ fn sync(peer: Peer, expected: Option<&[u8]>, card: bool) {
     }
 }
 
-fn sync_recent(peer: Peer) {
+fn sync_recent(peer: Peer) -> Phone {
     let mut phone = first_pass(peer);
     let manifest = phone.manifest();
     assert_eq!(manifest.rides.len(), 4);
@@ -185,7 +186,9 @@ fn sync_recent(peer: Peer) {
     for name in ["ride2-b3-2", "ride1-b0-1"] {
         assert_eq!(
             manifest.rides[name],
-            RideEntry::Refused { why: "no_clock".into() }
+            RideEntry::Refused {
+                why: "no_clock".into()
+            }
         );
         assert!(!phone
             .files
@@ -203,6 +206,7 @@ fn sync_recent(peer: Peer) {
         .map(|ride| ride.id.as_str())
         .eq(["b11-4", "b7-3", "b3-2", "b0-1"]));
     assert_eq!(peer.statuses, [204, 200, 200, 200, 422, 422]);
+    phone
 }
 
 fn sync_export(peer: Peer, export: &Path) {
@@ -298,8 +302,9 @@ fn sync_a_blood_ride() {
         "recent",
         "--phone",
     ]);
-    sync_recent(Peer::open(&mut command, false));
+    let card = sync_recent(Peer::open(&mut command, false));
     wifi::exercise(Path::new(&sim));
+    internal::exercise(Path::new(&sim), command, &card);
 }
 
 #[test]

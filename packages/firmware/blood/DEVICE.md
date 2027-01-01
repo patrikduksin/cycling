@@ -31,8 +31,10 @@ restore the normal Rust release.
 
 At startup, [app_main](c606/main/entry.c) checks the calling convention
 on the target, then calls [vana_run](c606/main.blood) once. Only the main
-FreeRTOS task enters Blood. [Board](c606/board.blood) binds fixed-width
-SDK calls directly. The remaining C adapters translate SDK structs, own
+FreeRTOS task enters Blood. It runs on CPU0 with the Bluetooth controller.
+The NimBLE host runs on CPU1 so pairing can proceed while VANA handles
+input and draws. [Board](c606/board.blood) binds fixed-width SDK calls
+directly. The remaining C adapters translate SDK structs, own
 DMA and radio buffers, synchronize callbacks, and check authentication
 while NimBLE holds the connection. Blood owns the panel sequence,
 brightness, touch events, storage policy, pairing window, notifications
@@ -157,6 +159,8 @@ pairing when the process finishes. The device accepts one
 attempt per boot. Approval expires after 60 seconds. The approved session
 closes within four minutes of opening. `PHONE STATUS` reports state,
 bytes received, revision notifications and minimum free host stack.
+`poll_gap_ms` is the longest time between polls of the active sync
+session. It includes delays between frames and survives disconnect.
 `PHONE CLOSE` stops a session early. Export RAM data before `RESTART`.
 
 ## Before a release

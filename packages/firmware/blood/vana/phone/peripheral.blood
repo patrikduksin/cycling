@@ -46,6 +46,8 @@ pub struct Sync {
     priv revision: u32 = 0,
     priv remind_at: u64 = 0,
     priv notices: u32 = 0,
+    priv last_poll: Option<u64> = .None,
+    priv poll_gap_ms: u64 = 0,
     priv peer: [u8; 6] = [0; 6],
     priv slots: u32 = 0,
     priv received: u32 = 0,
@@ -66,7 +68,7 @@ priv fn Sync.end(mut s: Sync, stage: Stage) needs { Peripheral } {
 }
 
 priv fn Sync.reply(s: Sync, status: str) -> vana.console.Reply {
-    .{ status: status.clone(), data: "phone=${s.stage} received=${s.received} notices=${s.notices}" }
+    .{ status: status.clone(), data: "phone=${s.stage} received=${s.received} notices=${s.notices} poll_gap_ms=${s.poll_gap_ms}" }
 }
 
 /// Keep the offered journal stable for the lifetime of this USB-approved session.
@@ -129,6 +131,10 @@ pub fn Sync.poll(mut s: Sync, now: u64, info: Snapshot, product: vana.fit.Produc
     needs { Peripheral, Stream, Channel, vana.fit.Source } {
     s.expire(now)
     if !s.active() { return .None }
+    if s.last_poll is .Some(previous) {
+        s.poll_gap_ms = std.num.max(s.poll_gap_ms, now.saturating_sub(previous))
+    }
+    s.last_poll = .Some(now)
     if info.used != s.slots {
         s.end(.Closed)
         return .None

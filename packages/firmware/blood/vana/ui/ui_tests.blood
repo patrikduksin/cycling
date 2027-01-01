@@ -634,3 +634,22 @@ test "ride notices retain storage labels across display bands and themes" {
         }
     }
 }
+
+test "Home dots use the live sensor battery in both themes and ignore stale warnings" {
+    for light in [false, true] {
+        let theme = theme_for(light)
+        let home = Screen { ride: .{}, light }
+        home.home_sensors.push(.{ kind: .Heart, live: true, battery: .Some(.Critical) })
+        home.home_sensors.push(.{ kind: .Power, live: true, battery: .Some(.Low) })
+        home.home_sensors.push(.{ kind: .Cadence, live: true })
+        let (live, _) = capture_frame(home, 8)
+        assert live[129 * 240 + 24] == theme.warn
+        assert live[129 * 240 + 98] == theme.bad
+        assert live[129 * 240 + 172] == theme.good
+        home.home_sensors.items[0].live = false
+        home.home_sensors.items[1].battery = .Some(.Good)
+        let (stale, _) = capture_frame(home, 8)
+        assert stale[129 * 240 + 24] == theme.good
+        assert stale[129 * 240 + 98] == theme.warn
+    }
+}

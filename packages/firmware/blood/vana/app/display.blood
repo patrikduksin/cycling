@@ -48,6 +48,7 @@ priv fn screen_with(app: App, readout: Readout, storage: vana.ui.Storage) -> van
             .None if ride.phase == .Done && last_saved(app) => .Ready,
             .None => storage,
         },
+        home_sensors: app.menu.glance,
         home_detail: ride.phase == .Home && app.page() == .Detail,
         inspecting: inspecting(app),
         sign: if ride_visible(app, ride.phase) {

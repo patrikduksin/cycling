@@ -172,6 +172,14 @@ pub fn home_sensor_hit(x: u16, y: u16) -> bool {
     x >= 12 && x < 228 && y >= 114 && y < 176
 }
 
+priv fn home_dot(glance: SheetGlance, kind: SensorKind, reading: Option<u16>, theme: Theme) -> u16 {
+    for i in 0..glance.count.to_u64() {
+        let item = glance.items[i]
+        if item.kind == kind { return glance_dot_tone(item, theme) }
+    }
+    if reading.is_some() { theme.good } else { theme.off }
+}
+
 priv fn paint_home(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
 
     let m_col = motion_color(screen.motion, theme)
@@ -214,9 +222,9 @@ priv fn paint_home(screen: Screen, theme: Theme, band: Band, mut pixels: [u16]) 
     }
 
     start_card(theme, band, mut pixels, 114, 176, screen.home_detail)
-    let p_dot = if screen.power_w is .Some(_) { if screen.light { theme.good } else { theme.power } } else { theme.off }
-    let h_dot = if screen.heart_bpm is .Some(_) { if screen.light { theme.good } else { theme.heart } } else { theme.off }
-    let c_dot = if screen.cadence_rpm is .Some(_) { if screen.light { theme.good } else { theme.cadence } } else { theme.off }
+    let p_dot = home_dot(screen.home_sensors, .Power, screen.power_w, theme)
+    let h_dot = home_dot(screen.home_sensors, .Heart, screen.heart_bpm, theme)
+    let c_dot = home_dot(screen.home_sensors, .Cadence, screen.cadence_rpm, theme)
 
     fill_disc(band, mut pixels, 96, 516, 12, p_dot)
     draw_text_raw(band, mut pixels, .Tag, 32, 123, 52, .Left, theme.sub, "PWR")

@@ -105,6 +105,19 @@ priv fn ble_glance(ble: vana.ble.Observation, heart: bool, turning: bool) -> Opt
     .Some(.{ kind, live: ble.connected, battery: ble.battery })
 }
 
+priv fn home_glances(link: vana.companion.Link, now: u64) -> vana.ui.SheetGlance {
+    let glance = vana.ui.SheetGlance {}
+    let saved = link.saved()
+    let kinds: [u8; 3] = [11, 120, 122]
+    for kind in kinds {
+        if saved.active(kind).is_none() { continue }
+        let live = link.live_sensor(kind, now)
+        let battery = link.active_sensor_battery(kind).map { move b => b.status }
+        glance.push(.{ kind: sensor_kind(kind), live, battery })
+    }
+    glance
+}
+
 priv fn sheet_glances(app: App, link: vana.companion.Link, now: u64,
                       ble: Option<vana.ble.Observation>) -> vana.ui.SheetGlance {
     let saved = link.saved()
@@ -213,8 +226,11 @@ pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64,
         app.menu = .{ view: .Some(initial) }
     }
     let .Some(view) = app.menu.view else {
-        if !app.sheet_open() { return false }
-        let glance = sheet_glances(app, link, now, ble)
+        let glance = if app.sheet_open() {
+            sheet_glances(app, link, now, ble)
+        } else if app.summary().phase == .Home {
+            home_glances(link, now)
+        } else { return false }
         let changed = app.menu.glance != glance
         app.menu.glance = glance
         return changed

@@ -8,11 +8,18 @@ pub fn Link.enable_ride_sensors(mut link: Link) { link.rx.automatic = true }
 
 pub fn Link.ride_sensors_enabled(link: Link) -> bool { link.rx.automatic }
 
+priv fn live(c: Channel, now: u64) -> bool {
+    c.phase is .Connected(_) && c.attempts == 0 && now.saturating_sub(c.quiet_since) < 3000
+}
+
+pub fn Link.live_sensor(link: Link, kind: u8, now: u64) -> bool {
+    let .Some(i) = index_of(kind) else { return false }
+    live(link.rx.channels[i], now)
+}
+
 pub fn Link.receiving_ant(link: Link, now: u64) -> bool {
     for channel in link.rx.channels {
-        if channel.phase is .Connected(_) && channel.attempts == 0 && now.saturating_sub(channel.quiet_since) < 3000 {
-            return true
-        }
+        if live(channel, now) { return true }
     }
     false
 }
@@ -168,7 +175,7 @@ priv fn ride_state(rx: Receiver, i: u64, now: u64) -> str {
         .Disconnecting(_) => return "closing",
         .Connected(_) => {
             if c.attempts != 0 { return "waiting_for_data" }
-            if now.saturating_sub(c.quiet_since) >= 3000 { return "data_lost" }
+            if !live(c, now) { return "data_lost" }
             return "live"
         },
         _ => {},

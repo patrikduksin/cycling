@@ -1,7 +1,7 @@
 namespace vana.ui
 
 @derive(Copy, Eq, std.Json)
-pub enum SensorPage { Saved, Searching, Ready, Failed, Detail, Forget }
+pub enum SensorPage { Saved, Searching, Ready, Failed, RetryFailed, Detail, Forget }
 
 @derive(Copy, Eq, std.Json)
 pub enum SensorKind { Heart, Power, Speed, Cadence, Combined, Radar, Other }
@@ -14,6 +14,7 @@ pub struct SensorRow {
     pub kind: SensorKind = .Other,
     pub number: u16 = 0,
     pub transmission: Option<u8> = .None,
+    pub retry_seconds: u8 = 0,
     pub active: bool = false,
     pub connected: bool = false,
 }
@@ -25,22 +26,28 @@ pub struct SensorView {
     pub page: SensorPage = .Saved,
     pub focus: u8 = 0,
     pub count: u8 = 0,
+    pub needs_move: bool = false,
+    pub restart: bool = false,
     pub zero: ZeroNote = .Idle,
     pub rows: [SensorRow; 4] = [SensorRow {}; 4],
 }
 
 @derive(Copy, Eq)
-pub enum SensorHit { Back, Move, Select(u8) }
+pub enum SensorHit { Back, Move, Retry, Select(u8) }
 
 priv const SENSOR_TOP: u32 = 52
 priv const SENSOR_STEP: u32 = 55
 priv const SENSOR_FOOT: u32 = SENSOR_TOP + 4 * SENSOR_STEP
 
+pub fn sensor_retry(v: SensorView) -> bool {
+    (v.page == .Ready && v.count == 0) || ((v.page == .Failed || v.page == .RetryFailed) && !v.restart)
+}
+
 pub fn sensor_choices(v: SensorView) -> u8 {
     match v.page {
         .Saved => if v.count < 10 { v.count + 1 } else { 10 }
         .Searching | .Ready => v.count
-        .Failed => 0
+        .Failed | .RetryFailed => 0
         .Detail | .Forget => 2
     }
 }
@@ -57,6 +64,7 @@ pub fn sensor_hit(view: SensorView, x: u32, y: u32) -> Option<SensorHit> {
     if x >= WIDTH || y >= HEIGHT || y < SENSOR_TOP { return .None }
     if y >= SENSOR_FOOT {
         if x < WIDTH / 2 { return .Some(.Back) }
+        if sensor_retry(view) { return .Some(.Retry) }
         return if sensor_choices(view) > 1 { .Some(.Move) } else { .None }
     }
     let slot = ((y - SENSOR_TOP) / SENSOR_STEP).to_u8()
@@ -109,7 +117,15 @@ priv fn sensor_identity(row: SensorRow, nearby: bool, top: u32, theme: Theme, ba
         else { "SAVED" }
     let ink = if row.connected { theme.good } else if row.active { theme.info } else { theme.sub }
     draw_text_raw(band, mut pixels, .Label, 21, top + 5, 198, .Left, theme.text, kind)
-    draw_text_raw(band, mut pixels, .Tag, 21, top + 27, 105, .Left, ink, status)
+    if row.retry_seconds > 0 {
+        let retry = fmt_empty()
+        push_literal(mut retry, "RETRY IN ")
+        push_u64(mut retry, row.retry_seconds.to_u64())
+        push_literal(mut retry, "s")
+        draw_buf(band, mut pixels, .Tag, 21, top + 27, 105, .Left, theme.warn, retry)
+    } else {
+        draw_text_raw(band, mut pixels, .Tag, 21, top + 27, 105, .Left, ink, status)
+    }
     draw_buf(band, mut pixels, .Tag, 129, top + 27, 90, .Right, theme.text, sensor_number(row))
 }
 
@@ -124,6 +140,7 @@ pub fn paint_sensors(view: SensorView, light: bool, y: u32, mut pixels: [u16]) n
         .Searching => "Searching"
         .Ready => "Nearby"
         .Failed => "Search failed"
+        .RetryFailed => "Retry failed"
         .Detail => "Sensor"
         .Forget => "Forget sensor?"
     }
@@ -150,7 +167,8 @@ pub fn paint_sensors(view: SensorView, light: bool, y: u32, mut pixels: [u16]) n
         .Saved => if view.count == 0 { "No saved sensors" } else { "" }
         .Searching => if view.count == 0 { "Wake your sensor" } else { "" }
         .Ready => if view.count == 0 { "No sensors found" } else { "" }
-        .Failed => "Go back and try again"
+        .RetryFailed => "Check the radio"
+        .Failed => if view.restart { "Restart to search" } else { "Radio unavailable" }
         .Detail | .Forget => ""
     }
     draw_text_raw(band, mut pixels, .Label, 10, 146, 220, .Center, theme.sub, hint)
@@ -176,7 +194,12 @@ pub fn paint_sensors(view: SensorView, light: bool, y: u32, mut pixels: [u16]) n
     fill_rect(band, mut pixels, 10, SENSOR_FOOT + 3, 230, SENSOR_FOOT + 4, theme.rule)
     draw_chevron_left(band, mut pixels, 18, 297, theme.sub)
     draw_text_raw(band, mut pixels, .Label, 32, 287, 80, .Left, theme.text, "Back")
-    if sensor_choices(view) > 1 {
+    if view.needs_move {
+        draw_text_raw(band, mut pixels, .Tag, 8, 37, 224, .Center, theme.warn, "INPUT LOST - MOVE OR TAP")
+    }
+    if sensor_retry(view) {
+        draw_text_raw(band, mut pixels, .Label, 104, 287, 124, .Right, theme.text, "ACT Retry")
+    } else if sensor_choices(view) > 1 {
         draw_text_raw(band, mut pixels, .Label, 120, 287, 108, .Right, theme.text, "Move")
     }
 }

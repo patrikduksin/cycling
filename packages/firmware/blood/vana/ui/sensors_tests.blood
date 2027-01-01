@@ -45,7 +45,7 @@ test "discovery only selects visible candidates" {
     v.page = .Failed
     assert has_text(sensor_labels(v), "Search failed")
     assert sensor_hit(v, 120, 80) == .None
-    assert sensor_hit(v, 200, 290) == .None
+    assert sensor_hit(v, 200, 290) == .Some(.Retry)
     assert sensor_hit(v, 20, 290) == .Some(.Back)
 }
 
@@ -109,7 +109,7 @@ priv fn paint_sensor_bands(v: SensorView, light: bool, mut pixels: [u16]) {
 test "sensor views fit the panel budget in either theme" {
     assert std.mem.size_of<SensorView>() <= 64
     let pixels: [u16; 1920] = [0; 1920]
-    let pages: [SensorPage; 6] = [.Saved, .Searching, .Ready, .Failed, .Detail, .Forget]
+    let pages: [SensorPage; 7] = [.Saved, .Searching, .Ready, .Failed, .RetryFailed, .Detail, .Forget]
     for page in pages {
         let v = SensorView { page, count: 5 }
         paint_sensor_bands(v, false, mut pixels[..])

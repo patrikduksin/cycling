@@ -157,6 +157,14 @@ priv fn ride_command(mut rx: Receiver, now: u64) -> Option<[u8; 16]> {
     .None
 }
 
+pub fn Link.retry_seconds(link: Link, peer: Peer, now: u64) -> u8 {
+    let .Some(i) = index_of(peer.device_type) else { return 0 }
+    if !link.rx.automatic || target_peer(link.rx, i) != .Some(peer) || ride_state(link.rx, i, now) != "retry" {
+        return 0
+    }
+    ((link.rx.channels[i].until - now + 999) / 1000).to_u8()
+}
+
 priv fn ride_state(rx: Receiver, i: u64, now: u64) -> str {
     let .Some(peer) = target_peer(rx, i) else { return "unsaved" }
     let c = rx.channels[i]

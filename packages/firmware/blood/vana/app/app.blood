@@ -215,7 +215,7 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
             if app.phone.view.is_some() {
                 if pressed == .Act || pressed == .Back { phone_choice(mut app.phone, now, pressed == .Act) }
             } else if app.menu.view.is_some() {
-                sensor_button(mut app.menu, pressed)
+                sensor_button(mut app.menu, pressed, now)
             } else if app.sheet_open() {
                 sheet_button(mut app, now, pressed)
             } else if app.summary().phase == .Home && app.page == .Detail && (pressed == .Act || pressed == .Back) {
@@ -334,6 +334,7 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
                 app.sensors.forget_wheel(false)
                 app.sensors.forget_wheel(true)
                 app.switches.loss(now)
+                sensor_input_lost(mut app, now)
                 app.hold.loss()
                 app.pressure = .None
                 app.ambient = .None

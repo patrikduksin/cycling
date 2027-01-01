@@ -90,7 +90,7 @@ test('the sensor display on Home accepts buttons or a tap without starting a rid
 1540 SHOW`, '--ride')
   expect(focus.labels.map(l => l.text)).toContain('ACT SENSORS · BACK RIDE')
   for (const row of [opened, tapped]) {
-    expect(row).toMatchObject({ phase: 'home', sensors: { page: 'Saved' }, slots: 0 })
+    expect(row).toMatchObject({ phase: 'home', sensors: { page: 'Failed' }, slots: 0 })
   }
   expect(closed).toMatchObject({ phase: 'home', page: 'main', sensors: null })
 })

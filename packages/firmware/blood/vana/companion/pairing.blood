@@ -31,6 +31,12 @@ priv fn queue_pairing(mut rx: Receiver, now: u64) {
     rx.search.until = now.saturating_add(60000)
 }
 
+/// An untagged end report cannot safely be attributed to another scan.
+pub fn Link.scan_blocked(link: Link, now: u64) -> bool {
+    let phase = scan_phase(link.rx.scan, now)
+    phase is .Expired || phase is .Uncertain
+}
+
 pub fn Link.start_pairing(mut link: Link, now: u64) -> bool {
     expire(mut link.rx, now)
     if !radio_ready(link.status()) || link.rx.search.phase == .Waiting || link.rx.search.phase == .Searching {
@@ -80,6 +86,19 @@ priv fn offer(mut search: Search, peer: Peer) {
 pub fn Link.candidate(link: Link, index: u64, now: u64) -> Option<Peer> {
     if index >= link.rx.search.candidates.len() || link.pairing(now) == .Failed { return .None }
     link.rx.search.candidates[index]
+}
+
+/// Menu rows omit saved identities. Keep the original slot for pairing.
+pub fn Link.nearby_slots(link: Link, now: u64) -> [Option<u8>; 10] {
+    let slots: [Option<u8>; 10] = [.None; 10]
+    let visible: u64 = 0
+    for i in 0..slots.len() {
+        let .Some(peer) = link.candidate(i, now) else { break }
+        if slot_of(link.rx.saved, peer).is_some() { continue }
+        slots[visible] = .Some(i.to_u8())
+        visible += 1
+    }
+    slots
 }
 
 pub fn Link.pair(mut link: Link, index: u64, now: u64) -> bool {

@@ -1,0 +1,80 @@
+namespace vana.app
+
+@derive(Copy, Eq, Hash)
+priv enum SensorStep { Loss, Act, Move, Back, TapCancel }
+
+@derive(Copy, Eq, Hash)
+priv struct SensorHistory {
+    steps: [SensorStep; 3] = [.Act; 3],
+    count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct SensorModel { drop_loss: bool = false }
+
+impl verify.Model<SensorHistory, SensorStep> for SensorModel {
+    fn init(_m: Self, mut out: Vec<SensorHistory>) { out.push(.{}) }
+
+    fn actions(_m: Self, h: SensorHistory, mut out: Vec<SensorStep>) {
+        if h.count == h.steps.len() { return }
+        for step in [SensorStep.Loss, .Act, .Move, .Back, .TapCancel] { out.push(step) }
+    }
+
+    fn step(_m: Self, h: SensorHistory, step: SensorStep) -> Option<SensorHistory> {
+        let next = h
+        next.steps[h.count] = step
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, h: SensorHistory, mut broken: Vec<verify.FailureId>) {
+        let saved = vana.companion.Saved.new()
+        saved.remember(0, .{ device_type: 120, number: 7, transmission: 1 })
+        let link = vana.companion.Link.new(0, saved)
+        let app = App.empty()
+        app.controls.sensor_request = true
+        let _ = app.manage_sensors(mut link, 0)
+        let _ = app.input(400, .Button(.Act))
+        let _ = app.manage_sensors(mut link, 400)
+        let _ = app.input(800, .Button(.Move))
+        let _ = app.manage_sensors(mut link, 800)
+        let lost = false
+        let opened: u64 = 800
+        for i in 0..h.count {
+            let .Some(before) = app.sensor_view() else { return }
+            let now = 1300 + i * 500
+            let event: Event = match h.steps[i] {
+                .Loss => if m.drop_loss { .Tick } else { .Sensor(.Loss) },
+                .Act => .Button(.Act),
+                .Move => .Button(.Move),
+                .Back => .Button(.Back),
+                .TapCancel => {
+                    if before.page != .Forget { return }
+                    let _ = app.input(now - 40, .Contact(.Down { x: 120, y: 190 }))
+                    .Contact(.Up)
+                },
+            }
+            let _ = app.input(now, event)
+            let _ = app.manage_sensors(mut link, now)
+            let confirmed = before.page == .Forget && h.steps[i] == .Act && !lost && now - opened >= 1000
+            if (link.saved() != saved) != confirmed {
+                broken.push(verify.FailureId.invariant("sensors", .Custom("unsafe forget")))
+                return
+            }
+            if confirmed { return }
+            if h.steps[i] == .Loss { lost = true }
+            if h.steps[i] == .Move || h.steps[i] == .TapCancel { lost = false }
+            if app.sensor_view() is .Some(after) && after.page != before.page { opened = now }
+        }
+    }
+}
+
+test "forget needs settled focus and navigation after lost input" {
+    let graph = verify.spec<SensorModel, SensorHistory, SensorStep>(SensorModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 156
+    let bad = verify.spec<SensorModel, SensorHistory, SensorStep>(SensorModel { drop_loss: true }).try_explore(.{})
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = bad.verdict
+    assert id.kind == .Custom("unsafe forget")
+    assert steps.len() == 2 && steps[0] == .Loss && steps[1] == .Act
+}

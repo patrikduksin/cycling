@@ -1,0 +1,109 @@
+namespace sim
+
+priv const CONFIG_SIZE: u64 = 8192
+priv const CONFIG_SECTOR: u32 = 4096
+priv const CONFIG_PAGE: u64 = 512
+priv const CONFIG_BODY: u64 = 324
+priv const CONFIG_COMMIT_OFFSET: u32 = 20
+priv const CONFIG_COMMIT_WORD: u32 = 0x434f4d54
+
+@derive(Copy, Eq, Show)
+priv enum Cut { Erase, Body, Commit, Ack }
+
+priv service Config {
+    fn load(bytes: [u8]) -> bool
+    fn dump() -> Vec<u8>
+    fn arm(cut: Cut)
+    fn fired() -> bool
+}
+
+priv struct Flash {
+    bytes: Vec<u8> = Vec.filled(CONFIG_SIZE, 255u8),
+    armed: Option<Cut> = .None,
+    fired: bool = false,
+}
+
+priv fn all_erased(bytes: [u8]) -> bool { std.slice.all(bytes, { b => b == 255 }) }
+
+priv layer ConfigFlash: vana.preferences.Reader, vana.preferences.Writer, Config {
+    let state: std.sync.Mutex<Flash> = std.sync.Mutex.new(Flash {})
+
+    fn load(bytes: [u8]) -> bool {
+        if bytes.len() != CONFIG_SIZE { return false }
+        state.with { mut flash =>
+            for i in 0..CONFIG_SIZE { flash.bytes[i] = bytes[i] }
+        }
+        true
+    }
+
+    fn dump() -> Vec<u8> { state.with { mut flash => flash.bytes.clone() } }
+
+    fn arm(cut: Cut) {
+        state.with { mut flash =>
+            flash.armed = .Some(cut)
+            flash.fired = false
+        }
+    }
+
+    fn fired() -> bool { state.with { mut flash => flash.fired } }
+
+    fn read(offset: u32, mut out: [u8]) fails { vana.preferences.Error } {
+        if offset.to_u64() >= CONFIG_SIZE || offset % 512 != 0 || out.len() != CONFIG_PAGE {
+            fail .Read
+        }
+        let base = offset.to_u64()
+        state.with { mut flash =>
+            for i in 0..CONFIG_PAGE { out[i] = flash.bytes[base + i] }
+        }
+    }
+
+    fn erase(offset: u32) fails { vana.preferences.Error } {
+        if offset != 0 && offset != CONFIG_SECTOR { fail .Write }
+        let base = offset.to_u64()
+        let ok = state.with { mut flash =>
+            let cut = flash.armed == .Some(.Erase)
+            let count: u64 = if cut { CONFIG_SECTOR.to_u64() / 2 } else { CONFIG_SECTOR.to_u64() }
+            for i in 0..count { flash.bytes[base + i] = 255 }
+            if cut {
+                flash.armed = .None
+                flash.fired = true
+                return false
+            }
+            true
+        }
+        if !ok { fail .Write }
+    }
+
+    fn program(offset: u32, bytes: [u8]) fails { vana.preferences.Error } {
+        let is_commit = bytes.len() == 4
+        if is_commit {
+            if offset.to_u64() >= CONFIG_SIZE || offset % CONFIG_SECTOR != CONFIG_COMMIT_OFFSET
+                || std.bytes.load_u32_le(bytes, 0) != CONFIG_COMMIT_WORD {
+                fail .Write
+            }
+        } else if (offset != 0 && offset != CONFIG_SECTOR) || bytes.len() != CONFIG_BODY
+            || !all_erased(bytes[20..24]) {
+            fail .Write
+        }
+        let base = offset.to_u64()
+        let ok = state.with { mut flash =>
+            let cut: Option<Cut> = if is_commit {
+                let fresh = all_erased(flash.bytes.view_of()[base..base + 4])
+                if fresh && (flash.armed == .Some(.Commit) || flash.armed == .Some(.Ack)) {
+                    flash.armed
+                } else { .None }
+            } else if flash.armed == .Some(.Body) { .Some(.Body) } else { .None }
+            let count = if cut == .Some(.Body) || cut == .Some(.Commit) {
+                bytes.len() / 2
+            } else { bytes.len() }
+            for i in 0..count { flash.bytes[base + i] &= bytes[i] }
+            if cut.is_some() {
+                flash.armed = .None
+                flash.fired = true
+                return false
+            }
+            true
+        }
+        if !ok { fail .Write }
+    }
+}

@@ -36,6 +36,8 @@ pub struct Http {
     priv pending: Option<std.Box<Index>> = .None,
     priv listed: Option<u32> = .None,
     priv clearing: bool = false,
+    priv traces: Option<std.Box<TraceIndex>> = .None,
+    priv source: TraceSource = .Off,
 }
 
 pub fn Http.new(session: Session, token: str, access_point: bool) -> Http {
@@ -64,7 +66,7 @@ pub fn Sync.unsynced(s: Sync) -> bool {
 
 pub fn Http.unsynced(h: Http) -> bool { h.closed || !saved_ram(h.session) }
 
-priv enum Phase { Head(u64), Body(u32, Upload), Respond, Page(u64) }
+priv enum Phase { Head(u64), Body(u32, Upload), Respond, Page(u64), Traces(TraceJob) }
 
 priv struct Peer {
     phase: Phase = .Head(0),
@@ -88,10 +90,13 @@ priv enum HttpProgress { More, Sent, Failed }
 @inline(never)
 pub fn Http.poll(mut h: Http, now: u64, info: Snapshot, product: vana.fit.Product,
                  control: Control -> (u16, str), clear: ClearOp -> Clear) -> HttpEvent
-    needs { Tcp, vana.fit.Source, Plans } {
+    needs { Tcp, vana.fit.Source, Plans, vana.card.Blocks } {
     if h.closed { return .{ close: true } }
     let boxed = h.peer.take() ?? {
-        if !Tcp.accept() { return .{} }
+        if !Tcp.accept() {
+            if !busy(h.session) && !h.clearing { index_traces(mut h) }
+            return .{}
+        }
         accepted(now)
     }
     let event = HttpEvent {}
@@ -119,23 +124,26 @@ pub fn Http.poll(mut h: Http, now: u64, info: Snapshot, product: vana.fit.Produc
 @inline(never)
 priv fn Http.pump(mut h: Http, mut p: Peer, now: u64, info: Snapshot, product: vana.fit.Product,
                   control: Control -> (u16, str), clear: ClearOp -> Clear, mut event: HttpEvent) -> HttpProgress
-    needs { Tcp, vana.fit.Source, Plans } {
+    needs { Tcp, vana.fit.Source, Plans, vana.card.Blocks } {
     if now >= p.deadline { return .Failed }
     if p.phase is .Head(_) || p.phase is .Body(_, _) {
         return receive_http(mut h, mut p, now, info, product, clear, mut event)
     }
-    if p.out.used.get() == 0 && p.work.is_some() {
+    if p.out.used.get() == 0 && p.phase is .Traces(_) {
+        if !serve_traces(mut h, mut p, now) { return .Failed }
+    } else if p.out.used.get() == 0 && p.work.is_some() {
         let session = h.session
         if p.work is .Some(.Fit(file)) {
             p.out.ride = file.view_of()[0].ride
             p.out.fallback = file.view_of()[0].fallback
         }
+        let activities = p.work is .Some(.List(_))
         let ok = send_step(p.out, mut p.work, mut session, product, control, mut h.pending, now)
         if !ok { return .Failed }
         // The encoder has only handed the trailer to our queue. Publish the
         // new receipt after the last byte crosses TCP, never on a short write.
         if session.delivery != h.session.delivery { p.delivery = .Some(session.delivery) }
-        if p.work is .Some(.Body(_, _)) { p.listing = true }
+        if activities && p.work is .Some(.Body(_, _)) { p.listing = true }
     }
     p.drain(now)
 }
@@ -169,7 +177,7 @@ priv fn Peer.drain(mut p: Peer, now: u64) -> HttpProgress needs { Tcp } {
         p.phase = .Page(next)
         return .More
     }
-    if p.work.is_some() { .More } else { .Sent }
+    if p.work.is_some() || p.phase is .Traces(_) { .More } else { .Sent }
 }
 
 priv fn send_step(out: HttpOutput, mut work: Option<Work>, mut session: Session, product: vana.fit.Product,

@@ -32,6 +32,12 @@ priv fn receive_http(mut h: Http, mut p: Peer, now: u64, info: Snapshot, product
                     (method == .Put && req.path == "/api/wifi")) {
                     let upload = begin_upload(method, req.path, req.content_length, false, busy(h.session) || h.clearing)
                     Peer.feed(mut p, move upload, req.content_length, stop + 4, end)
+                } else if req.path.starts_with("/api/") && method != .Options
+                    && !(method == .Get && req.path == "/api/status") && (busy(h.session) || h.clearing) {
+                    p.work = .Some(.Text(503, r#"{"error":"ride"}"#))
+                } else if req.path == "/api/traces" || req.path.starts_with("/api/traces/") {
+                    if method == .Get { p.phase = .Traces(trace_request(req)) }
+                    else { p.work = .Some(.Text(405, "")) }
                 } else {
                     p.work = .Some(h.dispatch(req, info, product, clear, mut p.close))
                     event.clock = h.session.take_clock()
@@ -104,13 +110,7 @@ priv fn Http.dispatch(mut h: Http, req: InboundHead, info: Snapshot, product: va
         let state: Option<str> = if h.clearing { .Some(h.outcome(clear(.Status))) } else { .None }
         return .Text(200, status_json(h.session, product, info, mode, move state, h.pending.is_some()))
     }
-    if path.starts_with("/api/") && method != .Options && (busy(h.session) || h.clearing) {
-        return .Text(503, r#"{"error":"ride"}"#)
-    }
     if wifi_path(path) { return wifi_request(method, path) }
-    if path == "/api/traces" || path.starts_with("/api/traces/") {
-        return .Text(if method == .Get { 503 } else { 405 }, "")
-    }
     if method == .Post && path == "/api/close" {
         close = true
         return .Text(204, "")

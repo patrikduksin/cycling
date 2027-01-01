@@ -32,7 +32,7 @@ priv fn push_http(out: HttpOutput, bytes: [u8]) -> bool {
     true
 }
 
-priv fn HttpOutput.append(out: HttpOutput, bytes: [u8]) -> bool {
+priv fn http_append(out: HttpOutput, bytes: [u8]) -> bool {
     let .Some(left) = out.remaining.get() else { return false }
     if bytes.len() > left { return false }
     out.remaining.set(.Some(left - bytes.len()))
@@ -51,18 +51,26 @@ priv fn http_response(status: u16, size: u64) -> str {
     "HTTP/1.1 $status ${http_reason(status)}\r\nConnection: close\r\nContent-Length: $size\r\n"
 }
 
-priv fn HttpOutput.begin(out: HttpOutput, status: u16, size: u64, fit: bool, retry: bool = false) -> bool {
+@derive(Copy)
+priv enum HttpContent { Json, Fit, Trace(u64), Retry(u64), PastEnd(u64) }
+
+priv fn http_begin(out: HttpOutput, status: u16, size: u64, content: HttpContent) -> bool {
     if out.remaining.get().is_some() { return false }
     out.remaining.set(.Some(size))
     let head = http_response(status, size)
     head.push("Cache-Control: no-store\r\n")
-    if fit {
-        out.fit.set(true)
-        head.push("Content-Type: application/vnd.ant.fit\r\nContent-Disposition: attachment; filename=\"${filename(out)}\"\r\n")
-        if out.receipt.get() is .Some(n) { head.push("X-Receipt: $n\r\n") }
-    } else {
-        head.push("Content-Type: application/json\r\n")
-        if retry { head.push("Retry-After: 60\r\n") }
+    match content {
+        .Trace(total) => head.push("Content-Type: application/octet-stream\r\nX-Trace-Size: $total\r\n"),
+        .Fit => {
+            out.fit.set(true)
+            head.push("Content-Type: application/vnd.ant.fit\r\nContent-Disposition: attachment; filename=\"${filename(out)}\"\r\n")
+            if out.receipt.get() is .Some(n) { head.push("X-Receipt: $n\r\n") }
+        },
+        .Json | .Retry(_) | .PastEnd(_) => {
+            head.push("Content-Type: application/json\r\n")
+            if content is .Retry(seconds) { head.push("Retry-After: $seconds\r\n") }
+            if content is .PastEnd(total) { head.push("X-Trace-Size: $total\r\n") }
+        },
     }
     head.push("\r\n")
     push_http(out, head)
@@ -84,19 +92,19 @@ priv fn send_index(out: HttpOutput, body: bool, fresh: bool, token: std.Redacted
 priv layer HttpResponse(out: HttpOutput): Reply, Transfer, vana.fit.Sink, vana.fit.Source needs { vana.fit.Source } {
     fn prepare(receipt: Option<u32>) -> bool { out.receipt.set(receipt); true }
     fn finish() -> bool { out.remaining.get() == .Some(0) }
-    fn list(size: u64) -> bool { out.begin(200, size, false) }
-    fn part(bytes: [u8]) -> bool { out.append(bytes) }
+    fn list(size: u64) -> bool { http_begin(out, 200, size, .Json) }
+    fn part(bytes: [u8]) -> bool { http_append(out, bytes) }
     fn plain(status: u16, body: str) -> bool {
         let retry = status == 503 && body == r#"{"error":"ride"}"#
-        out.begin(status, body.len(), false, retry) && out.append(body)
+        http_begin(out, status, body.len(), if retry { .Retry(60) } else { .Json }) && http_append(out, body)
     }
     fn write(bytes: [u8]) fails { vana.fit.Error } {
         if out.remaining.get().is_none() {
             if bytes.len() != 14 || bytes[0] != 14 { fail .Write }
             let size = std.bytes.load_u32_le(bytes, 4).to_u64() + 16
-            if !out.begin(200, size, true) { fail .Write }
+            if !http_begin(out, 200, size, .Fit) { fail .Write }
         }
-        if !out.append(bytes) { fail .Write }
+        if !http_append(out, bytes) { fail .Write }
     }
     // Date the attachment from the encoder's sizing pass without a third scan.
     fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {

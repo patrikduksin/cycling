@@ -50,7 +50,7 @@ impl verify.Model<Attempt, Step> for HttpModel {
             .StaleHeader => "$SET_TIME HTTP/1.1\r\nCookie: vana=$TEST_KEY\r\nX-Session: old\r\n\r\n",
         }
         let limits = LinkLimits { read: request.len() - 1, write: 0, stall: true }
-        provide { Journal, NoPlans, Browser(request, limits) } {
+        provide { Journal, CourseCard(.Absent), NoPlans, Browser(request, limits) } {
             let assert .Ok(session) = try Session.latest(.Bulk, 0, 7)
             let h = Http.new(session, TEST_KEY, false)
             let first = browser_poll(mut h, 0, no_clear)

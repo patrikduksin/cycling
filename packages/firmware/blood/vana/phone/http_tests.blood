@@ -60,12 +60,12 @@ priv fn radio_control(op: Control) -> (u16, str) {
 priv fn no_clear(_op: ClearOp) -> Clear { assert false; .State }
 
 priv fn browser_poll(mut h: Http, now: u64, clear: ClearOp -> Clear) -> HttpEvent
-    needs { vana.fit.Source, Plans, Tcp } {
+    needs { vana.fit.Source, vana.card.Blocks, Plans, Tcp } {
     h.poll(now, .{ used: 15, capacity: 90 }, .{ name: "VANA C606", fit_id: 606 }, radio_control, clear)
 }
 
 priv fn exchange(mut h: Http, input: [u8], limits: LinkLimits, clear: ClearOp -> Clear) -> (Vec<u8>, HttpEvent)
-    needs { vana.fit.Source, Plans } {
+    needs { vana.fit.Source, vana.card.Blocks, Plans } {
     provide { Browser(input, limits) } {
         let seen = HttpEvent {}
         for i in 0..4000 {
@@ -84,12 +84,12 @@ priv fn exchange(mut h: Http, input: [u8], limits: LinkLimits, clear: ClearOp ->
     }
 }
 
-priv fn visit(mut h: Http, input: [u8], limits: LinkLimits = .{}) -> Vec<u8> needs { vana.fit.Source, Plans } {
+priv fn visit(mut h: Http, input: [u8], limits: LinkLimits = .{}) -> Vec<u8> needs { vana.fit.Source, vana.card.Blocks, Plans } {
     exchange(mut h, input, limits, no_clear).0
 }
 
 test "browser sees a gzip page without a session and receives a cookie only for the fresh URL" {
-    provide { Journal, NoPlans } {
+    provide { Journal, CourseCard(.Absent), NoPlans } {
         let h = Http.new(Session.latest(.Internal, 15, 7)?, TEST_KEY, true)
         let page = visit(mut h, "GET / HTTP/1.1\r\n\r\n", .{ read: 1, write: 11, pause: true })
         let n = std.bytes.find(page, 0, page.len(), b"\r\n\r\n")
@@ -109,7 +109,7 @@ test "browser sees a gzip page without a session and receives a cookie only for 
 }
 
 test "browser auth checks every API method, supersedes old cookies and cannot forget a paired phone" {
-    provide { Journal, NoPlans } {
+    provide { Journal, CourseCard(.Absent), NoPlans } {
         let h = Http.new(Session.latest(.Internal, 15, 7)?, TEST_KEY, false)
         for line in ["GET /api/status", "POST /api/close", "OPTIONS /api/status", "DELETE /api/activities", GET, POST] {
             let r = visit(mut h, "$line$HEADERS")
@@ -135,7 +135,7 @@ test "browser auth checks every API method, supersedes old cookies and cannot fo
 }
 
 test "HTTP head limits and duplicate lengths agree with the network transport" {
-    provide { Journal, NoPlans } {
+    provide { Journal, CourseCard(.Absent), NoPlans } {
         let h = Http.new(Session.latest(.Bulk, 0, 7)?, TEST_KEY, false)
         let long = ""
         for _ in 0..97 { long.push("x") }
@@ -168,7 +168,7 @@ test "HTTP head limits and duplicate lengths agree with the network transport" {
 }
 
 test "short writes retain exact FIT bytes and a dropped trailer cannot authorize an acknowledgement" {
-    provide { Journal, NoPlans, Phone(.None) } {
+    provide { Journal, CourseCard(.Absent), NoPlans, Phone(.None) } {
         let s = Session.latest(.Internal, 15, 7)?
         let h = Http.new(s, TEST_KEY, true)
         assert h.unsynced() && Sync.new().unsynced()
@@ -223,7 +223,7 @@ test "only complete authenticated GPX and workout requests change the card" {
 }
 
 test "a listed RAM clear asks the rider and reports the outcome once before relisting" {
-    provide { Journal, NoPlans } {
+    provide { Journal, CourseCard(.Absent), NoPlans } {
         let s = Session.latest(.Internal, 15, 7)?
         let h = Http.new(s, TEST_KEY, true)
         let delete = "DELETE /api/activities$AUTH"
@@ -264,7 +264,7 @@ test "a peer stalled mid-upload times out and cannot complete on a new socket" {
 }
 
 test "HTTP library lookup and indexing keep four-slot polls even under TCP backpressure" {
-    provide { HourRides, NoPlans } {
+    provide { HourRides, CourseCard(.Absent), NoPlans } {
         let choice = Selection.Library(HOUR_NOR_SLOTS, HOUR_NOR_SLOTS)
         let h = Http.new(choice.open(HOUR_CARD_SLOTS, 7)?, TEST_KEY, false)
         let lines = ["$LIST$AUTH", "GET /api/activities/b0-1.fit$AUTH"]

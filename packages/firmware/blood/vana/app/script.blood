@@ -87,7 +87,7 @@ pub fn event(text: str) -> Option<Event> {
 }
 
 pub fn page_name(page: Page) -> str {
-    match page { .Main => "main", .Detail => "detail", .Course => "course", .Workout => "workout" }
+    match page { .Main => "main", .Detail => "detail", .Climb => "climb", .Course => "course", .Workout => "workout" }
 }
 
 pub fn phase_name(phase: vana.ride.Phase) -> str {

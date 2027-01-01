@@ -55,6 +55,7 @@ pub struct App {
     priv pressure: Option<(u64, vana.sensors.Pressure)> = .None,
     priv ambient: Option<(u64, u16)> = .None,
     priv elevation: Elevation = Elevation {},
+    priv climbs: vana.climb.Climbs,
     priv clock: Option<Anchor> = .None,
     priv network_time: NetworkTime = .{},
     priv zone: vana.clock.Zone = .Chile,
@@ -90,7 +91,7 @@ pub fn App.empty(buttons: vana.companion.SwitchMap = vana.companion.C606_SWITCHE
     App {
         ride: vana.ride.Ride.new(), journal: Journal.empty(), sensors: vana.sensors.Sensors.new(), intent,
         switches: vana.companion.Switches.new(buttons), hold: vana.companion.HoldReboot.new(buttons.back),
-        course: vana.course.Course.new(), training: vana.workout.Workout.new(),
+        climbs: vana.climb.Climbs.new(), course: vana.course.Course.new(), training: vana.workout.Workout.new(),
     }
 }
 
@@ -310,8 +311,8 @@ priv fn sample_now(app: App, elevation: Elevation) -> vana.record.Sample {
         power_watts: app.power(),
     }
     if pressure_at(app, app.last_ms).is_some() {
-        point.altitude = elevation.altitude
-        point.gradient_tenths = elevation.gradient_tenths
+        point.altitude = elevation.metrics.recorded_altitude()
+        point.gradient_tenths = elevation.metrics.gradient_tenths
     }
     point.utc_ms = app.utc(app.last_ms)
     if app.motion() is .Measured(_, speed) { point.speed_mm_s = .Some(speed) }
@@ -334,12 +335,8 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     let next = app.ride.clone()
     let motion = app.motion()
     let mark = next.step(app.last_ms, action, motion, app.automatic, app.journal.writer.stop_sample())
-    let elevation = app.elevation
-    step_elevation(mut elevation, app.last_ms, pressure_at(app, app.last_ms), motion, phase == .Recording)
-    if mark == .Some(.Start) {
-        elevation.quarter_dm = .None
-        elevation.altitude = .None
-    }
+    let elevation = app.elevation.clone()
+    let climb = step_elevation(mut elevation, app, next.summary(), motion, mark)
     let result = record(mut app, mut next, mark, elevation) catch {
         error => {
             app.fault = .Some(error)
@@ -347,6 +344,8 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
         }
     }
     if mark.is_some() { app.fault = if app.journal.truncated { .Some(.Full) } else { .None } }
+    if mark == .Some(.Start) { app.climbs.reset() }
+    if climb is .Some(step) { app.climbs.add(step.ms, step.mm, step.altitude_dm) }
     app.elevation = elevation
     app.ride = next
     settle_choice(mut app, phase, mark, gesture)

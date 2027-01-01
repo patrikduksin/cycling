@@ -5,7 +5,7 @@ priv const PROFILE_LEN: u64 = 200
 priv const WINDOW: u64 = 11 // 200 m between the first and last points
 priv const VAM_LEN: u64 = 61
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct Summary {
     pub start_mm: u64,
     pub start_altitude_dm: i32,

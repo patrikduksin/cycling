@@ -3,7 +3,7 @@ namespace vana.climb
 @derive(Copy, Eq, Show)
 pub enum Steepness { Descent, Easy, Moderate, Steep, Hard, Severe }
 
-priv fn Steepness.of(tenths: i32) -> Steepness {
+pub fn Steepness.of(tenths: i32) -> Steepness {
     if tenths < -15 { .Descent }
     else if tenths < 30 { .Easy }
     else if tenths < 60 { .Moderate }

@@ -151,7 +151,7 @@ priv fn pick_ride(focus: bool, key: Pick, use_focus: bool) -> ChoiceState needs 
         let _ = app.pass(now + 60, .Button(.Move))?
     } else if app.training().status != .Empty { return .Wrong }
     if app.page() != .Main { return .Wrong }
-    for page in [Page.Detail, .Course, if today { Page.Workout } else { Page.Main }] {
+    for page in [Page.Detail, .Climb, .Course, if today { Page.Workout } else { Page.Main }] {
         let _ = app.pass(now + 70, .Button(.Move))?
         if app.page() != page { return .Wrong }
     }

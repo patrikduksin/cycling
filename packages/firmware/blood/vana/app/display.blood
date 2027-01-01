@@ -41,12 +41,12 @@ pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
         sign: if ride.phase == .Recording && (app.page() == .Main || app.page() == .Detail) {
             app.course.sign(app.last_ms)
         } else { .None },
-        extra_pages: app.course.loaded() || (app.training.loaded() && !skips_today(app)),
+        extra_pages: ride.phase == .Recording || app.course.loaded() || (app.training.loaded() && !skips_today(app)),
         light: app.light(),
     }
 }
 
-priv enum Content { Ride, Standby, Black, Course(vana.course.View), Workout(vana.workout.View), Sensors(vana.ui.SensorView) }
+priv enum Content { Ride, Climb, Standby, Black, Course(vana.course.View), Workout(vana.workout.View), Sensors(vana.ui.SensorView) }
 
 pub fn App.render(app: App, storage: vana.ui.Storage) needs { Display, vana.ui.Text } fails { PanelError } {
     let content: Content = match app.standby() {
@@ -55,16 +55,17 @@ pub fn App.render(app: App, storage: vana.ui.Storage) needs { Display, vana.ui.T
         .Awake => match app.sensor_view() {
             .Some(view) => .Sensors(view),
             .None => match app.page() {
+                .Climb => .Climb,
                 .Course => .Course(app.route()),
                 .Workout => .Workout(app.training()),
                 .Main | .Detail => .Ride,
             },
         },
     }
-    paint(app.screen(storage), content)?
+    paint(app, app.screen(storage), content)?
 }
 
-priv fn paint(screen: vana.ui.Screen, content: Content) needs { Display, vana.ui.Text } fails { PanelError } {
+priv fn paint(app: App, screen: vana.ui.Screen, content: Content) needs { Display, vana.ui.Text } fails { PanelError } {
     let pixels: [u16; 1920] = [0; 1920]
     let y: u32 = 0
     while y < vana.ui.HEIGHT {
@@ -72,6 +73,7 @@ priv fn paint(screen: vana.ui.Screen, content: Content) needs { Display, vana.ui
             match content {
                 .Standby => vana.ui.paint_standby(screen, y, mut pixels),
                 .Black => {},
+                .Climb => vana.ui.paint_climb(screen, app.metrics(), app.climbs, y, mut pixels),
                 .Course(route) => vana.ui.paint_course(screen, route, y, mut pixels),
                 .Workout(training) => vana.ui.paint_workout(screen, training, y, mut pixels),
                 .Sensors(view) => vana.ui.paint_sensors(view, screen.light, y, mut pixels),

@@ -1,7 +1,7 @@
 namespace vana.app
 
 @derive(Copy, Eq, Show)
-pub enum Page { Main, Detail, Course, Workout }
+pub enum Page { Main, Detail, Climb, Course, Workout }
 
 pub fn App.page(app: App) -> Page {
     match app.summary().phase { .Home | .Recording => app.page, _ => .Main }
@@ -21,8 +21,9 @@ priv fn next_page(mut app: App) {
     }
     app.page = match app.page {
         .Main => .Detail,
-        .Detail if app.course.loaded() => .Course,
-        .Detail | .Course if app.training.loaded() && !skips_today(app) => .Workout,
+        .Detail if app.summary().phase == .Recording => .Climb,
+        .Detail | .Climb if app.course.loaded() => .Course,
+        .Detail | .Climb | .Course if app.training.loaded() && !skips_today(app) => .Workout,
         _ => .Main,
     }
 }
@@ -50,6 +51,7 @@ pub fn App.training(app: App) -> vana.workout.View {
 // The Home focus becomes the rider's choice only once Start has been persisted.
 priv fn settle_choice(mut app: App, before: vana.ride.Phase, mark: Option<vana.ride.Mark>, gesture: Gesture) {
     if gesture == .Map { app.page = .Course }
+    if before == .Done && app.page == .Climb { app.page = .Main }
     let .Some(focus) = app.choice else { return }
     if mark == .Some(.Start) {
         let choice: vana.ui.Start = match gesture {

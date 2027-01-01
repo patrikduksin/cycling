@@ -17,51 +17,46 @@ pub fn App.sensor_command(app: App, now: u64) -> vana.console.Reply {
     .{ data: "$pressure $light" }
 }
 
-@derive(Copy)
 priv struct Elevation {
     priv last_ms: u64 = 0,
-    priv quarter_dm: Option<i32> = .None,
-    priv altitude: Option<u16> = .None,
-    priv base: Option<u32> = .None,
-    priv run_mm: u64 = 0,
-    priv gradient_tenths: Option<i16> = .None,
+    priv counted_ms: u64 = 0,
+    priv metrics: vana.climb.Metrics = vana.climb.Metrics.new(),
 }
 
-priv fn smooth_altitude(mut e: Elevation, raw_dm: i32) -> u16 {
-    let sum = if e.quarter_dm is .Some(old) { old + raw_dm - (old >> 2) } else { raw_dm * 4 }
-    e.quarter_dm = .Some(sum)
-    let fifths_m = ((sum >> 2) + 1) >> 1
-    std.num.clamp(fifths_m + 2500, 0, 65534).to_u16()
-}
+@derive(Copy)
+priv struct ClimbStep { priv ms: u64, priv mm: u64, priv altitude_dm: Option<i32> }
 
-priv const PRESSURE_SCALE_HEIGHT_MM: i64 = 8_434_000
+pub fn App.metrics(app: App) -> vana.climb.Metrics { app.elevation.metrics }
+pub fn App.climbing(app: App) -> Option<vana.climb.Summary> { app.climbs.climbing() }
+pub fn App.last_climb(app: App) -> Option<vana.climb.Summary> { app.climbs.last_climb() }
+pub fn App.vam_m_h(app: App) -> Option<u32> { app.climbs.vam_m_h() }
 
-priv fn step_elevation(mut e: Elevation, now: u64, pressure: Option<vana.sensors.Pressure>,
-                       motion: vana.ride.Motion, recording: bool) {
-    let elapsed = now.saturating_sub(e.last_ms)
-    if elapsed < 1000 { return }
+/// Grade is live outside a ride. Credit only recording time to the profile,
+/// with one smoothed altitude per odometer step and no extrapolation past 3 s.
+@budget(max_heap_allocs: 0)
+priv fn step_elevation(mut e: Elevation, app: App, next: vana.ride.Summary,
+                       motion: vana.ride.Motion, mark: Option<vana.ride.Mark>) -> Option<ClimbStep> {
+    if mark == .Some(.Start) {
+        e.counted_ms = 0
+        e.metrics.reset()
+    }
+    let now = app.last_ms
+    let elapsed = std.num.min(now.saturating_sub(e.last_ms), 3000)
+    if elapsed < 1000 {
+        e.metrics.update_power(now, app.power())
+        return .None
+    }
     e.last_ms = now
-    e.altitude = .None
-    if recording && pressure is .Some(p) {
-        let altitude = smooth_altitude(mut e, p.altitude_dm())
-        e.altitude = .Some(altitude)
+    let speed: Option<u32> = if motion is .Measured(_, v) { .Some(v) } else { .None }
+    let distance = vana.ride.distance_mm(speed ?? 0, elapsed)
+    let pressure = pressure_at(app, now)
+    e.metrics.update(now, pressure, speed, distance, app.power())
+    if app.summary().phase != .Recording {
+        let _ = e.metrics.record(.None)
+        return .None
     }
-
-    let (p, speed) = match (pressure, motion) {
-        (.Some(p), .Measured(_, speed)) if speed >= 1000 => (p.centi_pa, speed),
-        _ => {
-            e.base = .None
-            e.gradient_tenths = .None
-            return
-        },
-    }
-    if e.base is .Some(base) {
-        e.run_mm += speed.to_u64() * std.num.min(elapsed, 3000) / 1000
-        if e.run_mm < 30_000 { return }
-        let drop = base.to_i64() - p.to_i64()
-        let grade = drop * PRESSURE_SCALE_HEIGHT_MM * 1000 / base.to_i64() / e.run_mm.to_i64()
-        e.gradient_tenths = if grade >= -400 && grade <= 400 { .Some(grade.to_i16()) } else { .None }
-    }
-    e.base = .Some(p)
-    e.run_mm = 0
+    let ms = std.num.min(elapsed, next.active_ms.saturating_sub(e.counted_ms))
+    e.counted_ms = next.active_ms
+    if ms == 0 { return .None }
+    .Some(.{ ms, mm: distance * ms / elapsed, altitude_dm: e.metrics.record(pressure) })
 }

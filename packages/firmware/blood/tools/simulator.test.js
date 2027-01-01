@@ -9,6 +9,22 @@ function distanceAt(mmPerSecond, ...sampleIntervalsMs) {
   return sampleIntervalsMs.reduce((mm, ms) => mm + Math.floor(mmPerSecond * ms / 1000), 0)
 }
 
+test('pressure loss and a pause leave the climb intact until descent, a new ride clears it', async () => {
+  const rows = await replay('climb', '--ride', '--card', '@demo')
+  const [start, flat, hill, gap, pause, resume, descent, done, next] = rows
+  expect(start).toMatchObject({ page: 'climb', climb: null, altitude_dm: null })
+  expect(flat.labels.map(l => l.text)).toContain('ASCENT M')
+  expect(hill).toMatchObject({ page: 'climb', gradient_tenths: 80, power_3s_w: 284, climb: { gain_dm: 317 } })
+  expect(hill.labels.map(l => l.text)).toContain('HEIGHT M')
+  expect(gap.gradient_tenths).toBeNull()
+  expect(gap.climb.gain_dm).toBe(338)
+  expect(pause).toMatchObject({ phase: 'paused', climb: gap.climb })
+  expect(resume).toMatchObject({ page: 'climb', climb: gap.climb })
+  expect(descent).toMatchObject({ gradient_tenths: -120, climb: null, last_climb: { gain_dm: 338 } })
+  expect(done).toMatchObject({ phase: 'done', rides: 3 })
+  expect(next).toMatchObject({ phase: 'recording', page: 'main', ascent_dm: 0, climb: null, last_climb: null })
+})
+
 test('a blank first save and an output path leave the rider defaults alone', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'vana-defaults-'))
   try {

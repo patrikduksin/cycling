@@ -67,6 +67,13 @@ priv struct Snapshot {
     speed_mm_s: Option<u32>,
     heart_bpm: Option<u16>,
     power_w: Option<u16>,
+    power_3s_w: Option<u16>,
+    gradient_tenths: Option<i16>,
+    altitude_dm: Option<i32>,
+    ascent_dm: u32,
+    climb: Option<vana.climb.Summary>,
+    last_climb: Option<vana.climb.Summary>,
+    vam_m_h: Option<u32>,
     battery: vana.battery.Status,
     cadence_rpm: Option<u16>,
     slots: u32,
@@ -95,6 +102,7 @@ priv fn show(app: vana.app.App, m: Machine, now: u64, quiet: bool) -> Capture
     let crc = std.hash.crc32(frame.pixels)
     let course = app.route()
     let workout = app.training()
+    let metrics = app.metrics()
     let row = std.json.encode(Snapshot {
         at_ms: now, phase: vana.app.phase_name(ride.phase), active_ms: ride.active_ms, paused_ms: ride.paused_ms,
         page: vana.app.page_name(app.page()), backlight: app.brightness(),
@@ -111,6 +119,8 @@ priv fn show(app: vana.app.App, m: Machine, now: u64, quiet: bool) -> Capture
         battery: app.battery_status(now),
         slots: app.used(), rides: app.rides(), gaps: app.gaps(), fault,
         medium: if app.on_card() { "emmc" } else if app.on_internal() { "internal" } else { "ram" },
+        altitude_dm: metrics.altitude_dm, ascent_dm: metrics.ascent_dm, gradient_tenths: metrics.gradient_tenths,
+        power_3s_w: metrics.power_3s_watts, climb: app.climbing(), last_climb: app.last_climb(), vam_m_h: app.vam_m_h(),
         startup: app.startup(), internal: app.internal(), intent: app.intent(),
         rgb565_crc32: std.text.fmt_hex_u64(crc.to_u64(), 8), labels: frame.labels.clone(),
     })

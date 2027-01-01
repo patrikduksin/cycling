@@ -101,7 +101,7 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
 
 priv fn run_images(opts: Options, text: str, capacity: u32, intent: vana.intent.Status, nor: u32)
     needs { std.sys.Fs, std.sys.Stdio, vana.app.Internal, Nor }
-    fails { Bad, std.sys.IoError, std.Malformed, image.Error, vana.fit.Error, vana.app.PanelError, vana.app.MediaError } {
+    fails { Bad, std.sys.IoError, image.Error, vana.fit.Error, vana.app.PanelError, vana.app.MediaError } {
     provide { ConfigFlash, CardImage, vana.app.Protected(intent), vana.app.Ram(capacity), Interruptions, vana.app.Backed, Screen } {
         if opts.internal is .Some(path) && path != "@blank" {
             if !Nor.load(std.sys.Fs.read(path)?) { fail Bad { reason: "$path: expected 1048576 internal journal bytes" } }

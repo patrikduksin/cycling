@@ -78,7 +78,7 @@ test "a failed file load preserves the preview, and a ride refuses replacements 
 test "route and workout pages share controls and the recorder" {
     provide { CardImage, vana.app.Ram(32), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
         let app = vana.app.App.empty()
-        let _ = replay(mut app, "0 COURSE DEMO\n0 WORKOUT THRESHOLD\n0 ACT\n0 POWER 200\n100 BACK\n100 SHOW\n200 MOVE\n300 MOVE\n400 MOVE\n400 NMEA $$GNRMC,123519.00,A,0000.054,N,00000.000,E,022.4,084.4,230394,,,A*4F\n500 SHOW\n")?
+        let _ = replay(mut app, "0 COURSE DEMO\n0 WORKOUT THRESHOLD\n0 ACT\n0 POWER 200\n100 BACK\n100 SHOW\n200 MOVE\n300 MOVE\n350 MOVE\n400 MOVE\n400 NMEA $$GNRMC,123519.00,A,0000.054,N,00000.000,E,022.4,084.4,230394,,,A*4F\n500 SHOW\n")?
         assert app.page() == .Course
         let route = app.route()
         assert route.progress_m == 100 && route.cue == .Right && route.target_m == 100

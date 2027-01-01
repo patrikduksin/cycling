@@ -40,7 +40,7 @@ test "saving a theme preserves every other byte of the Rust envelope and variabl
 }
 
 @derive(Copy, Eq, Hash, Show)
-priv enum Fault { Clean, Cancel, Torn, Lost, Mismatch, Read, Silent }
+priv enum Fault { Clean, Cancel, Torn, Prefix(u64), Lost, Mismatch, Read, Silent }
 
 priv struct Medium {
     bytes: Vec<u8> = Vec.filled(8192, 255u8),
@@ -62,13 +62,17 @@ priv fn mutation(mut m: Medium, offset: u32, bytes: [u8]) -> bool {
     if fault == .Cancel { return false }
     let erase = bytes.is_empty()
     let length = if erase { 4096 } else { bytes.len() }
-    let cut = fault == .Torn || fault == .Silent
-    let n = if cut { length / 2 } else { length }
+    let n = match fault {
+        .Torn | .Silent => length / 2,
+        .Prefix(count) => count,
+        _ => length,
+    }
+    assert n <= length
     for i in 0..n {
         let at = offset.to_u64() + i
         if erase { m.bytes[at] = 255 } else { m.bytes[at] &= bytes[i] }
     }
-    fault != .Lost && fault != .Torn
+    fault != .Lost && fault != .Torn && !(fault is .Prefix(_))
 }
 
 priv layer Nor: Reader, Writer, Probe {

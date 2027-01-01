@@ -6,7 +6,7 @@ priv fn occupied(device: Device) -> bool {
 
 @inline(never)
 priv fn flush_settings(mut device: Device, now: u64) needs { vana.preferences.Reader, vana.preferences.Writer } {
-    if device.app.autosave(mut device.settings, now) is .Some(result) {
+    if device.app.autosave(mut device.settings, device.link, now) is .Some(result) {
         if result == .Saved { device.settings_from = .Current }
         device.last_save = .Some(result)
     }
@@ -16,7 +16,7 @@ priv fn save_settings(mut device: Device) -> vana.console.Reply
     needs { Board, vana.preferences.Reader, vana.preferences.Writer } {
     if Board.config_writable() != 1 { return .{ status: "READONLY", data: "settings require slot A" } }
     if occupied(device) || !device.app.can_save() { return .{ status: "BUSY", data: "settings locked" } }
-    let result = device.app.save(mut device.settings)
+    let result = device.app.save(mut device.settings, device.link)
     device.last_save = .Some(result)
     if result == .Saved { device.settings_from = .Current }
     let status = match result {

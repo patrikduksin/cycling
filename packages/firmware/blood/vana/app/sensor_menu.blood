@@ -1,0 +1,164 @@
+namespace vana.app
+
+priv struct SensorMenu {
+    view: Option<vana.ui.SensorView> = .None,
+    selected: Option<vana.companion.Peer> = .None,
+    pending: Option<vana.ui.SensorHit> = .None,
+}
+
+pub fn App.sensor_view(app: App) -> Option<vana.ui.SensorView> { app.menu.view }
+
+priv fn sensor_button(mut menu: SensorMenu, action: vana.ride.Action) {
+    let .Some(view) = menu.view else { return }
+    menu.pending = match action {
+        .Back => .Some(.Back),
+        .Move => .Some(.Move),
+        .Act if view.focus < vana.ui.sensor_choices(view) => .Some(.Select(view.focus)),
+        _ => .None,
+    }
+}
+
+priv fn sensor_tap(mut menu: SensorMenu, x: u16, y: u16, end_x: u16, end_y: u16) {
+    let .Some(view) = menu.view else { return }
+    let hit = vana.ui.sensor_hit(view, x.to_u32(), y.to_u32())
+    if hit == vana.ui.sensor_hit(view, end_x.to_u32(), end_y.to_u32()) { menu.pending = hit }
+}
+
+priv fn sensor_kind(device_type: u8) -> vana.ui.SensorKind {
+    match device_type {
+        11 => .Power, 120 => .Heart, 121 => .Combined, 122 => .Cadence, 123 => .Speed, _ => .Other,
+    }
+}
+
+priv fn saved_by_rank(saved: vana.companion.Saved, index: u8) -> Option<vana.companion.Peer> {
+    for slot in 0..10 {
+        if saved.rank(slot) == .Some(index) { return saved.get(slot) }
+    }
+    .None
+}
+
+priv fn sensor_row(link: vana.companion.Link, peer: vana.companion.Peer, nearby: bool, now: u64) -> vana.ui.SensorRow {
+    let saved = link.saved()
+    let row = vana.ui.SensorRow {
+        kind: sensor_kind(peer.device_type), number: peer.number,
+        active: saved.active(peer.device_type) == .Some(peer), connected: link.connected(peer),
+    }
+    for i in 0..10 {
+        let other = if nearby { link.candidate(i, now) } else { saved.get(i) }
+        if other is .Some(p) && p != peer && p.number == peer.number && sensor_kind(p.device_type) == row.kind {
+            row.transmission = .Some(peer.transmission)
+            break
+        }
+    }
+    row
+}
+
+priv fn refresh_menu(mut view: vana.ui.SensorView, selected: Option<vana.companion.Peer>, link: vana.companion.Link, now: u64) {
+    if view.page == .Detail || view.page == .Forget {
+        if selected is .Some(peer) { view.rows[0] = sensor_row(link, peer, false, now) }
+        return
+    }
+    let nearby = view.page == .Searching || view.page == .Ready
+    if nearby {
+        view.page = match link.pairing(now) {
+            .Ready => .Ready, .Searching => .Searching, .Failed | .Idle => .Failed,
+        }
+    }
+    if view.page == .Failed {
+        view = .{ page: .Failed }
+        return
+    }
+    let saved = link.saved()
+    view.count = if nearby { 0 } else { saved.count().to_u8() }
+    if nearby {
+        while view.count < 10 && link.candidate(view.count.to_u64(), now).is_some() { view.count += 1 }
+    }
+    if view.focus >= vana.ui.sensor_choices(view) { view.focus = 0 }
+    let first = view.focus / 4 * 4
+    for slot in 0..4 {
+        let index = first + slot.to_u8()
+        let entry = if nearby { link.candidate(index.to_u64(), now) } else { saved_by_rank(saved, index) }
+        view.rows[slot] = match entry {
+            .Some(peer) => sensor_row(link, peer, nearby, now),
+            .None => vana.ui.SensorRow {},
+        }
+    }
+}
+
+priv fn select_sensor(mut view: vana.ui.SensorView, mut selected: Option<vana.companion.Peer>,
+                      mut link: vana.companion.Link, index: u8, now: u64) {
+    if index >= vana.ui.sensor_choices(view) { return }
+    match view.page {
+        .Saved if index == view.count => {
+            view = .{ page: if link.start_pairing(now) { .Searching } else { .Failed } }
+        },
+        .Saved => {
+            selected = saved_by_rank(link.saved(), index)
+            if selected.is_some() { view = .{ page: .Detail } }
+        },
+        .Searching | .Ready => {
+            if link.pair(index.to_u64(), now) { view = .{} }
+        },
+        .Detail if index == 1 => view = .{ page: .Forget },
+        .Forget if index == 0 => view = .{ page: .Detail },
+        .Detail | .Forget => {
+            if selected is .Some(peer) {
+                if view.page == .Detail { let _ = link.prefer(peer, now) }
+                else { let _ = link.forget(peer, now) }
+            }
+            selected = .None
+            view = .{}
+        },
+        .Failed => {},
+    }
+}
+
+/// Consume the gesture against the rows actually shown. A result arriving
+/// during a press must never turn a blank row into a pairing request.
+pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64) -> bool {
+    let before = app.menu.view
+    if app.take_sensor_request() { app.menu.view = .Some(.{}) }
+    let .Some(view) = app.menu.view else { return false }
+    if app.standby() != .Awake {
+        link.cancel_pairing()
+        app.menu = .{}
+        return true
+    }
+    match std.mem.replace(mut app.menu.pending, .None) {
+        .Some(.Back) => {
+            if view.page == .Saved {
+                app.menu = .{}
+                return true
+            }
+            if view.page == .Forget { view = .{ page: .Detail } }
+            else {
+                link.cancel_pairing()
+                app.menu.selected = .None
+                view = .{}
+            }
+        },
+        .Some(.Move) => {
+            let count = vana.ui.sensor_choices(view)
+            if count > 0 { view.focus = (view.focus + 1) % count }
+        },
+        .Some(.Select(index)) => {
+            let old = link.saved()
+            select_sensor(mut view, mut app.menu.selected, mut link, index, now)
+            app.reconcile(mut link)
+            let current = link.saved()
+            if old != current {
+                if old.active(121) != current.active(121) || old.active(123) != current.active(123) {
+                    app.sensors.reset_calibration()
+                }
+                app.deferred.peers = true
+                app.deferred.changed = .Some(now)
+            }
+        },
+        .None => {},
+    }
+    refresh_menu(mut view, app.menu.selected, link, now)
+    app.menu.view = .Some(view)
+    let changed = app.menu.view != before
+    if changed && app.controls.touch.held() { app.controls.touch.cancelled = true }
+    changed
+}

@@ -30,7 +30,11 @@ pub fn App.options(app: App) -> Options {
     }
 }
 
-pub fn App.edited(app: App) -> bool { app.edits != vana.preferences.Changes {} }
+pub fn App.edited(app: App) -> bool { app.deferred.peers || app.edits != vana.preferences.Changes {} }
+
+priv fn edited_peers(app: App, link: vana.companion.Link) -> Option<vana.companion.Saved> {
+    if app.deferred.peers { .Some(link.saved()) } else { .None }
+}
 
 pub fn App.can_save(app: App) -> bool {
     let phase = app.summary().phase
@@ -38,10 +42,10 @@ pub fn App.can_save(app: App) -> bool {
         && !app.journal.blocked() && app.standby() == .Awake
 }
 
-pub fn App.save(mut app: App, mut journal: vana.preferences.Journal) -> vana.preferences.Save
+pub fn App.save(mut app: App, mut journal: vana.preferences.Journal, link: vana.companion.Link) -> vana.preferences.Save
     needs { vana.preferences.Reader, vana.preferences.Writer } {
     if !app.can_save() { return .Refused }
-    let result = journal.save(app.edits)
+    let result = journal.save(app.edits, edited_peers(app, link))
     if result == .Saved || result == .Unchanged {
         app.edits = .{}
         app.deferred = .{}

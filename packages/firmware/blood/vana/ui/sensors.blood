@@ -1,12 +1,12 @@
 namespace vana.ui
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub enum SensorPage { Saved, Searching, Ready, Failed, Detail, Forget }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub enum SensorKind { Heart, Power, Speed, Cadence, Combined, Other }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub struct SensorRow {
     pub kind: SensorKind = .Other,
     pub number: u16 = 0,
@@ -32,7 +32,7 @@ priv const SENSOR_TOP: u32 = 52
 priv const SENSOR_STEP: u32 = 55
 priv const SENSOR_FOOT: u32 = SENSOR_TOP + 4 * SENSOR_STEP
 
-priv fn choices(v: SensorView) -> u8 {
+pub fn sensor_choices(v: SensorView) -> u8 {
     match v.page {
         .Saved => if v.count < 10 { v.count + 1 } else { 10 }
         .Searching | .Ready => v.count
@@ -46,14 +46,14 @@ priv fn sensor_index(v: SensorView, slot: u8) -> Option<u8> {
         return if slot >= 2 { .Some(slot - 2) } else { .None }
     }
     let index = v.focus / 4 * 4 + slot
-    if index < choices(v) { .Some(index) } else { .None }
+    if index < sensor_choices(v) { .Some(index) } else { .None }
 }
 
 pub fn sensor_hit(view: SensorView, x: u32, y: u32) -> Option<SensorHit> {
     if x >= WIDTH || y >= HEIGHT || y < SENSOR_TOP { return .None }
     if y >= SENSOR_FOOT {
         if x < WIDTH / 2 { return .Some(.Back) }
-        return if choices(view) > 1 { .Some(.Move) } else { .None }
+        return if sensor_choices(view) > 1 { .Some(.Move) } else { .None }
     }
     let slot = ((y - SENSOR_TOP) / SENSOR_STEP).to_u8()
     let .Some(index) = sensor_index(view, slot) else { return .None }
@@ -107,8 +107,8 @@ pub fn paint_sensors(view: SensorView, light: bool, y: u32, mut pixels: [u16]) n
     let detail = view.page == .Detail || view.page == .Forget
     if detail {
         sensor_identity(view.rows[0], false, 69, theme, band, mut pixels)
-    } else if choices(view) > 4 {
-        let pages = fmt_ratio(view.focus.to_u64() / 4 + 1, (choices(view).to_u64() + 3) / 4)
+    } else if sensor_choices(view) > 4 {
+        let pages = fmt_ratio(view.focus.to_u64() / 4 + 1, (sensor_choices(view).to_u64() + 3) / 4)
         draw_buf(band, mut pixels, .Label, 173, 16, 55, .Right, theme.sub, pages)
     }
     if view.page == .Saved && view.count == 10 {
@@ -142,7 +142,7 @@ pub fn paint_sensors(view: SensorView, light: bool, y: u32, mut pixels: [u16]) n
     fill_rect(band, mut pixels, 10, SENSOR_FOOT + 3, 230, SENSOR_FOOT + 4, theme.rule)
     draw_chevron_left(band, mut pixels, 18, 297, theme.sub)
     draw_text_raw(band, mut pixels, .Label, 32, 287, 80, .Left, theme.text, "Back")
-    if choices(view) > 1 {
+    if sensor_choices(view) > 1 {
         draw_text_raw(band, mut pixels, .Label, 120, 287, 108, .Right, theme.text, "Move")
     }
 }

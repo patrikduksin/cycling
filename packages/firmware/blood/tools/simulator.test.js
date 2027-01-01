@@ -344,6 +344,23 @@ test('a learned wheel takes effect after the ride and still allows manual sizing
   expect(manual.options).toMatchObject({ wheel_mm: 2110, wheel_manual: true })
 })
 
+test('pairing uses the tapped transmission, reconnects at boot and forgets only on confirmation', async () => {
+  const rows = await replay('pairing', '--ride')
+  expect(rows.map(r => r.sensors?.page ?? null)).toEqual([
+    'Saved', 'Searching', 'Searching', 'Ready', 'Saved', 'Saved', 'Saved', 'Saved',
+    'Detail', 'Forget', 'Detail', 'Saved', 'Saved', 'Saved', null,
+  ])
+  expect(rows[2].sensors.rows.map(peer => [peer.kind, peer.number, peer.transmission]))
+    .toEqual([['Power', 7, 1], ['Power', 7, 2]])
+  expect(rows.filter(r => r.sensors?.rows[0]?.connected).map(r => r.power_w))
+    .toEqual([240, 240, 199, 199, 199, 199])
+  expect(rows[6].save).toBe('Saved')
+  expect(rows[11]).toMatchObject({ power_w: null, options: { edited: true } })
+  expect(rows[12].save).toBe('Saved')
+  expect(rows[13].sensors.count).toBe(0)
+  expect(rows.every(r => r.phase === 'home')).toBe(true)
+})
+
 test('a saved lap interval closes once, then applies the manual debounce', async () => {
   const rows = await replay('laps')
   expect(rows.map(r => [r.distance_mm, r.laps])).toEqual([

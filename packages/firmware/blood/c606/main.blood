@@ -52,7 +52,8 @@ priv fn drive(mut device: Device, now: u64, event: vana.app.Event)
             return
         }
     }
-    if before != device.app.summary().phase || power != device.app.standby()
+    if device.app.manage_sensors(mut device.link, now)
+        || before != device.app.summary().phase || power != device.app.standby()
         || event is .Button(_) || event is .Light(_) || sheet != device.app.sheet_view() {
         device.next_frame = 0
     }

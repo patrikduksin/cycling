@@ -43,16 +43,19 @@ pub fn App.screen(app: App, storage: vana.ui.Storage) -> vana.ui.Screen {
     }
 }
 
-priv enum Content { Ride, Standby, Black, Course(vana.course.View), Workout(vana.workout.View) }
+priv enum Content { Ride, Standby, Black, Course(vana.course.View), Workout(vana.workout.View), Sensors(vana.ui.SensorView) }
 
 pub fn App.render(app: App, storage: vana.ui.Storage) needs { Display, vana.ui.Text } fails { PanelError } {
     let content: Content = match app.standby() {
         .Black => .Black,
         .Sheet => .Standby,
-        .Awake => match app.page() {
-            .Course => .Course(app.route()),
-            .Workout => .Workout(app.training()),
-            .Main | .Detail => .Ride,
+        .Awake => match app.sensor_view() {
+            .Some(view) => .Sensors(view),
+            .None => match app.page() {
+                .Course => .Course(app.route()),
+                .Workout => .Workout(app.training()),
+                .Main | .Detail => .Ride,
+            },
         },
     }
     paint(app.screen(storage), content)?
@@ -68,6 +71,7 @@ priv fn paint(screen: vana.ui.Screen, content: Content) needs { Display, vana.ui
                 .Black => {},
                 .Course(route) => vana.ui.paint_course(screen, route, y, mut pixels),
                 .Workout(training) => vana.ui.paint_workout(screen, training, y, mut pixels),
+                .Sensors(view) => vana.ui.paint_sensors(view, screen.light, y, mut pixels),
                 .Ride => vana.ui.paint(screen, y, mut pixels),
             }
         }

@@ -126,7 +126,7 @@ fn rust_settings_round_trip() {
 
 fn replay(dir: &Path, input: Option<&Memory>, trace: &str) -> io::Result<Vec<u8>> {
     let mut command = Command::new(blood_sim());
-    command.arg("-");
+    command.args(["-", "--ride"]);
     if let Some(input) = input {
         let path = dir.join("input.bin");
         fs::write(&path, input.sectors.as_flattened())?;
@@ -208,4 +208,26 @@ fn settings_journal() {
     Store::new(&mut rust).save(changed).unwrap();
     check_saved(&mut blood, changed, 4);
     assert!(blood.sectors == rust.sectors, "alert settings differ");
+
+    // Both generations must match. The inactive sector still contains the
+    // selected meter even though the last save has removed it.
+    let trace = fs::read_to_string("../../firmware/blood/scenarios/pairing.trace").unwrap();
+    let mut blood = blood_save(None, &trace);
+    let mut rust = Memory::default();
+    let mut paired = PreferencesRecord::default();
+    let mut meter = AntSensor::new(POWER, 7).identity;
+    meter.transmission_type = 2;
+    paired.sensors.add(meter).unwrap();
+    Store::new(&mut rust)
+        .save(Settings {
+            app: app(&paired),
+            ..defaults()
+        })
+        .unwrap();
+    Store::new(&mut rust).save(defaults()).unwrap();
+    check_saved(&mut blood, defaults(), 2);
+    assert!(
+        blood.sectors == rust.sectors,
+        "paired or forgotten meter differs"
+    );
 }

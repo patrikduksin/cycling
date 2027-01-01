@@ -18,6 +18,7 @@ pub fn contact(bytes: [u8]) -> Contact {
 priv enum Gesture {
     Button(vana.ride.Action), Begin(vana.ui.Start), Extend(u16), Map,
     OpenSheet, Sheet(vana.ui.SheetControl),
+    SensorTap(u16, u16, u16, u16),
 }
 
 priv fn ride_action(g: Gesture) -> vana.ride.Action {
@@ -25,9 +26,10 @@ priv fn ride_action(g: Gesture) -> vana.ride.Action {
 }
 
 @derive(Copy, Eq)
-priv enum Surface { Plain, Choices, Preview, Step(u16), Sign, Sheet }
+priv enum Surface { Plain, Choices, Preview, Step(u16), Sign, Sheet, Sensors }
 
 priv fn touch_surface(app: App, now: u64) -> Surface {
+    if app.menu.view.is_some() { return .Sensors }
     if app.sheet_open() { return .Sheet }
     match (app.summary().phase, app.page) {
         (.Home, .Workout | .Course) => .Preview,
@@ -69,6 +71,7 @@ pub fn App.sheet_view(app: App) -> Option<vana.ui.Sheet> {
 }
 
 priv fn track_pull(mut touch: Touch, x: u16, y: u16) -> Option<Gesture> {
+    if touch.surface == .Sensors { return .None }
     let (left, top) = touch.held?
     let open = touch.surface == .Sheet
     if !open && (top >= 24 || touch.phase == .Confirm || touch.phase == .Done) { return .None }
@@ -133,6 +136,10 @@ priv fn push_contact(mut touch: Touch, now: u64, point: Contact, phase: vana.rid
             }
             let dx = std.num.max(x, end_x) - std.num.min(x, end_x)
             let dy = std.num.max(y, end_y) - std.num.min(y, end_y)
+            if surface == .Sensors {
+                if dx > 16 || dy > 16 || age > 600 { return .None }
+                return .Some(.SensorTap(x, y, end_x, end_y))
+            }
             if dx > 48 && dx > dy && (phase == .Recording || phase == .Home) {
                 return .Some(.Button(.Move))
             }

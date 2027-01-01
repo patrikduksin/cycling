@@ -8,6 +8,7 @@ priv struct Deferred {
     day: bool = false,
     brightness: bool = false,
     wheel: bool = false,
+    peers: bool = false,
 }
 
 priv fn settle_wheel(mut app: App, phase: vana.ride.Phase) {
@@ -21,7 +22,8 @@ priv fn settle_wheel(mut app: App, phase: vana.ride.Phase) {
     app.deferred.changed = .Some(app.last_ms)
 }
 
-pub fn App.autosave(mut app: App, mut journal: vana.preferences.Journal, now: u64) -> Option<vana.preferences.Save>
+pub fn App.autosave(mut app: App, mut journal: vana.preferences.Journal, link: vana.companion.Link,
+                    now: u64) -> Option<vana.preferences.Save>
     needs { vana.preferences.Reader, vana.preferences.Writer } {
     let at = app.deferred.changed?
     if app.startup().is_none() || now.saturating_sub(at) < 2000 || now < app.deferred.retry
@@ -33,11 +35,11 @@ pub fn App.autosave(mut app: App, mut journal: vana.preferences.Journal, now: u6
         changes.wheel_mm = app.edits.wheel_mm
         changes.manual = app.edits.manual
     }
-    if changes == (vana.preferences.Changes {}) {
+    if !app.deferred.peers && changes == (vana.preferences.Changes {}) {
         app.deferred = .{}
         return .None
     }
-    let result = journal.save(changes)
+    let result = journal.save(changes, edited_peers(app, link))
     match result {
         .Saved | .Unchanged => {
             if app.deferred.day { app.edits.day = .None }

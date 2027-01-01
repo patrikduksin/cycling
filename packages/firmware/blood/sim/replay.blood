@@ -1,6 +1,23 @@
 namespace sim
 
 @derive(std.Json)
+priv struct SensorPanel {
+    page: vana.ui.SensorPage,
+    focus: u8,
+    count: u8,
+    rows: Vec<vana.ui.SensorRow>,
+}
+
+priv fn sensor_panel(app: vana.app.App) -> Option<SensorPanel> {
+    let view = app.sensor_view()?
+    let rows: Vec<vana.ui.SensorRow> = []
+    for row in view.rows {
+        if row.number != 0 { rows.push(row) }
+    }
+    .Some(.{ page: view.page, focus: view.focus, count: view.count, rows })
+}
+
+@derive(std.Json)
 priv struct Snapshot {
     at_ms: u64,
     phase: str,
@@ -8,6 +25,7 @@ priv struct Snapshot {
     backlight: u8,
     standby: vana.app.Standby,
     sheet: bool,
+    sensors: Option<SensorPanel>,
     options: vana.app.Options,
     settings_source: vana.preferences.Status,
     save: Option<vana.preferences.Save>,
@@ -59,6 +77,7 @@ priv fn show(app: vana.app.App, m: Machine, now: u64, quiet: bool) -> Capture
         at_ms: now, phase: vana.app.phase_name(ride.phase), active_ms: ride.active_ms, paused_ms: ride.paused_ms,
         page: vana.app.page_name(app.page()), backlight: app.brightness(),
         standby: app.standby(), sheet: app.sheet_open(), options: app.options(), settings_source: m.source, save: m.saved,
+        sensors: sensor_panel(app),
         wifi: m.wifi.status(), ble_sensor: m.ble.sensor_state(), sound: m.link.sound.snapshot(),
         alert: app.alert(), ant_auto: m.link.ride_sensors_enabled(),
         course_m: course.progress_m, course_total_m: course.total_m,
@@ -93,8 +112,9 @@ priv fn advance(mut app: vana.app.App, now: u64, event: vana.app.Event, injectio
 
 priv fn settle(mut m: Machine, mut app: vana.app.App, now: u64)
     needs { vana.preferences.Reader, vana.preferences.Writer } {
+    let _ = app.manage_sensors(mut m.link, now)
     if m.ble.active() || m.wifi.active() { return }
-    if app.autosave(mut m.settings, now) is .Some(result) {
+    if app.autosave(mut m.settings, m.link, now) is .Some(result) {
         if result == .Saved { m.source = .Current }
         m.saved = .Some(result)
     }

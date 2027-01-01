@@ -1,0 +1,71 @@
+namespace vana.ui
+
+// vana-draw/chrome.rs measures clockwise from twelve o'clock in 4096ths
+// of one turn. The arc ends and disc coverage use quarter pixels.
+priv const TURN: u32 = 4096
+
+priv fn ring_angle(dx: i32, dy: i32) -> u32 {
+    let x = dx.abs().to_u32()
+    let y = dy.abs().to_u32()
+    let t = min_u32(x, y) * 1024 / max_u32(x, y)
+    let octant = (512 * t + 178 * t * (1024 - t) / 1024) / 1024
+    let quarter = if x <= y { octant } else { 1024 - octant }
+    let right = if dy <= 0 { quarter } else { 2048 - quarter }
+    if dx >= 0 { right } else { TURN - right }
+}
+
+priv fn ring_sine(turn: u32) -> f32 {
+    let degrees = (turn % 2048).to_f32() * (180.0 / 2048.0)
+    let product = degrees * (180.0 - degrees)
+    let half = 4.0 * product / (40500.0 - product)
+    if turn % TURN < 2048 { half } else { -half }
+}
+
+priv fn ring_end(cx: i32, cy: i32, radius: i32, turn: u32) -> (i32, i32) {
+    ((cx.to_f32() + radius.to_f32() * ring_sine(turn)).to_i32(),
+     (cy.to_f32() - radius.to_f32() * ring_sine(turn + TURN / 4)).to_i32())
+}
+
+// Number of columns on either side of the centre whose pixel centres
+// are within the disc. Skip the hole and the rows outside this band.
+priv fn ring_span(radius: i32, dy: i32) -> u32 {
+    let square = radius * radius - dy * dy
+    if square <= 0 { return 0 }
+    (square.to_u32().isqrt() + 2) / 4
+}
+
+priv fn draw_arc(band: Band, mut pixels: [u16], x: u32, y: u32, radius: u32, width: u32,
+                 start: u32, sweep: u32, color: u16) {
+    let reach = radius + (width + 1) / 2
+    let top = max_u32(y - reach, band.y)
+    let bottom = min_u32(y + reach, band_end(band))
+    if sweep == 0 || top >= bottom { return }
+    let cx = 4 * x.to_i32()
+    let cy = 4 * y.to_i32()
+    let r = 4 * radius.to_i32()
+    let cap = 2 * width.to_i32()
+    let (ax, ay) = ring_end(cx, cy, r, start)
+    let (bx, by) = ring_end(cx, cy, r, start + sweep)
+    for row in top..bottom {
+        let dy = 4 * row.to_i32() + 2 - cy
+        let outer = ring_span(r + cap + 2, dy)
+        let hole = ring_span(r - cap - 2, dy)
+        for side in [false, true] {
+            let left = if side { x + hole } else { x - outer }
+            let right = if side { x + outer } else { x - hole }
+            for col in left..right {
+                let cov = std.num.min(disc_cov(col, row, cx, cy, r + cap),
+                                      15 - disc_cov(col, row, cx, cy, r - cap))
+                if cov == 0 { continue }
+                if sweep < TURN {
+                    let dx = 4 * col.to_i32() + 2 - cx
+                    if (ring_angle(dx, dy) + TURN - start) % TURN >= sweep {
+                        cov = std.num.max(disc_cov(col, row, ax, ay, cap), disc_cov(col, row, bx, by, cap))
+                    }
+                }
+                let index = ((row - band.y) * WIDTH + col).to_u64()
+                pixels[index] = mix565(color, pixels[index], cov)
+            }
+        }
+    }
+}

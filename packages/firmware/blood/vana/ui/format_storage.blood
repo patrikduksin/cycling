@@ -22,17 +22,16 @@ priv fn goes(bits: u8) -> str {
 
 pub fn paint_format(prompt: FormatView, light: bool, y: u32, mut pixels: [u16]) needs { Text } {
     let band = Band { y, rows: (pixels.len() / WIDTH.to_u64()).to_u32() }
-    let theme = theme_for(light)
+    let theme = map_theme(light)
     fill_bg(band, mut pixels, theme.bg)
     match prompt {
         .Question(scope) => {
-            draw_text_raw(band, mut pixels, .Sign20, 0, 76, WIDTH, .Center, theme.text, "FORMAT STORAGE?")
-            draw_text_raw(band, mut pixels, .Tag, 0, 140, WIDTH, .Center, theme.sub, "MADE BY ANOTHER VERSION")
-            draw_text_raw(band, mut pixels, .Label, 0, 187, WIDTH, .Center, theme.warn, goes(scope))
-            draw_text_raw(band, mut pixels, .Label, 8, 274, 105, .Center, theme.text, "BACK")
-            draw_text_raw(band, mut pixels, .Label, 126, 274, 106, .Center, theme.bad, "ACT")
+            sheet_line(band, mut pixels, .Body, 103, theme.text, "FORMAT STORAGE?")
+            sheet_line(band, mut pixels, .BodyCaption, 153, theme.text, "MADE BY ANOTHER VERSION")
+            sheet_line(band, mut pixels, .BodyCaption, 196, theme.sub, goes(scope))
+            answer_cues(band, mut pixels, theme.sub, .Some(theme.bad))
         },
-        .Wait => draw_text_raw(band, mut pixels, .Label, 0, 148, WIDTH, .Center, theme.text, "CHECKING STORAGE"),
+        .Wait => sheet_line(band, mut pixels, .Body, 152, theme.text, "CHECKING STORAGE"),
         .Failed => draw_text_raw(band, mut pixels, .Label, 0, 148, WIDTH, .Center, theme.bad, "FORMAT FAILED"),
     }
 }

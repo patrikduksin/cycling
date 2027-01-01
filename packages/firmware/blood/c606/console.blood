@@ -288,6 +288,7 @@ priv fn drain(mut transfer: vana.transfer.Session) -> bool needs { Board } {
 priv fn receive(mut device: Device, now: u64) -> bool
     needs { Board, Phone, vana.phone.Peripheral, vana.app.Internal, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
     device.transfer.expire(now)
+    device.transfer.pump(now)
     if device.transfer.pending().len() > 0 { return drain(mut device.transfer) }
     let bytes: [u8; 384] = [0; 384]
     let n = Board.read(mut bytes)

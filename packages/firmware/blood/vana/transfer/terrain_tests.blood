@@ -74,10 +74,10 @@ test "Rust --verify compares a full chunk and the padded tail without reading ah
         let s = selected()
         send(mut s, CHUNK)
         for i in 0..32 {
-            assert s.pending().len() == 0 && Reads.data().to_u64() == i * 8
+            assert s.processing() && s.pending().len() == 0 && Reads.data().to_u64() == i * 8
             pump(mut s, 2 + i)
         }
-        assert Reads.data() == 256
+        assert !s.processing() && Reads.data() == 256
         assert std.enc.hex_str(s.pending()) == "4336565000001000030000000000000000000000000100000400000052369bf2088ba84c38b1ed73"
         s.sent(40)
         send(mut s, TAIL)

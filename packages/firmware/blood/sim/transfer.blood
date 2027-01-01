@@ -32,9 +32,10 @@ priv fn transfer_test() needs { std.sys.Stdio } fails { Bad, std.sys.IoError } {
             for byte in input.view_of() { session.push(0, byte) }
             input.clear()
             for _ in 0..vana.card.PACK_MAX_VERIFY_SECTORS.to_u64() {
-                if !session.pending().is_empty() { break }
+                if !session.processing() { break }
                 session.pump(0)
             }
+            if session.processing() { fail Bad { reason: "transfer exceeded verification budget" } }
             if !session.pending().is_empty() {
                 std.sys.Stdio.write_out(session.pending())?
                 session.sent(session.pending().len())

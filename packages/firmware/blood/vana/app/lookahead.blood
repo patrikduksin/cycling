@@ -1,7 +1,8 @@
 namespace vana.app
 
 priv const MAP_ARENA: u32 = 512 * 1024
-priv const MAP_RESERVE: u32 = MAP_ARENA + 128 * 1024
+priv const COURSE_AND_PROFILE_HEADROOM: u32 = 128 * 1024
+priv const MAP_RESERVE: u32 = MAP_ARENA + COURSE_AND_PROFILE_HEADROOM
 
 priv layer PackSource(pack: vana.card.TerrainPack): vana.terrain.Source needs { vana.card.Blocks } {
     fn read(offset: u64, mut out: [u8]) fails { vana.terrain.CacheError } {

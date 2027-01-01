@@ -70,9 +70,12 @@ priv fn Session.revoke(mut s: Session) {
     s.writable = false
 }
 
-priv fn Session.busy(s: Session) -> bool {
-    s.end > 0 || s.operation is .Reading(_, _) || s.operation is .Verifying(_, _)
+/// True while pump can advance a request without more input.
+pub fn Session.processing(s: Session) -> bool {
+    s.operation is .Reading(_, _) || s.operation is .Verifying(_, _)
 }
+
+priv fn Session.busy(s: Session) -> bool { s.end > 0 || s.processing() }
 
 pub fn Session.expire(mut s: Session, now_ms: u64) {
     if !s.active() { return }

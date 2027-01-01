@@ -1,0 +1,114 @@
+namespace vana.transfer
+
+priv const FILES_STATUS: u16 = 20
+priv const FILES_LIST: u16 = 22
+priv const FILES_BEGIN: u16 = 23
+priv const FILES_WRITE: u16 = 24
+priv const FILES_COMMIT: u16 = 25
+priv const FILES_READ: u16 = 26
+priv const FILES_DELETE: u16 = 27
+priv const FILES_STAT: u16 = 28
+priv const ENTRY: u64 = 54
+
+priv enum Upload { ReadOnly, Idle, Writing(vana.card.FileWriter) }
+
+priv fn file_error(error: vana.card.FileError) -> Answer {
+    .{ status: match error {
+        .Name => 1,
+        .Io => 2,
+        .Range => 4,
+        .Mismatch => 5,
+        .Stale => 6,
+        .Full => 7,
+        .NotFound => 8,
+        .Foreign => 9,
+        .Uninitialized | .NoVolume => 10,
+        .TooLarge => 11,
+        .Corrupt => 12,
+    } }
+}
+
+// Only LIST carries a slot. STAT and COMMIT use zero.
+priv fn entry(e: vana.card.FileEntry, slot: u64, mut out: [u8]) {
+    std.bytes.store_u16_le_slice(mut out, 0, slot.to_u16())
+    let _ = std.slice.copy_bytes(mut out[2..42], e.name)
+    std.bytes.store_u32_le_slice(mut out, 42, e.length)
+    std.bytes.store_u32_le_slice(mut out, 46, e.crc)
+    std.bytes.store_u32_le_slice(mut out, 50, e.revision)
+}
+
+priv fn directory(op: u16, first: u64, count: u32, mut out: [u8]) -> Answer
+    needs { vana.card.Blocks } fails { vana.card.FileError } {
+    let dir = vana.card.file_directory()?
+    if op == FILES_STATUS {
+        let n = dir.entries.len().to_u32()
+        std.bytes.store_u64_le_slice(mut out, 0, dir.generation)
+        std.bytes.store_u64_le_slice(mut out, 8, dir.id)
+        std.bytes.store_u32_le_slice(mut out, 16, n)
+        std.bytes.store_u32_le_slice(mut out, 20, vana.card.FILE_CAPACITY.to_u32())
+        std.bytes.store_u32_le_slice(mut out, 24, vana.card.MAX_FILE)
+        std.bytes.store_u64_le_slice(mut out, 28, dir.data.to_u64())
+        return .{ count: n, length: 36 }
+    }
+    let end = std.num.min(first.saturating_add(count.to_u64()), vana.card.FILE_CAPACITY)
+    let reply = Answer { next: end }
+    for e in dir.entries {
+        if e.slot < first { continue }
+        if e.slot >= end { break }
+        entry(e, e.slot, mut out[reply.length..])
+        reply.length += ENTRY
+        reply.count += 1
+        if reply.length + ENTRY > out.len() {
+            reply.next = e.slot + 1
+            break
+        }
+    }
+    reply
+}
+
+priv fn files(mut upload: Upload, op: u16, index: u64, count: u32, length: u64, mut data: [u8]) -> Answer
+    needs { vana.card.Blocks, vana.card.Write } fails { vana.card.FileError } {
+    match op {
+        FILES_STATUS if index == 0 && count == 0 && length == 0 => directory(op, index, count, mut data)?,
+        FILES_LIST if length == 0 => directory(op, index, count, mut data)?,
+        FILES_STAT if index == 0 && count == 0 => {
+            let e = vana.card.file_stat(data[..length])?
+            entry(e, 0, mut data)
+            .{ length: ENTRY }
+        },
+        FILES_READ => {
+            // The reply reuses the request buffer. Preserve the name across the read.
+            let name: [u8; 40] = [0; 40]
+            if length > name.len() { return .{ status: 1 } }
+            let _ = std.slice.copy_bytes(mut name, data[..length])
+            let wanted = std.num.min(count, MAX_PAYLOAD).to_u64()
+            let (n, crc) = vana.card.file_read(name[..length], index, mut data[..wanted])?
+            .{ next: index, count: crc, length: n }
+        },
+        _ if upload is .ReadOnly => .{ status: 1 },
+        FILES_BEGIN if index == 0 => {
+            let writer = vana.card.file_begin(data[..length], count)?
+            upload = .Writing(move writer)
+            .{ count }
+        },
+        FILES_WRITE if count == 0 && length > 0 => {
+            let .Writing(writer) = std.mem.replace(mut upload, .Idle) else { return .{ status: 3 } }
+            if index != writer.written().to_u64() { return .{ status: 4 } }
+            writer.write(data[..length])?
+            let next = writer.written().to_u64()
+            upload = .Writing(move writer)
+            .{ next }
+        },
+        FILES_COMMIT if index == 0 && length == 0 => {
+            let .Writing(writer) = std.mem.replace(mut upload, .Idle) else { return .{ status: 3 } }
+            let e = writer.commit(count)?
+            entry(e, 0, mut data)
+            .{ length: ENTRY }
+        },
+        FILES_DELETE if index == 0 && count == 0 => {
+            vana.card.file_delete(data[..length])?
+            .{}
+        },
+        _ => .{ status: 1 },
+    }
+}

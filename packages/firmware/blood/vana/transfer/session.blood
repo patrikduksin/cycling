@@ -4,21 +4,23 @@ namespace vana.transfer
 pub struct Session {
     priv catalog: Option<vana.card.Catalog> = .None,
     priv terrain: Terrain = .Closed,
-    priv request: Request = Request {},
+    priv upload: Upload = .ReadOnly,
+    priv frame: Frame,
     priv last_id: u32 = 0,
     priv last_ms: u64 = 0,
     priv wake_hashes: u32 = 0,
-    priv reply: Vec<u8> = Vec.filled(1584, 0u8),
     priv offset: u64 = 0,
     priv end: u64 = 0,
     priv ending: bool = false,
 }
 
-pub fn Session.new() -> Session { Session {} }
+pub fn Session.new() -> Session {
+    .{ frame: .{ bytes: Vec.filled(HEADER + MAX_PAYLOAD.to_u64(), 0u8) } }
+}
 
 pub fn Session.active(s: Session) -> bool { s.catalog.is_some() }
 
-pub fn Session.command(mut s: Session, now_ms: u64, text: str) -> vana.console.Reply
+pub fn Session.command(mut s: Session, now_ms: u64, text: str, writable: bool = false) -> vana.console.Reply
     needs { vana.card.Blocks } {
     if s.active() { return .{ status: "BUSY", data: "transfer active" } }
     let catalog = vana.card.inspect() catch {
@@ -35,6 +37,7 @@ pub fn Session.command(mut s: Session, now_ms: u64, text: str) -> vana.console.R
         "VOLUME STATUS" => .{ data: "layout=volumes rides=${catalog.start}+${catalog.sectors}" },
         "VOLUME TRANSFER" => {
             s.catalog = .Some(move catalog)
+            if writable { s.upload = .Idle }
             s.last_ms = now_ms
             .{ status: "ACCEPTED", data: "" }
         },
@@ -45,7 +48,8 @@ pub fn Session.command(mut s: Session, now_ms: u64, text: str) -> vana.console.R
 pub fn Session.reset(mut s: Session) {
     s.catalog = .None
     s.terrain = .Closed
-    s.request.used = 0
+    s.upload = .ReadOnly
+    s.frame.used = 0
     s.last_id = 0
     s.wake_hashes = 0
     s.offset = 0
@@ -57,10 +61,15 @@ pub fn Session.expire(mut s: Session, now_ms: u64) {
     if !s.active() { return }
     let limit: u64 = if s.end > 0 || s.terrain is .Reading(_, _) { 5000 } else { 30000 }
     if now_ms.saturating_sub(s.last_ms) >= limit { s.reset() }
-    if now_ms.saturating_sub(s.request.since) >= 5000 { s.request.used = 0 }
+    // After losing frame boundaries a late payload can contain another request.
+    // Allow resync for reads, but require a new session to authorize writes.
+    if s.frame.used > 0 && now_ms.saturating_sub(s.frame.since) >= 5000 {
+        s.frame.used = 0
+        s.upload = .ReadOnly
+    }
 }
 
-pub fn Session.pending(s: Session) -> [u8] from { s } { s.reply[s.offset..s.end] }
+pub fn Session.pending(s: Session) -> [u8] from { s } { s.frame.bytes[s.offset..s.end] }
 
 pub fn Session.sent(mut s: Session, count: u64) {
     if count > s.end - s.offset { s.reset(); return }
@@ -73,7 +82,7 @@ pub fn Session.sent(mut s: Session, count: u64) {
 
 priv fn console_wake(mut s: Session, byte: u8) -> bool {
     if byte == '\n' && s.wake_hashes >= 257 { return true }
-    s.wake_hashes = if byte == '#' && !discarding_payload(s.request) {
+    s.wake_hashes = if byte == '#' && !binary_payload(s.frame) {
         s.wake_hashes.saturating_add(1)
     } else { 0 }
     false
@@ -81,13 +90,18 @@ priv fn console_wake(mut s: Session, byte: u8) -> bool {
 
 /// A new Rust console starts with an overlong line, even after a lost END.
 /// When push leaves binary mode the caller owes that line its OVERLONG reply.
-pub fn Session.push(mut s: Session, now_ms: u64, byte: u8) needs { vana.card.Blocks } {
+pub fn Session.push(mut s: Session, now_ms: u64, byte: u8) needs { vana.card.Blocks, vana.card.Write } {
     if !s.active() { return }
     if console_wake(mut s, byte) {
         s.reset()
         return
     }
-    if s.end > 0 || s.terrain is .Reading(_, _) || !receive(mut s.request, now_ms, byte) { return }
+    if s.end > 0 || s.terrain is .Reading(_, _) { return }
+    match receive(mut s.frame, now_ms, byte) {
+        .More => return,
+        .BadHeader => { s.upload = .ReadOnly; return },
+        .Complete => {},
+    }
     s.last_ms = now_ms
     serve(mut s)
 }

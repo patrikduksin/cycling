@@ -48,7 +48,7 @@ priv layer PackDisk(fault: Fault): vana.card.Blocks, Reads {
     }
 }
 
-priv fn selected() -> Session needs { vana.card.Blocks } {
+priv fn selected() -> Session needs { vana.card.Blocks, vana.card.Write } {
     let s = open()
     send(mut s, HI)
     assert s.pending().len() == 52 && std.bytes.load_u64_le(s.pending(), 36) == 7733248
@@ -63,7 +63,7 @@ priv fn selected() -> Session needs { vana.card.Blocks } {
 priv fn pump(mut s: Session, now: u64) needs { vana.card.Blocks } { s.pump(now) }
 
 test "Rust --verify compares a full chunk and the padded tail without reading ahead" {
-    provide { PackDisk(.None) } {
+    provide { PackDisk(.None), NoWrites } {
         let s = selected()
         send(mut s, CHUNK)
         for i in 0..32 {
@@ -87,23 +87,23 @@ test "Rust --verify compares a full chunk and the padded tail without reading ah
 }
 
 test "verification includes the on-card padding and refuses failed reads or a replaced pack" {
-    let s = provide { PackDisk(.None) } { selected() }
-    provide { PackDisk(.Read) } {
+    let s = provide { PackDisk(.None), NoWrites } { selected() }
+    provide { PackDisk(.Read), NoWrites } {
         send(mut s, CHUNK)
         pump(mut s, 2)
         assert s.pending().len() == 0
         pump(mut s, 3)
         refused(mut s, 2)
     }
-    provide { PackDisk(.Padding) } {
+    provide { PackDisk(.Padding), NoWrites } {
         send(mut s, TAIL)
         pump(mut s, 4)
         assert s.pending().len() == 40 && std.bytes.load_u32_le(s.pending(), 36) != 0x4ad84293
     }
     for during in [false, true] {
-        let session = provide { PackDisk(.None) } { selected() }
-        if during { provide { PackDisk(.None) } { send(mut session, TAIL) } }
-        provide { PackDisk(.Changed) } {
+        let session = provide { PackDisk(.None), NoWrites } { selected() }
+        if during { provide { PackDisk(.None), NoWrites } { send(mut session, TAIL) } }
+        provide { PackDisk(.Changed), NoWrites } {
             if !during { send(mut session, TAIL) }
             pump(mut session, 2)
             refused(mut session, 6)
@@ -112,7 +112,7 @@ test "verification includes the on-card padding and refuses failed reads or a re
 }
 
 test "only status of an intact ready pack allows CRC requests" {
-    provide { Disk } {
+    provide { Disk, NoWrites } {
         let s = open()
         send(mut s, STATUS)
         refused(mut s, 3)
@@ -120,7 +120,7 @@ test "only status of an intact ready pack allows CRC requests" {
         records(s.pending(), 6, 1)
     }
     for fault in [Fault.Writing, Fault.Torn, Fault.Foreign] {
-        provide { PackDisk(fault) } {
+        provide { PackDisk(fault), NoWrites } {
             let s = open()
             send(mut s, STATUS)
             refused(mut s, if fault == .Foreign { 9 } else { 3 })
@@ -131,31 +131,16 @@ test "only status of an intact ready pack allows CRC requests" {
     }
 }
 
-priv fn request(op: u16, first: u64, count: u32, length: u32 = 0) -> [u8; 44] {
-    let frame: [u8; 44] = [0; 44]
-    let _ = std.slice.copy_bytes(mut frame[..4], b"C6VQ")
-    std.bytes.store_u16_le_slice(mut frame, 4, op)
-    std.bytes.store_u32_le_slice(mut frame, 8, 3)
-    std.bytes.store_u64_le_slice(mut frame, 12, first)
-    std.bytes.store_u32_le_slice(mut frame, 20, count)
-    std.bytes.store_u32_le_slice(mut frame, 24, length)
-    let payload_crc = std.hash.crc32(frame[36..36 + length.to_u64()])
-    std.bytes.store_u32_le_slice(mut frame, 28, payload_crc)
-    let seal = std.hash.crc32(frame[..32])
-    std.bytes.store_u32_le_slice(mut frame, 32, seal)
-    frame
-}
-
 test "empty, overflowing, oversized and out-of-pack CRC ranges read no data" {
-    provide { PackDisk(.None) } {
+    provide { PackDisk(.None), NoWrites } {
         for (first, count) in [(0u64, 0u32), (0, 257), (0, std.u32.MAX), (257, 2), (258, 1), (std.u64.MAX, 1)] {
             let s = selected()
-            feed(mut s, request(16, first, count)[..36])
+            feed(mut s, request(16, first, count))
             refused(mut s, 4)
         }
         for op in [10u16, 11, 12, 13, 14, 15, 16] {
             let s = selected()
-            feed(mut s, request(op, 0, 1, 4)[..40])
+            feed(mut s, request(op, 0, 1, b"data"))
             refused(mut s, 1)
         }
         assert Reads.data() == 0
@@ -163,7 +148,7 @@ test "empty, overflowing, oversized and out-of-pack CRC ranges read no data" {
 }
 
 test "no prefix or expired suffix of a terrain frame can start a read" {
-    provide { PackDisk(.None) } {
+    provide { PackDisk(.None), NoWrites } {
         for hex in [STATUS, CHUNK] {
             let assert .Ok(frame) = try std.enc.hex_decode_vec(hex)
             for cut in 1..36 {

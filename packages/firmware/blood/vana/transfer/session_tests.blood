@@ -5,6 +5,10 @@ priv const FIRST: str = "4336565128000000020000000000000000000000070000000800000
 priv const LAST: str = "433656512800000003000000060000000000000001000000080000007af493da24be8b3d821070857bb373f9"
 priv const BYE: str = "4336565102000000040000000000000000000000000000000000000000000000c98bae72"
 
+priv layer NoWrites: vana.card.Write {
+    fn write(_sector: u32, _data: [u8]) fails { vana.card.Error } { assert false }
+}
+
 priv layer Disk: vana.card.Blocks {
     fn sectors() -> u32 { 100 }
     fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
@@ -12,18 +16,18 @@ priv layer Disk: vana.card.Blocks {
     }
 }
 
-priv fn open() -> Session needs { vana.card.Blocks } {
+priv fn open(writable: bool = false) -> Session needs { vana.card.Blocks } {
     let s = Session.new()
-    assert s.command(0, "VOLUME TRANSFER").status == "ACCEPTED" && s.active()
+    assert s.command(0, "VOLUME TRANSFER", writable).status == "ACCEPTED" && s.active()
     s
 }
 
 @budget(max_heap_allocs: 0)
-priv fn feed(mut s: Session, bytes: [u8]) needs { vana.card.Blocks } {
+priv fn feed(mut s: Session, bytes: [u8]) needs { vana.card.Blocks, vana.card.Write } {
     for byte in bytes { s.push(1, byte) }
 }
 
-priv fn send(mut s: Session, hex: str) needs { vana.card.Blocks } {
+priv fn send(mut s: Session, hex: str) needs { vana.card.Blocks, vana.card.Write } {
     let assert .Ok(bytes) = try std.enc.hex_decode_vec(hex)
     feed(mut s, bytes)
 }
@@ -40,7 +44,7 @@ priv fn records(bytes: [u8], start: u32, count: u64) {
 }
 
 test "Rust files get reads the seven sealed slots in two bounded replies" {
-    provide { Disk } {
+    provide { Disk, NoWrites } {
         let s = Session.new()
         let info = s.command(0, "EXPORT BULK INFO")
         assert info.status == "OK" && info.data == "INFO 2 256 7 ready f973b37b85701082 1 82"
@@ -68,7 +72,7 @@ test "Rust files get reads the seven sealed slots in two bounded replies" {
 
 test "every request cut can reconnect with Rust's overlong line" {
     let assert .Ok(frame) = try std.enc.hex_decode_vec(FIRST)
-    provide { Disk } {
+    provide { Disk, NoWrites } {
         for cut in 0..=frame.len() {
             let s = open()
             feed(mut s, frame[..cut])
@@ -84,7 +88,7 @@ test "every request cut can reconnect with Rust's overlong line" {
 }
 
 test "partial USB writes retain the suffix and stall further requests" {
-    provide { Disk } {
+    provide { Disk, NoWrites } {
         let s = open()
         send(mut s, FIRST)
         let reply = s.pending().to_vec()
@@ -104,7 +108,7 @@ test "partial USB writes retain the suffix and stall further requests" {
 
 test "truncated frames time out and noise cannot keep the session alive" {
     let assert .Ok(frame) = try std.enc.hex_decode_vec(FIRST)
-    provide { Disk } {
+    provide { Disk, NoWrites } {
         let s = open()
         feed(mut s, frame[..43])
         s.expire(5001)
@@ -126,7 +130,7 @@ priv fn refused(mut s: Session, status: u16) {
 }
 
 test "bad seals, stale stores, replayed IDs and invalid indices disclose no record" {
-    provide { Disk } {
+    provide { Disk, NoWrites } {
         let s = open()
         let assert .Ok(frame) = try std.enc.hex_decode_vec(FIRST)
         frame[32] ^= 1
@@ -157,7 +161,7 @@ test "bad seals, stale stores, replayed IDs and invalid indices disclose no reco
 }
 
 test "a rejected upload cannot smuggle an embedded read" {
-    provide { Disk } {
+    provide { Disk, NoWrites } {
         let s = open()
         send(mut s, "43365651180000000b0000000000000000000000000000000010000011001cc778e52ce8")
         send(mut s, FIRST)
@@ -180,9 +184,24 @@ priv layer Broken: vana.card.Blocks {
 }
 
 test "a read fault after two slots discards the whole batch" {
-    provide { Broken } {
+    provide { Broken, NoWrites } {
         let s = open()
         send(mut s, FIRST)
         refused(mut s, 2)
     }
+}
+
+priv fn request(op: u16, first: u64, count: u32, payload: [u8] = b"", id: u32 = 3) -> Vec<u8> {
+    let frame = Vec.filled(36 + payload.len(), 0u8)
+    let _ = std.slice.copy_bytes(mut frame[..4], b"C6VQ")
+    std.bytes.store_u16_le_slice(mut frame, 4, op)
+    std.bytes.store_u32_le_slice(mut frame, 8, id)
+    std.bytes.store_u64_le_slice(mut frame, 12, first)
+    std.bytes.store_u32_le_slice(mut frame, 20, count)
+    std.bytes.store_u32_le_slice(mut frame, 24, payload.len().to_u32())
+    std.bytes.store_u32_le_slice(mut frame, 28, std.hash.crc32(payload))
+    let seal = std.hash.crc32(frame[..32])
+    std.bytes.store_u32_le_slice(mut frame, 32, seal)
+    let _ = std.slice.copy_bytes(mut frame[36..], payload)
+    frame
 }

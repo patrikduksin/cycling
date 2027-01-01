@@ -53,7 +53,7 @@ priv fn check_pack(pack: vana.card.TerrainPack) -> Option<Answer> needs { vana.c
 /// A Rust --verify request covers up to 128 KiB. Yield to input between batches.
 pub fn Session.pump(mut s: Session, now_ms: u64) needs { vana.card.Blocks } {
     let .Reading(pack, scan) = s.terrain else { return }
-    let result = read_batch(pack, mut scan, mut s.reply[HEADER..])
+    let result = read_batch(pack, mut scan, mut s.frame.bytes[HEADER..])
     let .Some(answer) = result else {
         s.terrain = .Reading(move pack, scan)
         return

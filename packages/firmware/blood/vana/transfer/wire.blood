@@ -8,33 +8,37 @@ priv const TERRAIN_STATUS: u16 = 10
 priv const TERRAIN_CRC: u16 = 16
 priv const RIDES_READ: u16 = 40
 
-@derive(Copy)
-priv struct Request {
-    priv bytes: [u8; 44] = [0; 44],
+priv struct Frame {
+    priv bytes: Vec<u8>,
     priv used: u64 = 0,
     priv since: u64 = 0,
 }
 
-priv fn discarding_payload(r: Request) -> bool {
-    r.used >= HEADER && std.bytes.load_u32_le(r.bytes, 24).to_u64() > r.bytes.len() - HEADER
+// A ride store ID is eight bytes. Allow console wake at every cut of that
+// frame, but never interpret upload bytes as a console line.
+priv fn binary_payload(r: Frame) -> bool {
+    r.used >= HEADER && !(std.bytes.load_u16_le(r.bytes, 4) == RIDES_READ && std.bytes.load_u32_le(r.bytes, 24) == 8)
 }
 
-priv fn receive(mut r: Request, now_ms: u64, byte: u8) -> bool {
+@derive(Copy)
+priv enum Received { More, BadHeader, Complete }
+
+priv fn receive(mut r: Frame, now_ms: u64, byte: u8) -> Received {
     if r.used < 4 && byte != b"C6VQ"[r.used] {
         r.used = 0
-        if byte != b"C6VQ"[0] { return false }
+        if byte != b"C6VQ"[0] { return .More }
     }
     if r.used == 0 { r.since = now_ms }
-    if r.used < r.bytes.len() { r.bytes[r.used] = byte }
+    r.bytes[r.used] = byte
     r.used += 1
-    if r.used < HEADER { return false }
+    if r.used < HEADER { return .More }
     let length = std.bytes.load_u32_le(r.bytes, 24)
     if r.used == HEADER && (length > MAX_PAYLOAD || std.bytes.load_u16_le(r.bytes, 6) != 0
         || std.bytes.load_u32_le(r.bytes, 32) != std.hash.crc32(r.bytes[..32])) {
         r.used = 0
-        return false
+        return .BadHeader
     }
-    r.used == HEADER + length.to_u64()
+    if r.used == HEADER + length.to_u64() { .Complete } else { .More }
 }
 
 @derive(Copy)
@@ -50,33 +54,36 @@ priv fn card_error(error: vana.card.Error) -> Answer {
     .{ status: match error { .Io => 2, .Range => 4, .Foreign => 9, .Corrupt => 12 } }
 }
 
-priv fn serve(mut s: Session) needs { vana.card.Blocks } {
-    let r = s.request
-    s.request.used = 0
-    let op = std.bytes.load_u16_le(r.bytes, 4)
-    let id = std.bytes.load_u32_le(r.bytes, 8)
-    if id <= s.last_id || r.used > r.bytes.len()
-        || std.hash.crc32(r.bytes[HEADER..r.used]) != std.bytes.load_u32_le(r.bytes, 28) {
+priv fn serve(mut s: Session) needs { vana.card.Blocks, vana.card.Write } {
+    let used = std.mem.replace(mut s.frame.used, 0)
+    let op = std.bytes.load_u16_le(s.frame.bytes, 4)
+    let id = std.bytes.load_u32_le(s.frame.bytes, 8)
+    if id <= s.last_id
+        || std.hash.crc32(s.frame.bytes[HEADER..used]) != std.bytes.load_u32_le(s.frame.bytes, 28) {
         respond(mut s, op, id, .{ status: 1 })
         return
     }
     s.last_id = id
-    let index = std.bytes.load_u64_le(r.bytes, 12)
-    let count = std.bytes.load_u32_le(r.bytes, 20)
-    let answer = if op == RIDES_READ && r.used == HEADER + 8 {
+    let index = std.bytes.load_u64_le(s.frame.bytes, 12)
+    let count = std.bytes.load_u32_le(s.frame.bytes, 20)
+    let answer = if op == RIDES_READ && used == HEADER + 8 {
         let .Some(catalog) = s.catalog else { return }
-        let store = std.bytes.load_u64_le(r.bytes, HEADER)
-        rides(catalog, store, index, count, mut s.reply[HEADER..])
-    } else if op == TERRAIN_CRC && r.used == HEADER {
+        let store = std.bytes.load_u64_le(s.frame.bytes, HEADER)
+        rides(catalog, store, index, count, mut s.frame.bytes[HEADER..])
+    } else if op == TERRAIN_CRC && used == HEADER {
         let .Some(error) = start_crc(mut s.terrain, index, count) else { return }
         error
-    } else if r.used != HEADER || index != 0 || count != 0 {
+    } else if op >= FILES_STATUS && op <= FILES_STAT {
+        files(mut s.upload, op, index, count, used - HEADER, mut s.frame.bytes[HEADER..]) catch {
+            error => file_error(error)
+        }
+    } else if used != HEADER || index != 0 || count != 0 {
         Answer { status: 1 }
     } else {
         match op {
-            HELLO => hello(mut s.reply[HEADER..]),
+            HELLO => hello(mut s.frame.bytes[HEADER..]),
             END => Answer { ending: true },
-            TERRAIN_STATUS => terrain_status(mut s.terrain, mut s.reply[HEADER..]),
+            TERRAIN_STATUS => terrain_status(mut s.terrain, mut s.frame.bytes[HEADER..]),
             _ => Answer { status: 1 },
         }
     }
@@ -86,7 +93,8 @@ priv fn serve(mut s: Session) needs { vana.card.Blocks } {
 priv fn respond(mut s: Session, op: u16, id: u32, answer: Answer) {
     s.ending = answer.ending
     s.end = HEADER + answer.length
-    encode(mut s.reply, op, id, answer)
+    if answer.status != 0 && s.upload is .Writing(_) { s.upload = .Idle }
+    encode(mut s.frame.bytes, op, id, answer)
 }
 
 priv fn encode(mut out: [u8], op: u16, id: u32, answer: Answer) {
@@ -107,7 +115,7 @@ priv fn rides(catalog: vana.card.Catalog, store: u64, index: u64, wanted: u32, m
     needs { vana.card.Blocks } {
     if store != catalog.store { return .{ status: 6 } }
     if index >= catalog.slots.to_u64() || wanted == 0 { return .{ status: 4 } }
-    let count = std.num.min(wanted, std.num.min(catalog.slots - index.to_u32(), (out.len() / 258).to_u32()))
+    let count = std.num.min(wanted, std.num.min(catalog.slots - index.to_u32(), 6))
     for i in 0..count.to_u64() {
         let at = i * 258
         catalog.read((index + i).to_u32(), mut out[at + 2..at + 258]) catch {

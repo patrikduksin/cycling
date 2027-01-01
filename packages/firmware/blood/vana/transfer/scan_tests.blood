@@ -29,7 +29,7 @@ impl verify.Model<History, Event> for ScanModel {
         .Some(next)
     }
     fn check(m: Self, h: History, mut broken: Vec<verify.FailureId>) {
-        provide { PackDisk(.None) } {
+        provide { PackDisk(.None), NoWrites } {
             if !check_history(h, m.lose_reset) {
                 broken.push(verify.FailureId.invariant("crc", .Custom("unexpected reads or reply")))
             }
@@ -38,10 +38,10 @@ impl verify.Model<History, Event> for ScanModel {
 }
 
 // Nine sectors need two passes. The host can drain the reply in two writes.
-priv fn check_history(h: History, lose_reset: bool) -> bool needs { vana.card.Blocks, Reads } {
+priv fn check_history(h: History, lose_reset: bool) -> bool needs { vana.card.Blocks, vana.card.Write, Reads } {
     let s = selected()
     let frame = request(16, 0, 9)
-    feed(mut s, frame[..36])
+    feed(mut s, frame)
     let live = true
     let reads: u32 = 0
     let sent: u64 = 0
@@ -51,7 +51,7 @@ priv fn check_history(h: History, lose_reset: bool) -> bool needs { vana.card.Bl
                 if live { reads = std.num.min(9, reads + 8) }
                 s.pump(2)
             },
-            .Replay => feed(mut s, frame[..36]),
+            .Replay => feed(mut s, frame),
             .Send => {
                 if live && reads == 9 && sent < 40 {
                     s.sent(20)

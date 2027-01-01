@@ -159,7 +159,7 @@ priv fn select_sensor(mut view: vana.ui.SensorView, mut selected: Option<vana.co
 
 /// Consume the gesture against the rows actually shown. A result arriving
 /// during a press must never turn a blank row into a pairing request.
-pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64) -> bool {
+pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64) -> bool needs { vana.trace.Sink } {
     if app.summary().phase != .Home && link.gnss_status().resume_at_ms.is_some() {
         let _ = link.gnss_resume(now)
     }
@@ -219,7 +219,7 @@ pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64)
                 link.cancel_zero()
                 select_sensor(mut view, mut app.menu.selected, mut link, index, now)
             }
-            app.reconcile(mut link)
+            app.reconcile(mut link, now)
             let current = link.saved()
             app.radar_paired = current.active(40).is_some()
             if old != current {

@@ -28,16 +28,19 @@ pub fn App.traffic(app: App) -> Option<vana.radar.Snapshot> {
     if app.radar_paired { .Some(app.radar()) } else { .None }
 }
 
-pub fn App.reconcile(mut app: App, mut link: vana.companion.Link) {
+priv const ANT_KINDS: [u8; 6] = [11, 40, 120, 121, 122, 123]
+
+pub fn App.reconcile(mut app: App, mut link: vana.companion.Link, now: u64) needs { vana.trace.Sink } {
     if !link.channels_changed() { return }
-    let kinds: [u8; 6] = [11, 40, 120, 121, 122, 123]
-    for kind in kinds {
-        if !link.owns(kind) { app.ant_lost(kind) }
+    for kind in ANT_KINDS {
+        if link.owns(kind) { trace_received(mut app, now, .Link(kind, .Connected)) }
+        else { app.ant_lost(now, kind) }
     }
 }
 
 /// A new connection cannot inherit a reading or a revolution counter.
-pub fn App.ant_lost(mut app: App, kind: u8) {
+pub fn App.ant_lost(mut app: App, now: u64, kind: u8) needs { vana.trace.Sink } {
+    trace_received(mut app, now, .Link(kind, .Disconnected))
     match kind {
         11 => {
             app.ant.power = Gauge {}
@@ -55,20 +58,20 @@ pub fn App.ant_lost(mut app: App, kind: u8) {
     }
 }
 
-pub fn App.ant_command(mut app: App, mut link: vana.companion.Link, text: str, now: u64) -> vana.console.Reply {
+pub fn App.ant_command(mut app: App, mut link: vana.companion.Link, text: str, now: u64) -> vana.console.Reply needs { vana.trace.Sink } {
     let response = link.ant_command(text, now)
-    app.reconcile(mut link)
+    app.reconcile(mut link, now)
     response
 }
 
 pub fn App.next_report(mut app: App, mut link: vana.companion.Link, now: u64) -> Option<Delivery> needs { vana.trace.Sink } {
     let event = link.next()
-    app.reconcile(mut link)
+    app.reconcile(mut link, now)
     .Some(app.deliver(now, event?))
 }
 
 pub fn App.deliver(mut app: App, now: u64, event: vana.companion.Event) -> Delivery needs { vana.trace.Sink } {
-    trace_received(mut app, now, event)
+    trace_received(mut app, now, .Report(event))
     app.companion(now, event)
 }
 

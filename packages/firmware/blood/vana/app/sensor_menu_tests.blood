@@ -12,6 +12,10 @@ priv struct SensorHistory {
 @derive(Copy)
 priv struct SensorModel { drop_loss: bool = false }
 
+priv fn manage_menu(mut app: App, mut link: vana.companion.Link, now: u64) {
+    provide { vana.trace.Buffer(0, false) } { let _ = app.manage_sensors(mut link, now) }
+}
+
 impl verify.Model<SensorHistory, SensorStep> for SensorModel {
     fn init(_m: Self, mut out: Vec<SensorHistory>) { out.push(.{}) }
 
@@ -33,11 +37,11 @@ impl verify.Model<SensorHistory, SensorStep> for SensorModel {
         let link = vana.companion.Link.new(0, saved)
         let app = App.empty()
         app.controls.sensor_request = true
-        let _ = app.manage_sensors(mut link, 0)
+        manage_menu(mut app, mut link, 0)
         let _ = app.input(400, .Button(.Act))
-        let _ = app.manage_sensors(mut link, 400)
+        manage_menu(mut app, mut link, 400)
         let _ = app.input(800, .Button(.Move))
-        let _ = app.manage_sensors(mut link, 800)
+        manage_menu(mut app, mut link, 800)
         let lost = false
         let opened: u64 = 800
         for i in 0..h.count {
@@ -55,7 +59,7 @@ impl verify.Model<SensorHistory, SensorStep> for SensorModel {
                 },
             }
             let _ = app.input(now, event)
-            let _ = app.manage_sensors(mut link, now)
+            manage_menu(mut app, mut link, now)
             let confirmed = before.page == .Forget && h.steps[i] == .Act && !lost && now - opened >= 1000
             if (link.saved() != saved) != confirmed {
                 broken.push(verify.FailureId.invariant("sensors", .Custom("unsafe forget")))

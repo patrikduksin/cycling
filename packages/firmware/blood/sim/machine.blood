@@ -18,7 +18,7 @@ priv fn occupied(m: Machine) -> bool {
 }
 
 priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
-    needs { vana.preferences.Reader, AccessPoint, Peer, PhonePeer } {
+    needs { vana.trace.Sink, vana.preferences.Reader, AccessPoint, Peer, PhonePeer } {
     AccessPoint.reset()
     Peer.reset()
     PhonePeer.reset()
@@ -57,7 +57,7 @@ priv fn draw_frame(mut m: Machine, mut app: vana.app.App, now: u64) {
     }
 }
 
-priv fn pump(mut m: Machine, mut app: vana.app.App, now: u64) -> bool {
+priv fn pump(mut m: Machine, mut app: vana.app.App, now: u64) -> bool needs { vana.trace.Sink } {
     m.cues.observe(mut app, mut m.link.sound, now)
     let sent = m.link.poll(now, app.standby() == .Awake).is_some()
     if sent {
@@ -65,7 +65,7 @@ priv fn pump(mut m: Machine, mut app: vana.app.App, now: u64) -> bool {
         if failed { m.fail_gnss = false }
         app.gnss_submitted(mut m.link, now, !failed)
     }
-    app.reconcile(mut m.link)
+    app.reconcile(mut m.link, now)
     sent
 }
 

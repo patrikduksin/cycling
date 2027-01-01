@@ -27,7 +27,7 @@ priv fn observation(mut app: vana.app.App, now: u64, command: str) -> Option<van
         "ANT_LOST" if fields.len() == 2 => {
             let kind = std.num.parse_u8(fields[1]) ?? return .None
             if kind != 11 && kind != 40 && (kind < 120 || kind > 123) { return .None }
-            app.ant_lost(kind)
+            app.ant_lost(now, kind)
             return .Some(.Drive(.Tick))
         },
         "ANT_PAGE" if fields.len() == 3 => {

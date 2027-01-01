@@ -181,7 +181,7 @@ priv fn advance(mut app: vana.app.App, now: u64, event: vana.app.Event, injectio
 }
 
 priv fn settle(mut m: Machine, mut app: vana.app.App, now: u64)
-    needs { vana.preferences.Reader, vana.preferences.Writer, vana.app.Nonce, vana.app.Storage, vana.app.Slots, vana.app.Internal,
+    needs { vana.trace.Sink, vana.preferences.Reader, vana.preferences.Writer, vana.app.Nonce, vana.app.Storage, vana.app.Slots, vana.app.Internal,
             vana.card.Blocks, vana.card.Write, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
             vana.wifi.Radio, vana.wifi.Access } {
     if app.manage_sensors(mut m.link, now) { app.request_redraw() }
@@ -352,6 +352,7 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
             },
             "RX LOSS" => {
                 m.link.loss(now)
+                app.reconcile(mut m.link, now)
                 advance(mut app, now, .Sensor(.Loss), injected)?
             },
             _ if command.starts_with("ANT CONNECT ") || command.starts_with("ANT DISCONNECT ") => {

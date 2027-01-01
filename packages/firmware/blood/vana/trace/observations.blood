@@ -1,6 +1,7 @@
 namespace vana.trace
 
 priv const CAP_ANT: u8 = 1
+priv const OP_ANT_CHANNELS: u8 = 9
 priv const OP_ANT_TAKE_PACKET: u8 = 10
 priv const CAP_INPUT_SOURCE: u8 = 7
 priv const OP_TAKE_EDGE: u8 = 1
@@ -137,11 +138,32 @@ pub fn Block.sensor(mut b: Block, now: u64, report: vana.sensors.Report) -> bool
     }
 }
 
-pub fn Block.ant(mut b: Block, now: u64, kind: u8, data: [u8; 8], generation: u32) -> bool needs { Sink } {
-    let w = Binary.new(b.now)
+priv fn ant_identity(mut w: Binary, kind: u8) {
     w.byte(kind)
     w.varint(ANON_ANT_NUMBER)
     w.byte(ANON_ANT_TX)
+}
+
+@derive(Copy, Eq)
+pub enum AntLink { Connected, Disconnected }
+
+pub fn Block.ant_link(mut b: Block, channel: u8, kind: u8, link: AntLink, generation: u32) -> bool needs { Sink } {
+    let w = Binary.new(b.now)
+    w.byte(channel)
+    w.byte(1) // Some(ant::Snapshot)
+    w.byte(0) // scanning
+    w.byte(match link { .Connected => 2, .Disconnected => 4 })
+    w.byte(1) // selected
+    ant_identity(mut w, kind)
+    w.varint(generation.to_u64())
+    w.bytes([0; 6]) // five counters and age_ms: None
+    w.byte(1) // stale until the first packet
+    b.record(CAP_ANT, OP_ANT_CHANNELS, w)
+}
+
+pub fn Block.ant(mut b: Block, now: u64, kind: u8, data: [u8; 8], generation: u32) -> bool needs { Sink } {
+    let w = Binary.new(b.now)
+    ant_identity(mut w, kind)
     w.bytes(data)
     w.time(now)
     w.varint(generation.to_u64())

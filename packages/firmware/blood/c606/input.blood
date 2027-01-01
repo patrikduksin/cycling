@@ -13,7 +13,7 @@ priv fn drain_reports(mut device: Device, now: u64) -> bool needs { Board, vana.
         let n = Board.companion(mut bytes)
         if n < 0 || n.to_u64() > bytes.len() {
             device.link.loss(now)
-            device.app.reconcile(mut device.link)
+            device.app.reconcile(mut device.link, now)
             let _ = device.app.deliver(now, .Sensor(.Loss))
             device.rx_loss = device.rx_loss.saturating_add(1)
             return false
@@ -45,7 +45,7 @@ priv fn pump_companion(mut device: Device, now: u64) needs { Board, vana.trace.S
         if device.link.gnss_boundary() { device.gps.discard = true }
         device.app.gnss_submitted(mut device.link, uptime_us() / 1000, sent)
     }
-    device.app.reconcile(mut device.link)
+    device.app.reconcile(mut device.link, now)
 }
 
 priv struct GpsRx {

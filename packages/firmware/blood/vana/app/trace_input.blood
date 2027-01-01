@@ -33,6 +33,23 @@ priv fn put_crank(mut data: [u8], crank: vana.sensors.Crank) {
     std.bytes.store_u16_le_slice(mut data, 2, crank.count)
 }
 
+@derive(Copy)
+priv struct TraceChannel {
+    link: vana.trace.AntLink = .Disconnected,
+    generation: u32 = 0,
+}
+
+// A trace can start mid-connection. Its first page also establishes the link.
+priv fn trace_channel(mut s: Flight, now: u64, kind: u8, link: vana.trace.AntLink) -> Option<u32> needs { vana.trace.Sink } {
+    let i = std.slice.find_index(ANT_KINDS[..], { t => t == kind })?
+    let channel = s.channels[i]
+    if channel.link == link { return .Some(channel.generation) }
+    let generation = channel.generation.wrapping_add(1)
+    if !pass_time(mut s, now) || !s.log.ant_link(i.to_u8(), kind, link, generation) { return .None }
+    s.channels[i] = .{ link, generation }
+    .Some(generation)
+}
+
 // Rebuild only data pages. Receiver addresses and pairing exchanges stay outside the trace.
 priv fn received_event(mut s: Flight, now: u64, event: vana.companion.Event) -> bool needs { vana.trace.Sink } {
     if !pass_time(mut s, now) { return false }
@@ -64,5 +81,6 @@ priv fn received_event(mut s: Flight, now: u64, event: vana.companion.Event) -> 
             if crank is .Some(turn) { put_crank(mut data, turn); 121 } else { 123 }
         },
     }
-    s.log.ant(now, kind, data, 0)
+    let .Some(generation) = trace_channel(mut s, now, kind, .Connected) else { return false }
+    s.log.ant(now, kind, data, generation)
 }

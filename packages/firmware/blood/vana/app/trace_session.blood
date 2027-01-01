@@ -5,6 +5,7 @@ priv struct Flight {
     failed: bool = false,
     pending: Option<u64> = .None,
     sequence: u32 = 0,
+    channels: [TraceChannel; 6] = [TraceChannel {}; 6],
     phase: str = "",
     page: str = "",
     shown_at: Option<u64> = .None,
@@ -105,10 +106,19 @@ priv fn sealed_bytes(app: App) -> u64 {
     if app.flight is .Some(boxed) { boxed.view_of()[0].log.sealed() } else { 0 }
 }
 
-priv fn trace_received(mut app: App, now: u64, event: vana.companion.Event) needs { vana.trace.Sink } {
+@derive(Copy)
+priv enum Receipt { Report(vana.companion.Event), Link(u8, vana.trace.AntLink) }
+
+priv fn trace_received(mut app: App, now: u64, event: Receipt) needs { vana.trace.Sink } {
     let .Some(boxed) = app.flight.take() else { return }
     let slot = boxed.view_of_mut()
-    if !slot[0].failed && !received_event(mut slot[0], now, event) { slot[0].failed = true }
+    if !slot[0].failed {
+        let ok = match event {
+            .Report(report) => received_event(mut slot[0], now, report),
+            .Link(kind, link) => trace_channel(mut slot[0], now, kind, link).is_some(),
+        }
+        slot[0].failed = !ok
+    }
     app.flight = .Some(move boxed)
 }
 

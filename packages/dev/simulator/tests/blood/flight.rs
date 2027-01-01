@@ -1,11 +1,17 @@
 use crate::blood_sim;
+use device_api::ant::LinkState;
 use firmware_services::trace::{self, End, Event};
+use shell_simulator::trace::world::{self, World};
 use shell_simulator::trace::{blood, secret, timeline};
 use std::fmt::Write as _;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::{env, fs, process::Command};
 
 fn record(script: &str) -> Vec<u8> {
+    record_with(script, &["--ride"])
+}
+
+fn record_with(script: &str, flags: &[&str]) -> Vec<u8> {
     let dir = env::temp_dir().join(format!(
         "blood-trace-{}-{:?}",
         std::process::id(),
@@ -17,12 +23,13 @@ fn record(script: &str) -> Vec<u8> {
     fs::write(&script_path, script).unwrap();
     let plain = Command::new(blood_sim())
         .arg(&script_path)
-        .arg("--ride")
+        .args(flags)
         .output()
         .unwrap();
     let tracked = Command::new(blood_sim())
         .arg(&script_path)
-        .args(["--ride", "--write-trace"])
+        .args(flags)
+        .arg("--write-trace")
         .arg(&trace_path)
         .output()
         .unwrap();
@@ -44,6 +51,96 @@ fn record(script: &str) -> Vec<u8> {
     );
     fs::remove_dir_all(dir).unwrap();
     bytes
+}
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
+fn ant_loss_clears_the_display_before_expiry_and_starts_a_new_generation() {
+    let bytes = record(
+        "0 ACT\n100 ANT_PAGE 120 0000000000000096\n200 ANT_PAGE 123 0000000000040100\n\
+         1200 ANT_PAGE 123 0000000000080200\n1500 ANT_LOST 120\n2000 SHOW\n\
+         2100 ANT_PAGE 120 0000000000000097\n2200 ANT_PAGE 123 00000000000C0300\n3000 SHOW\n",
+    );
+    let cmp = blood::compare(&bytes, blood_sim()).unwrap();
+    assert!(cmp.matched(), "{cmp}");
+    assert_eq!(cmp.coverage.inputs["ANT_LOST"], 1);
+    let replay = blood::translate(&bytes).unwrap();
+    assert!(replay.script.contains("1500 ANT_LOST 120\n"));
+    let heart = replay
+        .checks
+        .iter()
+        .filter_map(|check| Some((check.at_ms, timeline::field(check.shown.as_deref()?, "hr")?)));
+    assert_eq!(
+        heart.collect::<Vec<_>>(),
+        [(0, "--"), (1000, "150"), (2000, "--"), (3000, "151")]
+    );
+    let mut links = Vec::new();
+    let mut packets = Vec::new();
+    for event in trace::decode(&bytes).unwrap().1 {
+        let Event::Call(call) = event else { continue };
+        match world::read(&call).unwrap() {
+            World::AntLink {
+                channel,
+                snapshot: Some(s),
+            } => {
+                let id = s.selected.unwrap();
+                if id.device_type == 120 {
+                    links.push((call.now_ms, channel, s.link, s.generation));
+                }
+            }
+            World::AntPacket(p) => packets.push((p.identity.device_type, p.generation)),
+            _ => {}
+        }
+    }
+    let channel = links[0].1;
+    assert_eq!(
+        links,
+        [
+            (100, channel, LinkState::Connected, 1),
+            (1500, channel, LinkState::Disconnected, 2),
+            (2100, channel, LinkState::Connected, 3),
+        ]
+    );
+    assert_eq!(packets, [(120, 1), (123, 1), (123, 1), (120, 3), (123, 1)]);
+}
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
+fn companion_disconnect_and_uart_loss_are_replayed_at_the_fault_time() {
+    // The bench simulator has a saved synthetic heart strap.
+    let startup = "a50c6ff10410f10100000000960049f6a50c6ff10410f102000000009600cb2ea50c6ff10410f1032efb159c9a007f1f";
+    for loss in ["RX a50c6ff1040117783400050400002eea", "RX LOSS"] {
+        let script = format!(
+            "100 RX {startup}\n3000 RX {startup}\n3010 ANT CONNECT HR\n\
+             3011 RX a50c6ff104011778340005030000be6f\n3020 RX a50c6ff104788700000000000193939d\n\
+             3050 ACT\n4050 SHOW\n4055 {loss}\n5055 SHOW\n"
+        );
+        let bytes = record_with(&script, &[]);
+        let cmp = blood::compare(&bytes, blood_sim()).unwrap();
+        assert!(cmp.matched(), "{cmp}");
+        let replay = blood::translate(&bytes).unwrap();
+        assert!(replay.script.contains("4055 ANT_LOST 120\n"));
+        assert!(secret::secrets(&bytes).is_empty());
+        for event in trace::decode(&bytes).unwrap().1 {
+            match event {
+                Event::Call(call) => {
+                    let id = match world::read(&call).unwrap() {
+                        World::AntLink {
+                            snapshot: Some(s), ..
+                        } => s.selected.unwrap(),
+                        World::AntPacket(p) => p.identity,
+                        _ => continue,
+                    };
+                    assert_eq!(
+                        (id.device_type, id.device_number, id.transmission_type),
+                        (120, 1, 1)
+                    );
+                }
+                Event::Command(text) => assert_eq!(text, "VANA ACT"),
+                _ => {}
+            }
+        }
+    }
 }
 
 #[test]

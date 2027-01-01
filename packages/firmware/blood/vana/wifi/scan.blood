@@ -101,17 +101,21 @@ priv fn scan_active(s: Scan) -> bool {
     s.phase is .Recovering || s.phase is .Starting || s.phase is .Scanning
 }
 
-priv fn Scan.fail_with(mut s: Scan, fault: Fault) {
+priv fn fail_scan(mut s: Scan, fault: Fault) {
     s.phase = .Failed
     s.fault = fault
+}
+
+priv fn reset_scan(mut s: Scan, now: u64) {
+    let phase: Phase = if s.phase is .Failed && !(s.station is .Ready) { .Recovering } else { .Starting }
+    s = Scan { station: s.station, phase, since: now }
 }
 
 pub fn Scan.command(mut s: Scan, text: str, now_ms: u64) -> vana.console.Reply needs { Radio } {
     match text {
         "WIFI SCAN" => {
             if scan_active(s) { return scan_reply(s, "BUSY") }
-            let next_phase: Phase = if s.phase is .Failed { .Recovering } else { .Starting }
-            s = Scan { station: s.station, phase: next_phase, since: now_ms }
+            reset_scan(mut s, now_ms)
             s.poll(now_ms)
             if s.phase is .Failed { return scan_reply(s, "ERROR") }
         },
@@ -134,10 +138,9 @@ pub fn Scan.command(mut s: Scan, text: str, now_ms: u64) -> vana.console.Reply n
 pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
     let cleanup = s.station is .Cancelling(_) && (s.phase is .Cancelled || s.fault is .ScanTimeout)
     if !scan_active(s) && !cleanup { return }
-    let elapsed = now_ms.saturating_sub(s.since)
     if s.phase is .Recovering {
-        if elapsed >= RECOVER_TIMEOUT_MS {
-            s.fail_with(.CancelError)
+        if now_ms.saturating_sub(s.since) >= RECOVER_TIMEOUT_MS {
+            fail_scan(mut s, .CancelError)
             return
         }
         if !cancel(mut s.station, now_ms) {
@@ -147,16 +150,21 @@ pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
         s.phase = .Starting
         s.since = now_ms
     }
+    let event: Event = if s.station is .Setup(_) { .None } else { Radio.event() }
+    advance_scan(mut s, now_ms, event)
+}
 
-    if !settle(mut s.station, now_ms) {
-        s.fail_with(.RadioError)
+priv fn advance_scan(mut s: Scan, now_ms: u64, event: Event) needs { Radio } {
+    let elapsed = now_ms.saturating_sub(s.since)
+    if !settle(mut s.station, now_ms, event) {
+        fail_scan(mut s, .RadioError)
         return
     }
 
     if s.phase is .Starting {
-        if now_ms.saturating_sub(s.since) >= START_TIMEOUT_MS {
+        if elapsed >= START_TIMEOUT_MS {
             if s.station is .Starting { let _ = stop(mut s.station) }
-            s.fail_with(.StartTimeout)
+            fail_scan(mut s, .StartTimeout)
             return
         }
         match start(mut s.station) {
@@ -165,7 +173,7 @@ pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
                 s.since = now_ms
             },
             .Busy => { s.retries = s.retries.saturating_add(1) },
-            .Failed => s.fail_with(.RadioError),
+            .Failed => fail_scan(mut s, .RadioError),
         }
         return
     }
@@ -178,7 +186,7 @@ pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
             let ssid: [u8; 32] = [0; 32]
             let .Some(ap) = Radio.read(mut ssid) else {
                 let _ = clear(mut s.station)
-                s.fail_with(.RadioError)
+                fail_scan(mut s, .RadioError)
                 return
             }
             s.reports += 1
@@ -186,7 +194,7 @@ pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
         }
         if s.reports == limit {
             if !clear(mut s.station) {
-                s.fail_with(.RadioError)
+                fail_scan(mut s, .RadioError)
                 return
             }
             s.phase = .Done
@@ -199,6 +207,6 @@ pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
         if !cancel(mut s.station, now_ms) && s.station is .Scanning {
             let _ = stop(mut s.station)
         }
-        s.fail_with(.ScanTimeout)
+        fail_scan(mut s, .ScanTimeout)
     }
 }

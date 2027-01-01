@@ -12,6 +12,7 @@ pub enum Start { Started, Busy, Failed }
 pub service Radio {
     fn setup(step: Setup) -> bool;
     fn event() -> Event;
+    fn rssi() -> Option<i32>;
     fn scan(dwell_ms: u32) -> Start;
     fn cancel() -> bool;
     fn stop() -> bool;
@@ -79,9 +80,8 @@ priv fn cancel(mut r: Station, now: u64) -> bool needs { Radio } {
 
 // SCAN_DONE has no caller token. Wait for the old completion before reuse.
 // If it never comes, require STA_STOP on the same event loop before restarting.
-priv fn settle(mut r: Station, now: u64) -> bool needs { Radio } {
+priv fn settle(mut r: Station, now: u64, event: Event) -> bool needs { Radio } {
     if r is .Setup(_) { return true }
-    let event = Radio.event()
     if event is .Stopped {
         let lost = r is .Scanning || r is .Draining(_)
         r = .Setup(.Start)

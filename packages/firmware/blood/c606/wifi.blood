@@ -7,6 +7,7 @@ priv extern service Wifi {
     fn install(ssid: [u8], password: [u8], wpa3: u8) -> i32 = "board_wifi_install"
     fn connect() -> i32 = "esp_wifi_connect"
     fn address() -> i32 = "board_wifi_address"
+    fn rssi(mut dbm: i32) -> i32 = "board_wifi_rssi"
     fn forget() -> i32 = "board_wifi_forget"
     fn create_loop() -> i32 = "board_wifi_loop"
     fn listen() -> i32 = "board_wifi_listen"
@@ -29,6 +30,10 @@ priv layer WifiStation: vana.wifi.Radio, vana.wifi.Access needs { Wifi } {
     }
     fn connect() -> bool { Wifi.connect() == 0 }
     fn address() -> bool { Wifi.address() == 1 }
+    fn rssi() -> Option<i32> {
+        let dbm: i32 = 0
+        if Wifi.rssi(mut dbm) == 0 { .Some(dbm) } else { .None }
+    }
     fn forget() -> bool { Wifi.forget() == 0 }
     fn setup(step: vana.wifi.Setup) -> bool {
         match step {

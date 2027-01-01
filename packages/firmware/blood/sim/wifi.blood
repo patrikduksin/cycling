@@ -40,7 +40,7 @@ priv layer WifiLab: vana.wifi.Radio, vana.wifi.Access, AccessPoint {
         value
     }
     fn scan(dwell_ms: u32) -> vana.wifi.Start {
-        if ready.get() || dwell_ms != 250 { return .Failed }
+        if (ready.get() && !up.get()) || dwell_ms != 250 { return .Failed }
         remaining.set(2)
         next.set(.Done)
         .Started
@@ -70,6 +70,7 @@ priv layer WifiLab: vana.wifi.Radio, vana.wifi.Access, AccessPoint {
     }
     fn connect() -> bool { ready.get() }
     fn address() -> bool { up.get() }
+    fn rssi() -> Option<i32> { if ready.get() { .Some(-50) } else { .None } }
     fn forget() -> bool { ready.set(false); true }
 }
 
@@ -83,5 +84,23 @@ test "the simulated scan returns two names to the phone and only counts to the c
         let data = scan.command("WIFI STATUS", 20).data
         assert data.contains("valid=2 open=0 wpa2=1 wpa3=1")
         assert !data.contains("Workshop") && !data.contains("Cafe")
+    }
+}
+
+test "the phone can rescan while the station has an address" {
+    provide { WifiLab } {
+        let c = vana.wifi.Client.new()
+        assert c.phone_configure(0, vana.wifi.Network.new("Workshop", "test-only", false)) == .Some(1)
+        c.poll(1)
+        assert AccessPoint.input("AIR JOINED")
+        c.poll(2)
+        assert AccessPoint.input("AIR ADDRESS")
+        c.poll(3)
+        assert c.phone_scan(4) == .Some(2)
+        c.poll(5)
+        let json = c.phone_status()
+        assert json.contains("\"state\":\"connected\",\"online\":true,\"rssi\":-50")
+        assert json.contains("\"ssid\":\"Cafe\"") && !json.contains("test-only")
+        assert !c.busy() && c.status().link == .Address
     }
 }

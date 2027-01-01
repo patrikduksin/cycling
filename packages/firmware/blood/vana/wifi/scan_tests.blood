@@ -46,6 +46,7 @@ priv struct Driver {
     priv cleared: u8 = 0,
     priv configured: bool = false,
     priv has_address: bool = false,
+    priv signal: Option<i8> = .Some(-63),
     priv stop_fails: bool = false,
     priv forget_fails: bool = false,
     priv connect_fails: bool = false,
@@ -83,14 +84,14 @@ priv layer Bench: Radio, Access, Control {
             let e = d.event
             d.event = .None
             if e is .Done || e is .Failed || e is .Stopped { d.pending = false }
-            if e is .Stopped { d.stopping = false }
+            if e is .Stopped { d.stopping = false; d.has_address = false }
             e
         }
     }
     fn scan(dwell_ms: u32) -> Start {
         assert dwell_ms == 250
         state.with { mut d =>
-            if d.pending || d.stopping || d.remaining > 0 || d.configured { d.overlap = true }
+            if d.pending || d.stopping || d.remaining > 0 || (d.configured && !d.has_address) { d.overlap = true }
             if d.start is .Started {
                 d.pending = true
                 d.scans += 1
@@ -120,6 +121,7 @@ priv layer Bench: Radio, Access, Control {
             !d.connect_fails
         }
     }
+    fn rssi() -> Option<i32> { state.with { mut d => d.signal.map { move dbm => dbm.to_i32() } } }
     fn address() -> bool {
         state.with { mut d =>
             d.checked += 1

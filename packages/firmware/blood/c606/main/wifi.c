@@ -91,6 +91,14 @@ int32_t board_wifi_forget(void)
     return esp_wifi_set_config(WIFI_IF_STA, &cfg);
 }
 
+int32_t board_wifi_rssi(int32_t *dbm)
+{
+    int rssi;
+    esp_err_t err = esp_wifi_sta_get_rssi(&rssi);
+    if (err == ESP_OK) *dbm = rssi;
+    return err;
+}
+
 int32_t board_wifi_address(void)
 {
     esp_netif_ip_info_t info;

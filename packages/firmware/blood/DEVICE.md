@@ -204,7 +204,22 @@ the final write acknowledgement, remount to check which update took effect.
 Read the saved summary with `WORKOUT HISTORY BULK <id>` or
 `WORKOUT HISTORY INTERNAL <id>` according to the ride journal.
 
-## Record a short diagnostic trace
+## Inspect a recording
+
+Ride builds start a v10 trace at boot when the card is writable. `TRACE STATUS`
+shows the automatic recorder under `trace` and the manual capture under `state`.
+Use `file` with `cargo dev files get` to copy the committed prefix of a live
+recording. The recorder seals a block every five seconds and drains to STORE
+in small steps. It finishes pending writes before USB transfers, sleep or a
+requested restart. A full directory can rotate its oldest canonical trace.
+
+The 256 KiB PSRAM ring holds complete blocks. After a warm reset the recorder
+checks the retained cursor, block checksums and the previous file before
+appending a missing tail. `salvaged` counts newly acknowledged bytes. Check
+`pending`, `refused`, `recovery` and `why` for backlog or errors. A cold boot
+discards the ring. Ride recording uses a separate journal.
+
+### Capture a short diagnostic trace
 
 On a ride image, use `cargo dev terminal`. At Home send `ACTIVITY`, then
 `TRACE START`. Exercise the ride, finish it and send `TRACE STOP` at Done.
@@ -212,11 +227,12 @@ Check `TRACE STATUS` for `state=saved` with the STORE path, `state=full` or an e
 Exit the terminal and copy the file with `cargo dev files get`. Compare it
 with the [host simulator](README.md#compare-a-c606-recording).
 
-The recorder reserves 512 KiB of PSRAM. `sealed` counts complete blocks.
+Starting a manual capture closes the automatic trace for this boot.
+The manual recorder reserves 512 KiB of PSRAM. `sealed` counts complete blocks.
 A full buffer discards the capture and reports `reason=capacity`. Use
 `TRACE CANCEL` to discard an active capture. Restart, phone sync and USB
 volume transfers are blocked through publication. A power cut loses the
-unpublished capture. Ride recording uses its own journal.
+unpublished manual capture.
 
 The default stop needs a free directory slot and free chunks. When the
 directory is full, `state=full` holds the frozen trace in RAM without writing.

@@ -72,7 +72,8 @@ Missing input, lost blocks, no comparable fields or a mismatch fail the
 command. The two public [recordings](../../dev/simulator/tests/traces) run
 in `check --reference`.
 
-Use a new output path and a single boot for `--write-trace`. To start a
+The [ride firmware](DEVICE.md#inspect-a-recording) records from boot. On the host,
+use a new output path and a single boot for `--write-trace`. To start a
 fresh capture after boot, add a timed `TRACE START` at Home. The binary
 format is v10. The simulator rejects captures over 64 MiB. On a raw card
 image with STORE, add `--ride --card input.img --save-card copy.img --store-trace`

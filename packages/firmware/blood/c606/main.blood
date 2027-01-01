@@ -5,6 +5,8 @@ priv struct Device {
     lines: vana.console.Lines,
     transfer: vana.transfer.Session,
     trace: vana.app.TraceRecorder,
+    trace_quiet: bool = false,
+    restarting: bool = false,
     link: std.Box<vana.companion.Link>,
     cues: vana.app.Cues,
     settings: vana.preferences.Journal,
@@ -87,7 +89,7 @@ priv fn draw(mut device: Device, now: u64)
 
 @export("vana_run")
 pub fn run(back: u8, next: u8, act: u8) -> u32 {
-    provide { Board, Ble, Phone, Wifi, Datagram, Socket, Sdmmc } {
+    provide { Board, Ble, Phone, Wifi, Datagram, Socket, Sdmmc, TraceRam } {
         if Board.open_usb(vana.transfer.frame_bytes()) != 0 { return 1 }
         let block = Board.largest()
         let frame = vana.ui.WIDTH * vana.ui.HEIGHT * 2
@@ -102,13 +104,14 @@ priv fn open_link(saved: vana.companion.Saved) -> std.Box<vana.companion.Link> n
     std.Box.new(vana.companion.Link.new(uptime_us() / 1000, saved))
 }
 
-priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap) -> u32 needs { Board, Ble, Phone, Wifi, Datagram, Socket, Sdmmc } {
+priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap) -> u32 needs { Board, Ble, Phone, Wifi, Datagram, Socket, Sdmmc, TraceRam } {
     let packets: u32 = if slots == 0 { 0 } else { 16 }
     let verified = Board.ride() && Board.flash_writable() == 1
     provide { Panel, vana.panel.Driver, vana.app.Snapshot(capture),
               Configuration, Random, TouchPort, Card, vana.card.Emmc, Observer, Central, NimBLE, vana.phone.Buffered(packets),
               IntentLog, IntentWriter, WipeData, ReplaceTable, vana.card.EmmcTable, vana.app.Protected(verified),
-              vana.trace.Buffer(TRACE_CAPACITY, true), WifiStation, TimeServer, TcpServer, vana.ui.Text.Silent } {
+              vana.trace.Buffer(TRACE_CAPACITY, true), Retained, vana.trace.Spooling,
+              WifiStation, TimeServer, TcpServer, vana.ui.Text.Silent } {
         let (intent, wipe) = vana.app.Maintenance.open()
         let writable = verified && intent == .Clear
         let panel = vana.panel.Control.start()
@@ -163,14 +166,26 @@ priv fn prepare(mut device: Device, settings: vana.preferences.Settings, can_pai
 priv fn run_passes(mut device: Device, writable: bool) -> u32
     needs { Board, Phone, TouchBus, vana.app.Storage, vana.app.Slots, vana.app.Internal, vana.app.Nonce, vana.app.Maintenance,
             vana.app.RamPower, vana.phone.TcpListener, vana.phone.Tcp,
+            vana.trace.Retained, vana.trace.Memory, vana.trace.Spool,
             vana.app.Display, vana.app.Capture, vana.ui.Text, vana.harness.Frame, vana.panel.Control, vana.trace.Sink,
             vana.card.Blocks, vana.card.Write, vana.card.Access, vana.preferences.Reader, vana.preferences.Writer,
             vana.ble.Radio, vana.ble.Central, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel,
             vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp } {
     device.app.connect_saved(uptime_us() / 1000, mut device.wifi, mut device.ble, Board.sensors())
+    let started = false
     while true {
         let now = uptime_us() / 1000
+        if !started && !device.app.format_locked() && writable && vana.card.Access.writable() {
+            started = true
+            device.trace.boot(Board.random(), now, mut device.app)
+        }
+        if device.restarting {
+            if device.trace.service(now, mut device.app, .Sync) { Board.restart() }
+            Board.wait(1)
+            continue
+        }
         pump_sensors(mut device, now)
+        if device.restarting { continue }
         if device.link.view().power_status().state == .Sleeping {
             let result = Board.sleep()
             let link = device.link.view_of_mut()
@@ -186,22 +201,33 @@ priv fn run_passes(mut device: Device, writable: bool) -> u32
         }
         device.wifi.poll(now)
         device.app.poll_time(now, !device.app.power_locked() && device.wifi.status().link == .Address)
-        if !receive(mut device, now) {
+        // The text acknowledgement can leave immediately. Read binary
+        // frames only once the trace prefix they can see is durable.
+        if (!device.transfer.active() || device.trace_quiet) && !receive(mut device, now) {
             device.lines = vana.console.Lines.new()
             device.transfer.reset()
             device.usb_errors = device.usb_errors.saturating_add(1)
         }
+        if device.restarting { continue }
         pump_harness(mut device, now)
         drive(mut device, now, .Tick)
         if device.app.format_locked() {
             device.phone.suspend()
             draw(mut device, now)
+            if started && device.app.formatting() {
+                device.trace.formatted(mut device.app)
+                started = false
+            }
             if device.app.format_step(now) { Board.restart() }
             Board.wait(5)
             continue
         }
         if !device.transfer.active() && !sharing(device) { device.app.look_ahead(now) }
-        device.trace.poll(mut device.app)
+        let mode: vana.app.TraceMode = if device.transfer.active() && device.trace_quiet { .Transfer }
+            else if device.transfer.active() || device.app.power_locked() { .Sync }
+            else { .Normal }
+        let drained = device.trace.service(now, mut device.app, mode)
+        device.trace_quiet = mode == .Transfer || (mode == .Sync && drained)
         let after_input = uptime_us() / 1000
         if device.browser.active() { pump_browser(mut device, after_input, writable) }
         else if !device.app.power_locked() { pump_phone(mut device, after_input, writable) }

@@ -4,7 +4,7 @@ priv const TRACE_CAPACITY: u64 = 512 * 1024
 
 @inline(never)
 priv fn trace_command(mut device: Device, now: u64, text: str) -> vana.console.Reply
-    needs { Board, vana.card.Access, vana.trace.Sink } {
+    needs { Board, vana.card.Access, vana.trace.Sink, vana.trace.Spool } {
     let start = text == "TRACE START"
     let access: vana.app.TraceAccess = if !Board.ride() || device.app.intent() != .Clear || !vana.card.Access.writable() {
         .ReadOnly
@@ -14,7 +14,7 @@ priv fn trace_command(mut device: Device, now: u64, text: str) -> vana.console.R
         .NoMemory
     } else { .Ready }
     let seed = if start { Board.random() } else { 0 }
-    device.trace.command(text, now, seed, mut device.app, access)
+    device.trace.request(text, now, seed, mut device.app, access)
 }
 
 priv fn info() -> str needs { Board } {
@@ -153,6 +153,7 @@ priv fn storage_command(mut device: Device, now: u64, text: str) -> vana.console
                 && device.app.intent() == .Clear && vana.card.Access.writable()
             let reply = device.transfer.command(now, text, writable)
             if device.transfer.active() {
+                device.trace_quiet = false
                 if writable { device.app.release_terrain() }
                 let _ = device.app.input(now, .Contact(.Invalid))
             }
@@ -293,7 +294,7 @@ priv fn report(device: Device, now: u64, text: str) -> vana.console.Reply needs 
 }
 
 priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
-    needs { Board, Phone, vana.phone.Peripheral, vana.phone.Stream, vana.app.Nonce, vana.app.Internal, vana.app.Slots, vana.trace.Sink, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
+    needs { Board, Phone, vana.phone.Peripheral, vana.phone.Stream, vana.app.Nonce, vana.app.Internal, vana.app.Slots, vana.trace.Sink, vana.trace.Spool, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
     match text {
         _ if text == "POWER" || text.starts_with("POWER ") => power_command(mut device, now, text),
         _ if device.app.power_locked() && text != "GNSS" && text != "GNSS STATUS" && text != "WIFI STATUS"
@@ -373,7 +374,7 @@ priv fn drain(mut transfer: vana.transfer.Session) -> bool needs { Board } {
 
 @inline(never)
 priv fn receive(mut device: Device, now: u64) -> bool
-    needs { Board, Phone, vana.phone.Peripheral, vana.phone.Stream, vana.app.Nonce, vana.app.Internal, vana.app.Slots, vana.trace.Sink, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
+    needs { Board, Phone, vana.phone.Peripheral, vana.phone.Stream, vana.app.Nonce, vana.app.Internal, vana.app.Slots, vana.trace.Sink, vana.trace.Spool, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
     device.transfer.expire(now)
     device.transfer.pump(now)
     if device.transfer.pending().len() > 0 { return drain(mut device.transfer) }
@@ -407,7 +408,8 @@ priv fn receive(mut device: Device, now: u64) -> bool
             }
             let sent = Board.send(message)
             if sent < 0 || sent.to_u64() != message.len() { return false }
-            if restart { Board.restart() }
+            if restart { device.restarting = true; return true }
+            if device.transfer.active() && !device.trace_quiet { return true }
         }
         if !device.transfer.active() || device.transfer.pending().len() > 0 { break }
     }

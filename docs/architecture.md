@@ -50,9 +50,11 @@ If the card fails or fills during a ride, VANA can continue on verified
 internal flash. The live ride keeps its totals and track. Each journal
 stores its own segment with a separate clock and sequence. An interrupted
 append requires recovery before further writes to that journal.
-One USB session owns the volume
-writer and suspends the map reader while sectors can change. Phone sync
-reads a closed journal. The [device guide](../packages/firmware/blood/DEVICE.md)
+The automatic [trace recorder](../packages/firmware/blood/vana/app/automatic_trace.blood)
+drains sealed blocks from retained memory to STORE. At boot it checks the
+last file before replaying a retained tail. One USB session owns the volume
+writer and suspends the trace writer and map reader while sectors can change.
+Phone sync reads a closed ride journal. The [device guide](../packages/firmware/blood/DEVICE.md)
 lists which builds can write each medium.
 
 Use Blood's `verify` package for bounded protocol models. The

@@ -32,7 +32,7 @@ priv fn drain_reports(mut device: Device, now: u64) -> bool needs { Board, vana.
             while next_report(mut device, now) is .Some(delivery) {
                 match delivery {
                     .Drive(event) => drive(mut device, now, event),
-                    .Restart => Board.restart(),
+                    .Restart => { device.restarting = true; return false },
                     .Idle => {},
                 }
             }
@@ -44,11 +44,14 @@ priv fn drain_reports(mut device: Device, now: u64) -> bool needs { Board, vana.
 priv fn pump_companion(mut device: Device, now: u64)
     needs { Board, vana.trace.Sink, vana.app.Storage, vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.phone.Peripheral, vana.ntp.Udp } {
     let drained = drain_reports(mut device, now)
+    if device.restarting { return }
     let at = uptime_us() / 1000
     let link = device.link.view_of_mut()
     device.cues.observe(mut device.app, mut link[0].sound, at)
+    let power = link[0].power_status()
+    let released = power.ready || power.state == .Initializing || device.trace_quiet
     device.app.service_power(mut link[0], mut device.wifi, mut device.ble, mut device.phone, at, .{
-        central: Board.sensors(), drained: drained && !device.transfer.active() && !device.trace.saving(),
+        central: Board.sensors(), drained: drained && released && !device.transfer.active() && !device.trace.saving(),
         dark: device.backlight == 0, panel_ok: device.panel == 0,
     })
     if !drained && !link[0].gnss_status().active() { return }
@@ -87,7 +90,7 @@ priv fn receive_gps(mut rx: GpsRx, mut app: vana.app.App, mut link: vana.compani
 priv fn pump_sensors(mut device: Device, now: u64)
     needs { Board, TouchBus, vana.trace.Sink, vana.app.Storage, vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.phone.Peripheral, vana.ntp.Udp } {
     if (device.ports & 1) != 0 { pump_companion(mut device, now) }
-    if device.link.view().power_status().state == .Sleeping { return }
+    if device.restarting || device.link.view().power_status().state == .Sleeping { return }
     if (device.ports & 2) != 0 {
         let bytes: [u8; 1024] = [0; 1024]
         for _ in 0..4 {

@@ -17,6 +17,21 @@ priv fn payload(app: [u8]) -> [u8; 298] {
     p
 }
 
+test "saved Wi-Fi respects the Rust auth kind, byte lengths and zero padding" {
+    let p = payload(DEFAULTS)
+    assert decode(p).wifi.is_none()
+    p[15] = 2
+    p[16] = 6
+    let _ = std.slice.copy_bytes(mut p[17..23], b"stored")
+    p[49] = 9
+    let _ = std.slice.copy_bytes(mut p[50..59], b"test-only")
+    assert decode(p).wifi == vana.wifi.Network.new(b"stored", b"test-only", true)
+    p[15] = 1
+    assert decode(p).wifi == vana.wifi.Network.new(b"stored", b"test-only", false)
+    p[59] = 1
+    assert decode(p).status == .Foreign && decode(p).wifi.is_none()
+}
+
 test "Rust settings retain the display and distinguish a chosen wheel from the default" {
     let s = decode(payload(CHOSEN))
     assert s.status == .Current && s.brightness == 77 && s.dim_secs == 258 && s.dim_brightness == 12

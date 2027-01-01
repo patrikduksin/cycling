@@ -29,7 +29,7 @@ pub struct Status {
 }
 
 pub struct Scan {
-    priv station: Station = .Setup(.EventLoop),
+    priv station: Station = .Setup(.Network),
     priv phase: Phase = .Idle,
     priv fault: Fault = .None,
     priv since: u64 = 0,
@@ -85,7 +85,7 @@ priv fn backpressure_name(bp: Backpressure) -> str {
     }
 }
 
-priv fn Scan.reply(s: Scan, status: str) -> vana.console.Reply {
+priv fn scan_reply(s: Scan, status: str) -> vana.console.Reply {
     let st = s.status()
     let a = st.summary
     vana.console.Reply {
@@ -94,7 +94,7 @@ priv fn Scan.reply(s: Scan, status: str) -> vana.console.Reply {
     }
 }
 
-priv fn Scan.is_active(s: Scan) -> bool {
+priv fn scan_active(s: Scan) -> bool {
     s.phase is .Recovering || s.phase is .Starting || s.phase is .Scanning
 }
 
@@ -103,22 +103,20 @@ priv fn Scan.fail_with(mut s: Scan, fault: Fault) {
     s.fault = fault
 }
 
-/// Only the explicit WIFI SCAN command can leave Idle or touch the radio.
-/// No association, credential, SSID, or identity commands exist.
 pub fn Scan.command(mut s: Scan, text: str, now_ms: u64) -> vana.console.Reply needs { Radio } {
     match text {
         "WIFI SCAN" => {
-            if s.is_active() { return s.reply("BUSY") }
+            if scan_active(s) { return scan_reply(s, "BUSY") }
             let next_phase: Phase = if s.phase is .Failed { .Recovering } else { .Starting }
             s = Scan { station: s.station, phase: next_phase, since: now_ms }
             s.poll(now_ms)
-            if s.phase is .Failed { return s.reply("ERROR") }
+            if s.phase is .Failed { return scan_reply(s, "ERROR") }
         },
         "WIFI CANCEL" => {
-            if s.is_active() {
+            if scan_active(s) {
                 if !cancel(mut s.station, now_ms) {
                     s.fault = .CancelError
-                    return s.reply("ERROR")
+                    return scan_reply(s, "ERROR")
                 }
                 s.phase = .Cancelled
                 s.fault = .None
@@ -127,12 +125,12 @@ pub fn Scan.command(mut s: Scan, text: str, now_ms: u64) -> vana.console.Reply n
         "WIFI STATUS" => {},
         _ => return vana.console.unsupported(),
     }
-    s.reply("OK")
+    scan_reply(s, "OK")
 }
 
 pub fn Scan.poll(mut s: Scan, now_ms: u64) needs { Radio } {
     let cleanup = s.station is .Cancelling(_) && (s.phase is .Cancelled || s.fault is .ScanTimeout)
-    if !s.is_active() && !cleanup { return }
+    if !scan_active(s) && !cleanup { return }
     let elapsed = now_ms.saturating_sub(s.since)
     if s.phase is .Recovering {
         if elapsed >= RECOVER_TIMEOUT_MS {

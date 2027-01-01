@@ -9,7 +9,7 @@ priv struct Device {
     phone: vana.phone.Sync,
     phone_card: Option<vana.card.Catalog> = .None,
     product: Option<vana.fit.Product>,
-    wifi: vana.wifi.Scan,
+    wifi: vana.wifi.Client,
     settings_from: vana.preferences.Status,
     backlight: u8 = 0,
     harness: vana.harness.Harness,
@@ -96,7 +96,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
     let packets: u32 = if slots == 0 { 0 } else { 16 }
     provide { vana.app.Ram(slots), vana.app.Drives, Panel, vana.panel.Driver, vana.app.Snapshot(capture),
               Configuration, TouchPort, Card, vana.card.Emmc, Observer, NimBLE, vana.phone.Buffered(packets),
-              WifiObserver, vana.ui.Text.Silent } {
+              WifiStation, vana.ui.Text.Silent } {
         let panel = vana.panel.Control.start()
         let touch = open_touch()
         let ports = Board.open_ports()
@@ -106,7 +106,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
             scan: vana.ble.Scan.new(settings.ble),
             phone: vana.phone.Sync.new(),
             product: product(),
-            wifi: vana.wifi.Scan.new(),
+            wifi: vana.wifi.Client.new(std.mem.replace(mut settings.wifi, .None)),
             lines: vana.console.Lines.new(),
             transfer: vana.transfer.Session.new(),
             link: vana.companion.Link.new(uptime_us() / 1000, settings.saved),

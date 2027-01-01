@@ -41,6 +41,16 @@ priv struct Driver {
     priv invalid: bool = false,
     priv reads: u32 = 0,
     priv clears: u32 = 0,
+    priv joins: u8 = 0,
+    priv checked: u8 = 0,
+    priv cleared: u8 = 0,
+    priv configured: bool = false,
+    priv has_address: bool = false,
+    priv stop_fails: bool = false,
+    priv forget_fails: bool = false,
+    priv connect_fails: bool = false,
+    priv install_fails: bool = false,
+    priv temporary: bool = false,
 }
 
 priv service Control {
@@ -49,7 +59,7 @@ priv service Control {
     fn send(event: Event, count: u32);
 }
 
-priv layer Bench: Radio, Control {
+priv layer Bench: Radio, Access, Control {
     let state: std.sync.Mutex<Driver> = std.sync.Mutex.new(Driver {})
 
     fn snapshot() -> Driver { state.with { mut d => d } }
@@ -63,7 +73,7 @@ priv layer Bench: Radio, Control {
 
     fn setup(step: Setup) -> bool {
         state.with { mut d =>
-            d.setup[d.steps] = step
+            if d.steps < d.setup.len() { d.setup[d.steps] = step }
             d.steps += 1
             d.fail_at != .Some(step)
         }
@@ -80,7 +90,7 @@ priv layer Bench: Radio, Control {
     fn scan(dwell_ms: u32) -> Start {
         assert dwell_ms == 250
         state.with { mut d =>
-            if d.pending || d.stopping || d.remaining > 0 { d.overlap = true }
+            if d.pending || d.stopping || d.remaining > 0 || d.configured { d.overlap = true }
             if d.start is .Started {
                 d.pending = true
                 d.scans += 1
@@ -90,8 +100,39 @@ priv layer Bench: Radio, Control {
     }
     fn cancel() -> bool { state.with { mut d => !d.cancel_fails } }
     fn stop() -> bool {
-        state.with { mut d => d.stopping = true }
-        true
+        state.with { mut d =>
+            if !d.stop_fails { d.stopping = true }
+            !d.stop_fails
+        }
+    }
+    fn install(ssid: [u8], password: [u8], wpa3: bool) -> bool {
+        state.with { mut d =>
+            if d.pending || d.stopping || d.configured { d.overlap = true }
+            d.temporary = ssid == b"guest" && password == b"synthetic" && wpa3
+            d.configured = d.temporary || (ssid == b"stored" && password == b"test-only" && !wpa3)
+            d.configured && !d.install_fails
+        }
+    }
+    fn connect() -> bool {
+        state.with { mut d =>
+            if !d.configured || d.pending || d.stopping { d.overlap = true }
+            d.joins += 1
+            !d.connect_fails
+        }
+    }
+    fn address() -> bool {
+        state.with { mut d =>
+            d.checked += 1
+            d.has_address
+        }
+    }
+    fn forget() -> bool {
+        state.with { mut d =>
+            if d.stopping { d.overlap = true }
+            d.cleared += 1
+            if !d.forget_fails { d.configured = false }
+            !d.forget_fails
+        }
     }
     fn count() -> Option<u32> {
         state.with { mut d =>
@@ -145,7 +186,7 @@ test "only explicit discovery initializes the station, retry resumes at the fail
         Control.set(d)
         assert s.command("WIFI SCAN", 5001).status == "OK"
         let setup = Control.snapshot()
-        let expected: [Setup; 7] = [.EventLoop, .Listen, .Init, .Ram, .Ram, .Station, .Start]
+        let expected: [Setup; 10] = [.Network, .EventLoop, .Listen, .Init, .Ram, .Ram, .Station, .Interface, .Handlers, .Start]
         assert setup.steps == expected.len()
         for i in 0..setup.steps { assert setup.setup[i] == expected[i] }
         assert s.command("WIFI SCAN", 5002).status == "BUSY"

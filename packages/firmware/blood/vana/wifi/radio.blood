@@ -1,10 +1,10 @@
 namespace vana.wifi
 
 @derive(Copy, Eq)
-pub enum Setup { EventLoop, Listen, Init, Ram, Station, Start }
+pub enum Setup { Network, EventLoop, Listen, Init, Ram, Station, Interface, Handlers, Start }
 
 @derive(Copy, Eq)
-pub enum Event { None, Started, Stopped, Done, Failed }
+pub enum Event { None, Started, Stopped, Done, Failed, Joined, Left(u8) }
 
 @derive(Copy, Eq)
 pub enum Start { Started, Busy, Failed }
@@ -29,19 +29,27 @@ priv enum Station {
     Setup(Setup), Starting, Ready, Scanning, Draining(u32), Cancelling(u64), Stopping,
 }
 
-priv fn start(mut r: Station) -> Start needs { Radio } {
+priv fn ready(mut r: Station) -> Start needs { Radio } {
     while r is .Setup(step) {
         if !Radio.setup(step) { return .Failed }
         r = match step {
+            .Network => .Setup(.EventLoop),
             .EventLoop => .Setup(.Listen),
             .Listen => .Setup(.Init),
             .Init => .Setup(.Ram),
             .Ram => .Setup(.Station),
-            .Station => .Setup(.Start),
+            .Station => .Setup(.Interface),
+            .Interface => .Setup(.Handlers),
+            .Handlers => .Setup(.Start),
             .Start => .Starting,
         }
     }
-    if !(r is .Ready) { return .Busy }
+    if r is .Ready { .Started } else { .Busy }
+}
+
+priv fn start(mut r: Station) -> Start needs { Radio } {
+    let result = ready(mut r)
+    if result != .Started { return result }
     let outcome = Radio.scan(DWELL_MS)
     if outcome is .Started { r = .Scanning }
     outcome

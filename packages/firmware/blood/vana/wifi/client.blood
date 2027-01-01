@@ -1,0 +1,203 @@
+namespace vana.wifi
+
+@derive(Copy, Eq, Show)
+pub enum Link { Idle, Starting, Associating, Dhcp, Address, Stopping, Retrying, Blocked }
+
+@derive(Copy, Eq, Show)
+pub enum Issue { None, Start, Configure, Connect, Authentication, NoAccessPoint, Lost, Address, Stop, Forget }
+
+@derive(Copy, Eq, Show)
+pub struct Connection {
+    pub link: Link = .Idle,
+    pub issue: Issue = .None,
+    pub requested: bool = false,
+    pub attempts: u32 = 0,
+    pub failures: u8 = 0,
+}
+
+pub struct Client {
+    priv scan: Scan = Scan {},
+    priv saved: Option<Network>,
+    priv temporary: Option<Network> = .None,
+    priv state: Connection = Connection {},
+    priv installed: bool = false,
+    priv due: u64 = 0,
+    priv inspect_at: u64 = 0,
+}
+
+pub fn Client.new(move saved: Option<Network> = .None) -> Client { Client { saved } }
+
+pub fn Client.status(c: Client) -> Connection { c.state }
+
+pub fn Client.active(c: Client) -> bool {
+    c.state.link != .Idle || scan_active(c.scan) || !(c.scan.station is .Ready || c.scan.station is .Setup(_))
+}
+
+priv fn retry_ms(failures: u8) -> u64 {
+    match failures { 0 => 1000, 1 => 2000, 2 => 4000, 3 => 8000, 4 => 16000, _ => 30000 }
+}
+
+priv fn reason(code: u8) -> Issue {
+    match code {
+        15 | 23 | 202 | 204 => .Authentication,
+        201 | 210 | 211 | 212 => .NoAccessPoint,
+        _ => .Lost,
+    }
+}
+
+priv fn Client.released(mut c: Client, now: u64) needs { Access } {
+    if c.installed && !Access.forget() {
+        c.state.link = .Blocked
+        c.state.issue = .Forget
+        return
+    }
+    c.installed = false
+    if c.state.requested {
+        c.due = now.saturating_add(retry_ms(c.state.failures))
+        c.state.failures = c.state.failures.saturating_add(1)
+        c.state.link = .Retrying
+    } else {
+        c.state = Connection {}
+    }
+}
+
+// STA_STOP fences all callbacks from the previous association. Even a
+// successful esp_wifi_stop does not transfer ownership to the next command.
+priv fn Client.end(mut c: Client, issue: Issue, now: u64) needs { Radio, Access } {
+    c.state.issue = issue
+    if c.scan.station is .Setup(_) {
+        c.released(now)
+    } else if stop(mut c.scan.station) {
+        c.state.link = .Stopping
+        c.due = now.saturating_add(5000)
+    } else {
+        c.state.link = .Blocked
+        c.state.issue = .Stop
+    }
+}
+
+priv fn Client.dial(mut c: Client, now: u64) needs { Radio, Access } {
+    c.installed = true
+    let ok = if c.temporary is .Some(network) {
+        install(network)
+    } else if c.saved is .Some(network) {
+        install(network)
+    } else { false }
+    if !ok { c.end(.Configure, now) }
+    else if !Access.connect() { c.end(.Connect, now) }
+    else {
+        c.state.link = .Associating
+        c.due = now.saturating_add(20000)
+    }
+}
+
+priv fn Client.begin(mut c: Client, now: u64) needs { Radio, Access } {
+    c.state.link = .Starting
+    c.state.attempts = c.state.attempts.saturating_add(1)
+    c.due = now.saturating_add(START_TIMEOUT_MS)
+    match ready(mut c.scan.station) {
+        .Started => c.dial(now),
+        .Busy => {},
+        .Failed => c.end(.Start, now),
+    }
+}
+
+pub fn Client.poll(mut c: Client, now: u64) needs { Radio, Access } {
+    if c.state.link == .Idle {
+        if !scan_active(c.scan) && (c.scan.station is .Starting || c.scan.station is .Stopping) {
+            let _ = settle(mut c.scan.station, now)
+            return
+        }
+        c.scan.poll(now)
+        return
+    }
+    if c.state.link == .Retrying {
+        if now >= c.due { c.begin(now) }
+        return
+    }
+    let event = Radio.event()
+    if event == .Stopped {
+        c.scan.station = .Setup(.Start)
+        if c.state.link != .Stopping && c.state.link != .Blocked { c.state.issue = .Lost }
+        c.released(now)
+        return
+    }
+    match c.state.link {
+        .Idle | .Retrying | .Blocked => {},
+        .Stopping => {
+            if now >= c.due {
+                c.state.link = .Blocked
+                c.state.issue = .Stop
+            }
+        },
+        .Starting => {
+            if now >= c.due { c.end(.Start, now) }
+            else if event == .Started {
+                c.scan.station = .Ready
+                c.dial(now)
+            }
+        },
+        .Associating => {
+            if event is .Left(code) { c.end(reason(code), now) }
+            else if now >= c.due { c.end(.Connect, now) }
+            else if event == .Joined {
+                c.state.link = .Dhcp
+                c.due = now.saturating_add(20000)
+                c.inspect_at = now
+            }
+        },
+        .Dhcp | .Address => {
+            if event is .Left(_) { c.end(.Lost, now) }
+            else if c.state.link == .Dhcp && now >= c.due { c.end(.Address, now) }
+            else if now >= c.inspect_at {
+                if Access.address() {
+                    c.state.link = .Address
+                    c.state.failures = 0
+                    c.state.issue = .None
+                    c.inspect_at = now.saturating_add(1000)
+                } else if c.state.link == .Address { c.end(.Address, now) }
+                else { c.inspect_at = now.saturating_add(250) }
+            }
+        },
+    }
+}
+
+priv fn Client.reply(c: Client, status: str) -> vana.console.Reply {
+    let scan = scan_reply(c.scan, status)
+    let s = c.state
+    vana.console.Reply {
+        status: status.clone(),
+        data: "${scan.data} link=${s.link} issue=${s.issue} saved=${c.saved.is_some()} requested=${s.requested} attempts=${s.attempts} failures=${s.failures}",
+    }
+}
+
+pub fn Client.command(mut c: Client, text: str, now: u64) -> vana.console.Reply needs { Radio, Access } {
+    match text {
+        "WIFI" | "WIFI STATUS" => return c.reply("OK"),
+        "WIFI SCAN" | "WIFI CANCEL" => {
+            if c.state.link != .Idle { return c.reply("BUSY") }
+            return c.scan.command(text, now)
+        },
+        "WIFI DISCONNECT" => {
+            c.state.requested = false
+            c.temporary = .None
+            match c.state.link {
+                .Idle | .Stopping => {},
+                .Retrying => c.state = Connection {},
+                _ => c.end(.None, now),
+            }
+        },
+        _ => {
+            let join: Option<str> = try std.text.strip_prefix(text, "WIFI JOIN ")
+            if text != "WIFI CONNECT" && join.is_none() { return vana.console.unsupported() }
+            if c.active() { return c.reply("BUSY") }
+            if join is .Some(fields) {
+                c.temporary = credentials(fields)
+                if c.temporary.is_none() { return c.reply("INVALID") }
+            } else if c.saved.is_none() { return c.reply("UNCONFIGURED") }
+            c.state = Connection { requested: true }
+            c.begin(now)
+        },
+    }
+    c.reply(if c.state.link == .Blocked || c.state.link == .Retrying { "ERROR" } else { "OK" })
+}

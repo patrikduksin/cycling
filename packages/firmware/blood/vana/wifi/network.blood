@@ -1,0 +1,43 @@
+namespace vana.wifi
+
+@derive(Eq)
+pub struct Network {
+    priv ssid: [u8; 32] = [0; 32],
+    priv name_len: u8,
+    priv password: [u8; 63] = [0; 63],
+    priv pass_len: u8,
+    priv wpa3: bool,
+}
+
+pub fn Network.new(ssid: [u8], password: [u8], wpa3: bool) -> Option<Network> {
+    if ssid.len() == 0 || ssid.len() > 32 || password.len() < 8 || password.len() > 63 { return .None }
+    for field in [ssid, password] {
+        if std.slice.any(field, { b => b == 0 }) || (try std.bytes.validate_utf8(field)).is_err() { return .None }
+    }
+    let network = Network { name_len: ssid.len().to_u8(), pass_len: password.len().to_u8(), wpa3 }
+    let _ = std.slice.copy_bytes(mut network.ssid, ssid)
+    let _ = std.slice.copy_bytes(mut network.password, password)
+    .Some(network)
+}
+
+priv fn credentials(text: str) -> Option<Network> {
+    let parts = std.text.split_once(text, " ") ?? return .None
+    let wpa3 = match parts.before { "WPA2" => false, "WPA3" => true, _ => return .None }
+    let pair = std.text.split_once(parts.after, " ") ?? return .None
+    let ssid: [u8; 32] = [0; 32]
+    let password: [u8; 63] = [0; 63]
+    let n = std.enc.hex_decode(pair.before, mut ssid) ?? return .None
+    let p = std.enc.hex_decode(pair.after, mut password) ?? return .None
+    Network.new(ssid[0..n], password[0..p], wpa3)
+}
+
+pub service Access {
+    fn install(ssid: [u8], password: [u8], wpa3: bool) -> bool;
+    fn connect() -> bool;
+    fn address() -> bool;
+    fn forget() -> bool;
+}
+
+priv fn install(n: Network) -> bool needs { Access } {
+    Access.install(n.ssid[0..n.name_len.to_u64()], n.password[0..n.pass_len.to_u64()], n.wpa3)
+}

@@ -1,6 +1,13 @@
 namespace c606
 
 priv extern service Wifi {
+    fn network() -> i32 = "esp_netif_init"
+    fn interface() -> i32 = "board_wifi_interface"
+    fn handlers() -> i32 = "esp_wifi_set_default_wifi_sta_handlers"
+    fn install(ssid: [u8], password: [u8], wpa3: u8) -> i32 = "board_wifi_install"
+    fn connect() -> i32 = "esp_wifi_connect"
+    fn address() -> i32 = "board_wifi_address"
+    fn forget() -> i32 = "board_wifi_forget"
     fn create_loop() -> i32 = "board_wifi_loop"
     fn listen() -> i32 = "board_wifi_listen"
     fn init() -> i32 = "board_wifi_init"
@@ -16,14 +23,23 @@ priv extern service Wifi {
     fn clear() -> i32 = "esp_wifi_clear_ap_list"
 }
 
-priv layer WifiObserver: vana.wifi.Radio needs { Wifi } {
+priv layer WifiStation: vana.wifi.Radio, vana.wifi.Access needs { Wifi } {
+    fn install(ssid: [u8], password: [u8], wpa3: bool) -> bool {
+        Wifi.install(ssid, password, if wpa3 { 1 } else { 0 }) == 0
+    }
+    fn connect() -> bool { Wifi.connect() == 0 }
+    fn address() -> bool { Wifi.address() == 1 }
+    fn forget() -> bool { Wifi.forget() == 0 }
     fn setup(step: vana.wifi.Setup) -> bool {
         match step {
+            .Network => Wifi.network() == 0,
             .EventLoop => Wifi.create_loop() == 0,
             .Listen => Wifi.listen() == 0,
             .Init => Wifi.init() == 0,
             .Ram => Wifi.ram() == 0,
             .Station => Wifi.station() == 0,
+            .Interface => Wifi.interface() == 0,
+            .Handlers => Wifi.handlers() == 0,
             .Start => Wifi.start() == 0,
         }
     }
@@ -50,6 +66,8 @@ priv layer WifiObserver: vana.wifi.Radio needs { Wifi } {
 
 priv fn wifi_event(bits: u32) -> vana.wifi.Event {
     if bits & 2 != 0 { return .Stopped }
+    if bits & 32 != 0 { return .Left(((bits >> 8) & 255).to_u8()) }
+    if bits & 16 != 0 { return .Joined }
     if bits & 8 != 0 { return .Failed }
     if bits & 4 != 0 { return .Done }
     if bits & 1 != 0 { return .Started }
@@ -68,6 +86,8 @@ priv fn wifi_auth(mode: u32) -> vana.wifi.Auth {
 test "station loss supersedes completion and SDK authentication modes keep their summary buckets" {
     assert wifi_event(1) == .Started && wifi_event(4) == .Done
     assert wifi_event(8) == .Failed && wifi_event(6) == .Stopped
+    assert wifi_event(16) == .Joined && wifi_event((201 << 8) | 48) == .Left(201)
+    assert wifi_event(50) == .Stopped
     let expected: [vana.wifi.Auth; 18] = [
         .Open, .Other, .Other, .Wpa2, .Wpa2, .Other, .Wpa3, .Wpa3, .Other,
         .Wpa3, .Other, .Wpa3, .Wpa3, .Other, .Other, .Other, .Other, .Other,

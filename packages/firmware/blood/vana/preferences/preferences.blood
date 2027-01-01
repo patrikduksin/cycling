@@ -22,6 +22,7 @@ pub struct Settings {
     pub manual: bool = false,
     pub saved: vana.companion.Saved = vana.companion.Saved.new(),
     pub ble: Option<vana.ble.Selection> = .None,
+    pub wifi: Option<vana.wifi.Network> = .None,
 }
 
 priv fn zero(bytes: [u8]) -> bool { std.slice.all(bytes, { b => b == 0 }) }
@@ -80,6 +81,9 @@ priv fn decode(p: [u8]) -> Settings {
     let result = Settings {
         status: .ShellOnly, brightness: p[8],
         dim_secs: std.bytes.load_u16_le(p, 9), dim_brightness: p[11],
+    }
+    if p[15] != 0 {
+        result.wifi = vana.wifi.Network.new(p[17..17 + p[16].to_u64()], p[50..50 + p[49].to_u64()], p[15] == 2)
     }
     if p[113] == 1 && (p[114] == 1 || p[114] == 2) {
         let address: [u8; 6] = [0; 6]

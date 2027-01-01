@@ -1,0 +1,73 @@
+namespace vana.phone
+
+priv service Commits { fn count() -> u32 }
+
+priv layer Observe: Plans, Commits {
+    let calls: std.cell.Cell<u32> = std.cell.Cell.new(0)
+    fn get(_file: PlanFile) -> (u16, str) { (200, "") }
+    fn put(file: PlanFile, body: [u8]) -> (u16, str) {
+        assert file == .Workout && body == b"plan"
+        calls.set(calls.get() + 1)
+        (200, "")
+    }
+    fn remove(_file: PlanFile) -> (u16, str) {
+        calls.set(calls.get() + 1)
+        (204, "")
+    }
+    fn count() -> u32 { calls.get() }
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Authorizations {
+    denied: u32 = 0,
+    parts: u32 = 0,
+}
+
+priv struct PlanModel {
+    request: Vec<u8>,
+    forget_denial: bool = false,
+}
+
+// Split the length prefix, header, header/body boundary and final body byte.
+// Every reachable prefix also represents a disconnect at that boundary.
+impl verify.Model<Authorizations, bool> for PlanModel {
+    fn init(_m: Self, mut out: Vec<Authorizations>) { out.push(.{}) }
+    fn actions(_m: Self, s: Authorizations, mut out: Vec<bool>) {
+        if s.parts < 5 { out.push(true); out.push(false) }
+    }
+    fn step(_m: Self, s: Authorizations, allowed: bool) -> Option<Authorizations> {
+        let mask: u32 = if allowed { 0 } else { 1u32 << s.parts }
+        .Some(.{ denied: s.denied | mask, parts: s.parts + 1 })
+    }
+    fn check(m: Self, s: Authorizations, mut broken: Vec<verify.FailureId>) {
+        provide { Journal, Link(12), Observe } {
+            let assert .Ok(session) = try Session.latest(.Bulk, 0, 0)
+            let wire = Wire.new()
+            let n = m.request.len()
+            let stops = [0u64, 1, 17, n - 5, n - 1, n]
+            for i in 0..s.parts.to_u64() {
+                let allowed = (s.denied & (1u32 << i.to_u32())) == 0
+                let access: Access = if allowed { .Paired } else { .Denied }
+                if m.forget_denial { wire.denied = false }
+                let part = m.request[stops[i]..stops[i + 1]]
+                assert wire.feed(mut session, access, .{ name: "VANA", fit_id: 606 }, part)
+            }
+            let complete = s.parts == 5
+            let expected: u32 = if complete && s.denied == 0 { 1 } else { 0 }
+            if Commits.count() != expected || (Received.sends() != 0) != complete {
+                broken.push(verify.FailureId.invariant("upload", .Custom("premature or unauthorized commit")))
+            }
+        }
+    }
+}
+
+test "a denied fragment anywhere in a plan cannot become an authorized write" {
+    let body = raw_http("PUT", "/api/workouts", b"plan")
+    let m = PlanModel { request: frame_chunk(body).into_vec() }
+    let proof = verify.spec<PlanModel, Authorizations, bool>(m.clone()).try_explore(.{})
+    proof.verdict.assert_proved()
+    assert proof.space.is_exhausted() && proof.space.states_len() == 63
+    m.forget_denial = true
+    let broken = verify.spec<PlanModel, Authorizations, bool>(m).try_explore(.{})
+    assert broken.verdict is .Violated { .. }
+}

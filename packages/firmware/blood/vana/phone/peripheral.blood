@@ -99,7 +99,7 @@ pub fn Sync.start(mut s: Sync, now: u64, slots: u32, revision: u32, seed: u32,
     let session = choice.open(slots, seed) catch {
         e => return .Unreadable(e)
     }
-    if session.offer == .Empty { return .Empty }
+    if session.offer == .Empty && session.medium == .Internal { return .Empty }
     let pair_by = now.saturating_add(60000)
     s = Sync {
         stage: .Starting, local, slots, pair_by, close_at: pair_by.saturating_add(180000),
@@ -194,7 +194,7 @@ pub fn Sync.command(mut s: Sync, now: u64, text: str, offered: bool) -> vana.con
 }
 
 pub fn Sync.poll(mut s: Sync, now: u64, info: Snapshot, product: vana.fit.Product) -> Option<u64>
-    needs { Peripheral, Stream, Channel, vana.fit.Source } {
+    needs { Peripheral, Stream, Channel, vana.fit.Source, Plans } {
     if s.last_poll is .Some(previous) {
         s.poll_gap_ms = std.num.max(s.poll_gap_ms, now.saturating_sub(previous))
     }
@@ -229,7 +229,7 @@ priv fn open_exchange() -> std.Box<Exchange> { std.Box.new(Exchange {}) }
 
 @inline(never)
 priv fn Sync.pump(mut s: Sync, mut exchange: Exchange, now: u64, info: Snapshot, product: vana.fit.Product) -> Option<u64>
-    needs { Peripheral, Stream, Channel, vana.fit.Source } {
+    needs { Peripheral, Stream, Channel, vana.fit.Source, Plans } {
     let size: u64 = if exchange.waiting() { 0 } else { FRAME_BYTES }
     let event = Stream.receive(mut exchange.input[..size])
     let next = s.stage.advance(event)
@@ -274,7 +274,7 @@ priv fn Exchange.waiting(e: Exchange) -> bool { e.at < e.used || e.work.is_some(
 
 @inline(never)
 priv fn Exchange.step(mut e: Exchange, mut session: Session, product: vana.fit.Product, info: Snapshot) -> bool
-    needs { Channel, vana.fit.Source } {
+    needs { Channel, vana.fit.Source, Plans } {
     if e.work.is_none() {
         e.work = decode(mut e.wire, mut session, .Paired, product, e.input[..e.used], mut e.at, info)
         if e.wire.inbound.closed() { return false }

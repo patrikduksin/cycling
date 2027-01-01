@@ -11,6 +11,7 @@ mod blood {
     mod climb;
     mod laps;
     mod metrics;
+    mod phone;
     mod replay;
     mod settings;
     mod terrain;

@@ -30,6 +30,17 @@ priv fn offer(mut app: App, file: Kept) -> Option<LoadError> needs { vana.card.B
     .None
 }
 
+// The durable change stands even if the reply is lost. Never offer the
+// previous plan after a deletion or a failed readback.
+priv fn refresh_plan(mut app: App, file: vana.phone.PlanFile) needs { vana.card.Blocks } {
+    let kept: Kept = match file {
+        .Course => { app.course = vana.course.Course.new(); .Course },
+        .Workout => { app.training.clear(); app.choice = .None; .Workout },
+    }
+    app.page = .Main
+    let _ = offer(mut app, kept)
+}
+
 /// Both decoders validate a replacement before changing the current preview.
 pub fn App.load_kept(mut app: App, file: Kept) needs { vana.card.Blocks } fails { LoadError } {
     if app.summary().phase != .Home { fail .Busy }

@@ -39,7 +39,9 @@ priv layer Link(limit: u64): Channel, Received {
 
 priv fn feed(mut wire: Wire, mut session: Session, bytes: [u8], access: Access = .Paired) -> bool
     needs { vana.fit.Source, Channel } {
-    wire.feed(mut session, access, .{ name: "VANA C606", fit_id: 606 }, bytes)
+    provide { NoPlans } {
+        wire.feed(mut session, access, .{ name: "VANA C606", fit_id: 606 }, bytes)
+    }
 }
 
 test "coalesced list, FIT and acknowledgement carry the real lengths, receipt and CRC" {
@@ -183,7 +185,7 @@ test "invalid lengths, extra bytes and unsupported heads poison the stream befor
 
 @derive(Eq, Hash)
 priv struct Prefix {
-    priv wire: Wire = Wire.new(),
+    priv inbound: Inbound = Inbound.new(),
     priv session: Session,
     priv offset: u64 = 0,
     priv replies: u64 = 0,
@@ -216,7 +218,10 @@ impl verify.Model<Prefix, u64> for Reads {
         next.offset += n
         let start = if m.drop_byte && p.offset == 0 { 1 } else { p.offset }
         provide { Journal, Link(100) } {
-            next.failed = !feed(mut next.wire, mut next.session, m.bytes[start..next.offset])
+            let wire = Wire { inbound: next.inbound.clone() }
+            next.failed = !feed(mut wire, mut next.session, m.bytes[start..next.offset])
+            assert wire.upload.is_none() && !wire.denied
+            next.inbound = wire.inbound.clone()
             next.replies += Received.replies().len() - 1
         }
         .Some(next)
@@ -226,7 +231,7 @@ impl verify.Model<Prefix, u64> for Reads {
         let done = p.offset == m.bytes.len()
         let between = p.offset == 0 || p.offset == m.boundary || done
         let expected: u64 = if done { 2 } else if p.offset >= m.boundary { 1 } else { 0 }
-        if p.failed || p.wire.idle() != between || p.replies != expected || p.session.unsaved() == done {
+        if p.failed || p.inbound.idle() != between || p.replies != expected || p.session.unsaved() == done {
             broken.push(verify.FailureId.invariant("framing", .Custom("premature or missing reply")))
         }
     }

@@ -132,7 +132,7 @@ test "recent cancels pending work and restarts through 16 frames at MTU 23" {
             Trace.data()
         }
         assert expected.len() > 16 * 256
-        provide { Cable(23, 23), Buffered(16) } {
+        provide { Cable(23, 23), Buffered(16), NoPlans } {
             let product: vana.fit.Product = .{ name: "VANA C606", fit_id: 606 }
             let info: Snapshot = .{ used: 105 }
             let s = Sync.new()

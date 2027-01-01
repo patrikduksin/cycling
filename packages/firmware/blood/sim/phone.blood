@@ -8,7 +8,7 @@ priv layer Pipe: vana.phone.Channel needs { std.sys.Stdio } {
 }
 
 priv fn phone(mut app: vana.app.App, selected: vana.phone.Session, slots: u32, capacity: u32)
-    needs { vana.fit.Source, std.sys.Stdio } fails { std.sys.IoError, Bad } {
+    needs { vana.fit.Source, vana.phone.Plans, std.sys.Stdio } fails { std.sys.IoError, Bad } {
     let session = selected
     let info = app.phone_snapshot(slots, capacity)
     let product = vana.fit.Product { name: "VANA C606", fit_id: 606 }

@@ -58,7 +58,7 @@ priv layer Adapter(event: LinkEvent, payload: str): Peripheral, Listener, Stream
 
 priv fn radio_step(mut s: Sync, event: LinkEvent, payload: str, now: u64, slots: u32) -> Option<u64>
     needs { vana.fit.Source, Channel } {
-    provide { Adapter(event, payload) } {
+    provide { Adapter(event, payload), NoPlans } {
         s.poll(now, .{ used: slots }, .{ name: "VANA C606", fit_id: 606 })
     }
 }
@@ -72,7 +72,7 @@ priv fn begin_sync(local: bool = false) -> Sync needs { vana.fit.Source, Channel
 }
 
 test "phone status keeps the longest interval between active polls through disconnect" {
-    provide { Journal, Link(100), Adapter(.Idle, "") } {
+    provide { Journal, Link(100), Adapter(.Idle, ""), NoPlans } {
         let s = Sync.new()
         assert s.begin(1, 15, 123, 7).status == "ACCEPTED"
         let _ = radio_step(mut s, .Idle, "", 500, 15)
@@ -90,7 +90,7 @@ test "phone status keeps the longest interval between active polls through disco
 }
 
 test "a poll that crosses the pairing deadline still reports the stall" {
-    provide { Journal, Link(100), Adapter(.Idle, "") } {
+    provide { Journal, Link(100), Adapter(.Idle, ""), NoPlans } {
         let s = begin_sync()
         let _ = radio_step(mut s, .Idle, "", 60002, 15)
         assert s.stage == .Expired
@@ -99,7 +99,7 @@ test "a poll that crosses the pairing deadline still reports the stall" {
 }
 
 test "a subscription change between polling and sending leaves channel events to the stream" {
-    provide { Journal, Link(100), Adapter(.Idle, "") } {
+    provide { Journal, Link(100), Adapter(.Idle, ""), NoPlans } {
         let s = begin_sync()
         let product: vana.fit.Product = .{ name: "VANA", fit_id: 606 }
         assert s.command(4, "PHONE CONFIRM 001234", true).status == "OK"
@@ -119,7 +119,7 @@ test "a subscription change between polling and sending leaves channel events to
 }
 
 test "revision arrives after subscription and repeats only while idle and unacknowledged" {
-    provide { Journal, Link(100), Adapter(.Idle, "") } {
+    provide { Journal, Link(100), Adapter(.Idle, ""), NoPlans } {
         let s = begin_sync()
         let product: vana.fit.Product = .{ name: "VANA", fit_id: 606 }
         Listener.listen(.Some(0))
@@ -169,7 +169,7 @@ priv layer Direct: Channel needs { Bearer } {
 
 test "a slow channel streams a listing and a lap per sample through sixteen frames" {
     for (slots, mps) in [(902u32, 512u16), (90, 23)] {
-        provide { Laps(slots), Adapter(.Idle, "") } {
+        provide { Laps(slots), Adapter(.Idle, ""), NoPlans } {
             let product: vana.fit.Product = .{ name: "VANA", fit_id: 606 }
             let packet = framed("$LIST$HEADERS")
             packet.push_bytes(framed("GET /api/activities/i0-1.fit$HEADERS"))
@@ -206,7 +206,7 @@ test "a slow channel streams a listing and a lap per sample through sixteen fram
 }
 
 test "closing after the FIT header cancels the cursor and invalidates the partial receipt" {
-    provide { Journal, Link(100), Adapter(.Idle, "") } {
+    provide { Journal, Link(100), Adapter(.Idle, ""), NoPlans } {
         let s = begin_sync()
         assert s.command(3, "PHONE CONFIRM 001234", true).status == "OK"
         let _ = radio_step(mut s, .ChannelOpen, "", 4, 15)
@@ -229,7 +229,7 @@ test "closing after the FIT header cancels the cursor and invalidates the partia
 }
 
 test "a confirmed peer gets the full FIT timeout without keeping pairing open" {
-    provide { Journal, Link(100), Adapter(.Idle, "") } {
+    provide { Journal, Link(100), Adapter(.Idle, ""), NoPlans } {
         let s = begin_sync()
         assert s.command(60000, "PHONE CONFIRM 001234", true).status == "OK"
         let _ = radio_step(mut s, .ChannelOpen, "", 60001, 15)
@@ -245,7 +245,7 @@ test "a confirmed peer gets the full FIT timeout without keeping pairing open" {
 }
 
 test "USB approval follows the current six digits, the deadline and the bound journal" {
-    provide { Journal, Link(100), Adapter(.Idle, "") } {
+    provide { Journal, Link(100), Adapter(.Idle, ""), NoPlans } {
         for digits in ["1234", "+01234", "00123a", "001235", "0001234"] {
             let s = begin_sync()
             assert s.command(7, "PHONE CONFIRM $digits", true).status == "ERROR"
@@ -269,7 +269,7 @@ test "USB approval follows the current six digits, the deadline and the bound jo
 }
 
 test "channel replacement drops a partial request and keeps the latest complete receipt" {
-    provide { Journal, Link(100), Adapter(.Idle, "") } {
+    provide { Journal, Link(100), Adapter(.Idle, ""), NoPlans } {
         let s = begin_sync()
         assert s.command(3, "PHONE CONFIRM 001234", true).status == "OK"
         let _ = radio_step(mut s, .ChannelClosed, "", 4, 15)
@@ -333,7 +333,7 @@ impl verify.Model<AccessState, Operation> for PairModel {
         }
     }
     fn step(m: Self, before: AccessState, op: Operation) -> Option<AccessState> {
-        provide { Journal, Link(100), Adapter(.Idle, "") } {
+        provide { Journal, Link(100), Adapter(.Idle, ""), NoPlans } {
             let after = before
             let s = begin_sync(before.local)
             s.stage = before.stage

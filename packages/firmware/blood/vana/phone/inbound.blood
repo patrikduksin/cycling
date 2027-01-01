@@ -138,7 +138,14 @@ priv fn parse_inbound_head(bytes: [u8]) -> Option<InboundHead> {
     let head = std.bytes.to_str_ascii(bytes) ?? return .None
     let trimmed = std.text.strip_suffix(head, "\r\n\r\n") ?? return .None
     let lines = std.text.split_once(trimmed, "\r\n") ?? return .None
-    let len_str = std.text.strip_prefix(lines.after, "Host: vana\r\nContent-Length: ") ?? return .None
+    let tail = std.text.strip_prefix(lines.after, "Host: vana\r\nContent-Length: ") ?? return .None
+    let len_str = if (try std.text.split_once(tail, "\r\n")) is .Ok(fields) {
+        match fields.after {
+            "Content-Type: application/json" | "Content-Type: application/octet-stream"
+            | "Content-Type: application/gpx+xml" => fields.before,
+            _ => return .None,
+        }
+    } else { tail }
     let content_length = parse_content_length(len_str) ?? return .None
     let before_version = std.text.strip_suffix(lines.before, " HTTP/1.1") ?? return .None
     let parts = std.text.split_once(before_version, " ") ?? return .None

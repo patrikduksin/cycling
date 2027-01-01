@@ -72,6 +72,7 @@ priv fn PhoneSync.offer(mut link: PhoneSync, now: u64, choice: vana.phone.Select
     -> vana.phone.StartResult needs { vana.card.Blocks, Nonce } fails { CardOffer } {
     let catalog = vana.card.inspect() catch { e => fail .Card(e) }
     if catalog.open.is_some() { fail .OpenRide }
+    if catalog.slots == 0 && (try vana.card.file_directory()).is_err() { return .Empty }
     let result = provide { Bulk(catalog) } {
         link.sync.start(now, catalog.slots, Nonce.random(), Nonce.random(), choice, local)
     }
@@ -138,7 +139,7 @@ priv fn pair(mut link: PhoneSync, mut app: App, now: u64, available: bool)
 
 @inline(never)
 pub fn PhoneSync.poll(mut link: PhoneSync, mut app: App, now: u64, product: vana.fit.Product, available: bool)
-    needs { Nonce, Storage, Slots, vana.card.Blocks, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel } {
+    needs { Nonce, Storage, Slots, vana.card.Blocks, vana.card.Write, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel } {
     let visible = app.phone.view.is_some()
     if visible { pair(mut link, mut app, now, available) }
     if !link.active() {
@@ -152,10 +153,16 @@ pub fn PhoneSync.poll(mut link: PhoneSync, mut app: App, now: u64, product: vana
     } else {
         let utc = if link.card is .Some(catalog) {
             let info = app.phone_snapshot(catalog.slots, catalog.capacity)
-            provide { Bulk(catalog) } { link.sync.poll(now, info, product) }
+            let writable = app.summary().phase == .Home && app.startup().is_some() && app.on_card()
+                && app.intent() == .Clear && app.error().is_none()
+            provide { Bulk(catalog), vana.phone.FromCard(writable) } {
+                let result = link.sync.poll(now, info, product)
+                if vana.phone.Changed.file() is .Some(file) { refresh_plan(mut app, file) }
+                result
+            }
         } else {
             let info = app.phone_snapshot(app.used(), app.capacity())
-            provide { Recorded } { link.sync.poll(now, info, product) }
+            provide { Recorded, vana.phone.NoPlans } { link.sync.poll(now, info, product) }
         }
         if utc is .Some(ms) { set_clock(mut app, now, ms) }
     }

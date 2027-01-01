@@ -73,7 +73,8 @@ priv fn phone_command(mut device: Device, now: u64, text: str) -> vana.console.R
 }
 
 priv fn pump_phone(mut device: Device, now: u64)
-    needs { vana.app.Nonce, vana.app.Storage, vana.app.Slots, vana.card.Blocks, vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel } {
+    needs { vana.app.Nonce, vana.app.Storage, vana.app.Slots, vana.card.Blocks, vana.card.Write,
+            vana.phone.Peripheral, vana.phone.Stream, vana.phone.Channel } {
     let before = device.app.phone_view()
     if before.is_none() && !device.phone.active() { return }
     let .Some(profile) = device.product else { return }

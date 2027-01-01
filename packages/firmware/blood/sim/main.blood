@@ -28,7 +28,7 @@ priv struct Bad { reason: str }
 priv fn options() -> Options needs { std.sys.Env } fails { Bad } {
     let opts = Options {}
     let i: u64 = 0
-    if std.sys.Env.arg(0) is .Some(trace) {
+    if std.sys.Env.arg(0) is .Some(trace) && !trace.starts_with("--") {
         opts.trace = trace.clone()
         i = 1
     }
@@ -91,10 +91,10 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
         return
     }
     let opts = options()?
-    if opts.trace == "-" && opts.phone {
+    if opts.trace == "-" && opts.phone && std.sys.Env.arg(0) == .Some("-") {
         fail Bad { reason: "--phone reads requests from stdin, give it a trace file" }
     }
-    let text = if opts.trace == "-" {
+    let text = if opts.trace == "-" && opts.phone { "" } else if opts.trace == "-" {
         let bytes = std.sys.Stdio.read_all_bytes(4194304)?
         bytes.into_str()?
     } else { std.sys.Fs.read_text(opts.trace)? }
@@ -177,12 +177,6 @@ priv fn run_images(opts: Options, text: str, capacity: u32, intent: vana.intent.
             if !app.on_card() && app.used() != 0 { fail Bad { reason: "RAM ride with --card: arm CARD RECORD before ACT" } }
             if opts.save.is_some() { read_card()? }
         }
-        if opts.save_card is .Some(path) {
-            let bytes: Vec<u8> = []
-            Image.swap(mut bytes)
-            defer Image.swap(mut bytes)
-            std.sys.Fs.write(path, bytes)?
-        }
         if opts.save_internal is .Some(path) { save_private(path, Nor.dump(nor))? }
         if opts.save_settings is .Some(path) { save_private(path, Config.dump())? }
         if opts.png is .Some(path) {
@@ -193,18 +187,38 @@ priv fn run_images(opts: Options, text: str, capacity: u32, intent: vana.intent.
             if app.on_internal() { save_private(path, Nor.dump(app.used()))? }
             else { std.sys.Fs.write(path, Media.dump())? }
         }
-        if opts.fit.is_none() && !opts.phone { return }
-        if export_card {
-            let catalog = vana.card.inspect() catch { e => fail Bad { reason: "card mount: $e" } }
-            provide { vana.app.Bulk(catalog) } { deliver(opts, mut app, .Bulk, catalog.slots, catalog.capacity)? }
-        } else if app.on_internal() {
-            let count = app.used()
-            provide { vana.app.InternalSlots, vana.app.Recorded } { deliver(opts, mut app, .Internal, count, nor)? }
-        } else {
-            let count = app.used()
-            provide { vana.app.Recorded } { deliver(opts, mut app, .Internal, count, capacity)? }
+        if opts.fit.is_some() || opts.phone {
+            if export_card {
+                let catalog = vana.card.inspect() catch { e => fail Bad { reason: "card mount: $e" } }
+                let writable = catalog.open.is_none() && app.summary().phase == .Home && intent == .Clear
+                provide { vana.app.Bulk(catalog), vana.phone.FromCard(writable) } {
+                    deliver(opts, mut app, .Bulk, catalog.slots, catalog.capacity) catch {
+                        error => {
+                            // A truncated request doesn't undo earlier durable changes.
+                            if opts.phone && opts.save_card is .Some(path) { save_card(path)? }
+                            fail error
+                        },
+                    }
+                }
+            } else if app.on_internal() {
+                let count = app.used()
+                provide { vana.app.InternalSlots, vana.app.Recorded, vana.phone.NoPlans } {
+                    deliver(opts, mut app, .Internal, count, nor)?
+                }
+            } else {
+                let count = app.used()
+                provide { vana.app.Recorded, vana.phone.NoPlans } { deliver(opts, mut app, .Internal, count, capacity)? }
+            }
         }
+        if opts.save_card is .Some(path) { save_card(path)? }
     }
+}
+
+priv fn save_card(path: str) needs { std.sys.Fs, Image } fails { std.sys.IoError } {
+    let bytes: Vec<u8> = []
+    Image.swap(mut bytes)
+    defer Image.swap(mut bytes)
+    save_private(path, bytes)?
 }
 
 priv fn save_private(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {

@@ -7,9 +7,10 @@ pub service Channel {
 
 priv const FRAME_BYTES: u64 = 256
 
-@derive(Eq, Hash)
 pub struct Wire {
     priv inbound: Inbound = Inbound.new(),
+    priv upload: Option<Upload> = .None,
+    priv denied: bool = false,
 }
 
 pub fn Wire.new() -> Wire { Wire {} }
@@ -20,7 +21,7 @@ pub fn Wire.idle(wire: Wire) -> bool { wire.inbound.idle() }
 /// A failed stream cannot be resumed. Keep the Session and start a fresh Wire.
 pub fn Wire.feed(mut wire: Wire, mut session: Session, access: Access, product: vana.fit.Product,
                  bytes: [u8], info: Snapshot = .{}) -> bool
-    needs { Channel, vana.fit.Source } {
+    needs { Channel, vana.fit.Source, Plans } {
     let at: u64 = 0
     while at < bytes.len() {
         let work = decode(mut wire, mut session, access, product, bytes, mut at, info)
@@ -39,15 +40,38 @@ pub fn Wire.feed(mut wire: Wire, mut session: Session, access: Access, product: 
 priv enum Work { Text(u16, str), List(Index), Body(str, u64), Find(Lookup), Fit(std.Box<Download>) }
 
 priv fn decode(mut wire: Wire, mut session: Session, access: Access, product: vana.fit.Product,
-               bytes: [u8], mut at: u64, info: Snapshot) -> Option<Work> {
+               bytes: [u8], mut at: u64, info: Snapshot) -> Option<Work> needs { Plans } {
+    if access == .Denied { wire.denied = true }
     match wire.inbound.step(bytes, mut at) {
         .NeedMore | .Closed => .None,
-        .Head(request) if request.content_length == 0 => .Some(route(mut session, access, product, request, info)),
-        .Head(_) | .Body { .. } => { wire.inbound.close(); .None },
+        .Head(request) if request.content_length == 0 => {
+            let current: Access = if wire.denied { .Denied } else { access }
+            wire.denied = false
+            .Some(route(mut session, current, product, request, info))
+        },
+        .Head(request) if request.method == .Put || request.method == .Post => {
+            wire.upload = .Some(begin_upload(request.path, request.content_length, wire.denied, session.offer == .Busy))
+            .None
+        },
+        .Head(_) => { wire.inbound.close(); .None },
+        .Body { start, end, complete } => {
+            let pending = move wire.upload
+            wire.upload = .None
+            let .Some(item) = move pending else { wire.inbound.close(); return .None }
+            let next: Upload = if wire.denied { .Refused(401, "") }
+                else if session.offer == .Busy { .Refused(503, r#"{"error":"ride"}"#) }
+                else { append_upload(move item, bytes[start..end]) }
+            if complete {
+                wire.denied = false
+                return .Some(finish_upload(move next))
+            }
+            wire.upload = .Some(move next)
+            .None
+        },
     }
 }
 
-priv fn route(mut session: Session, access: Access, product: vana.fit.Product, request: InboundHead, info: Snapshot) -> Work {
+priv fn route(mut session: Session, access: Access, product: vana.fit.Product, request: InboundHead, info: Snapshot) -> Work needs { Plans } {
     if access == .Denied { return .Text(401, "") }
     let method = request.method
     let path = request.path
@@ -55,6 +79,7 @@ priv fn route(mut session: Session, access: Access, product: vana.fit.Product, r
     if method == .Get && path == "/api/status" { return .Text(200, status_json(session, product, info)) }
     if session.offer == .Busy { return .Text(503, "{\"error\":\"ride\"}") }
     if method == .Head { return .Text(405, "") }
+    if plan_file(path) is .Some(file) { return plan_request(method, file) }
     if method == .Get && path == "/api/activities" { return .List(indexer(session)) }
     if method == .Delete {
         if path == "/api/activities" {
@@ -142,7 +167,8 @@ priv fn Output.begin(out: Output, status: u16, size: u64, fit: bool) -> bool nee
     let reason = match status {
         200 => "OK", 204 => "No Content", 400 => "Bad Request", 401 => "Unauthorized",
         404 => "Not Found", 405 => "Method Not Allowed", 409 => "Conflict",
-        422 => "Unprocessable Content", _ => "Service Unavailable",
+        413 => "Content Too Large", 422 => "Unprocessable Content",
+        507 => "Insufficient Storage", _ => "Service Unavailable",
     }
     let head = "HTTP/1.1 $status $reason\r\nContent-Length: $size\r\n"
     if fit {

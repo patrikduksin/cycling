@@ -12,10 +12,13 @@ export async function withPhone(command, use) {
     pending = pending.subarray(size)
     return bytes
   }
-  async function request(url, method = 'GET') {
-    const head = Buffer.from(`${method} ${url} HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n`)
-    for (let at = 0; at < head.length; at += 254) {
-      const part = head.subarray(at, at + 254)
+  async function request(url, method = 'GET', payload = '') {
+    const data = Buffer.from(payload)
+    const content = data.length ? 'Content-Type: application/json\r\n' : ''
+    const head = Buffer.from(`${method} ${url} HTTP/1.1\r\nHost: vana\r\nContent-Length: ${data.length}\r\n${content}\r\n`)
+    const wire = Buffer.concat([head, data])
+    for (let at = 0; at < wire.length; at += 254) {
+      const part = wire.subarray(at, at + 254)
       child.stdin.write(Uint8Array.of(part.length, 0))
       child.stdin.write(part)
     }

@@ -186,7 +186,17 @@ bun tools/phone.js "$out/sim" scenarios/recent.trace --card @demo \
   --save "$out/slots.bin" --activity recent
 "$out/sim" /dev/null --load "$out/slots.bin" --activity b7-3 --fit "$out/third.fit"
 BLOOD_SIM="$out/sim" bun test tools/simulator.test.js -t phone
+BLOOD_SIM="$out/sim" bun test tools/plans.test.js
 ```
+
+To test plan changes, start `"$out/sim" --card @training --phone --save-card "$out/after.img"`
+or pass the same arguments without `--phone` to `withPhone` in
+[plans.test.js](tools/plans.test.js). Use GET or DELETE on `/api/course` and
+`/api/workouts`. PUT and POST take GPX (up to 4 MiB) and binary VW v2 (up to
+475 bytes), respectively. The simulator reads the GPX as fragments arrive.
+Only a complete request can replace a file. Replay `--ride --card "$out/after.img"`
+to check the next boot. `--save-card` writes a private copy even when the last
+request ends early. The source image stays unchanged.
 
 The default offer is the latest ride. `--activity recent` offers up to
 32 closed card rides, newest first, from `--card` or unchanged `--load`

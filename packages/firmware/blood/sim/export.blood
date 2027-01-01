@@ -20,7 +20,7 @@ priv fn recording(app: vana.app.App) -> bool {
 }
 
 priv fn deliver(opts: Options, mut app: vana.app.App, medium: vana.phone.Medium, count: u32, capacity: u32)
-    needs { vana.fit.Source, std.sys.Fs, std.sys.Stdio } fails { vana.fit.Error, std.sys.IoError, Bad } {
+    needs { vana.fit.Source, vana.phone.Plans, std.sys.Fs, std.sys.Stdio } fails { vana.fit.Error, std.sys.IoError, Bad } {
     let choice: vana.phone.Selection = match opts.activity {
         .Some("recent") => .Recent,
         .Some(id) => .Card(id.clone()),

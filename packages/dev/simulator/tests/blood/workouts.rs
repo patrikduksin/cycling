@@ -1,4 +1,4 @@
-use super::super::{blood_sim, files_card};
+use super::super::{blood_sim, files_card, rides};
 use firmware_services::testing::Media;
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -10,7 +10,7 @@ use vana_domain::ride::{
 };
 use vana_domain::workout::{codec, fixtures::FTP_RAMP, history, player::Player, today};
 
-fn ride(card: Option<&Media>, script: &str) -> (Media, Value) {
+fn ride(card: Option<&Media>, script: &str) -> (Media, Value, Vec<rides::Ride>) {
     let dir = env::temp_dir().join(format!(
         "blood-workouts-{}-{:?}",
         std::process::id(),
@@ -32,11 +32,14 @@ fn ride(card: Option<&Media>, script: &str) -> (Media, Value) {
         command.arg("@training");
     }
     let output = command
+        .arg("--save")
+        .arg(dir.join("slots"))
         .arg("--save-card")
         .arg(dir.join("after"))
         .output()
         .unwrap();
     let image = fs::read(dir.join("after"));
+    let slots = fs::read(dir.join("slots"));
     fs::remove_dir_all(&dir).unwrap();
     assert!(
         output.status.success(),
@@ -54,13 +57,14 @@ fn ride(card: Option<&Media>, script: &str) -> (Media, Value) {
     (
         media,
         serde_json::from_str(text.lines().last().unwrap()).unwrap(),
+        rides::read(&slots.unwrap()),
     )
 }
 
 #[test]
 #[ignore = "packages/firmware/blood/check --reference"]
 fn saved_workouts_survive_a_return_to_rust() {
-    let (mut media, home) = ride(
+    let (mut media, home, _) = ride(
         None,
         include_str!("../../../../firmware/blood/scenarios/today.trace"),
     );
@@ -72,7 +76,7 @@ fn saved_workouts_survive_a_return_to_rust() {
     assert!(!kept.summary.finished);
     assert!(history::load(&mut media, b'i', 3).unwrap().is_none());
 
-    let (_, plain) = ride(
+    let (_, plain, _) = ride(
         None,
         "0 MOVE\n20 ACT\n100 ACT\n110 MOVE\n120 ACT\n130 SHOW\n",
     );
@@ -109,7 +113,7 @@ fn a_ramp_saved_to_internal_flash_keeps_its_own_workout_key() {
     player.skip();
     assert_eq!(player.summary().ftp, Some(225));
     script.push_str("64000 BACK\n64100 ACT\n64200 MOVE\n64300 ACT\n64400 SHOW\n");
-    let (mut media, done) = ride(Some(&files), &script);
+    let (mut media, done, _) = ride(Some(&files), &script);
     assert_eq!(done["workout_save"], json!({"Saved":{"0":1}}));
     assert_eq!(done["estimated_ftp"], 225);
     let kept = history::load(&mut media, b'i', 1).unwrap().unwrap();
@@ -158,7 +162,7 @@ fn ramp_uses_the_odometer_reading_even_when_journal_samples_are_half_a_second_la
         }
     }
     script.push_str("64100 ACT\n64200 MOVE\n64300 ACT\n64400 SHOW\n");
-    let (mut media, done) = ride(Some(&files), &script);
+    let (mut media, done, _) = ride(Some(&files), &script);
     let kept = history::load(&mut media, b'i', 1).unwrap().unwrap();
     assert_eq!(player.summary().ftp, Some(225));
     assert_eq!(done["metrics"]["avg_power"], 300);
@@ -166,4 +170,61 @@ fn ramp_uses_the_odometer_reading_even_when_journal_samples_are_half_a_second_la
     assert_eq!(kept.summary, player.summary());
     assert_eq!(done["estimated_ftp"], 225);
     assert_eq!(done["laps"], 2);
+}
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
+fn pause_drain_lap_precedes_pause_even_if_the_rider_resumes() {
+    use crate::{Kind, LapStart, Role, Sim, models};
+    use vana_domain::workout::model::{Intensity, Length, Step, Target, Workout};
+
+    let workout = Workout::new(
+        "DRAIN",
+        &[Step::new(Intensity::Work, Length::Time(1), Target::Free)],
+        &[],
+        None,
+    );
+    let mut files = files_card();
+    today::store(&mut files, &codec::encode(&workout)).unwrap();
+    for resume in [false, true] {
+        let mut sim = Sim::on(models::C606).boot();
+        sim.load_workout(&workout);
+        // The Rust simulator's second odometer tick falls 1820 ms after
+        // this start. Pause one pass earlier while two samples are buffered.
+        let start = sim.device.clock_ms().next_multiple_of(1000) + 500;
+        sim.advance(start - 10 - sim.device.clock_ms());
+        sim.report(Role::Act);
+        sim.advance(1810);
+        sim.press(Role::Act);
+        let mut script = String::from("180 ACT\n1990 ACT\n");
+        if resume {
+            sim.press(Role::Act);
+            script.push_str("2390 ACT\n2790 ACT\n");
+        }
+        sim.stop_ride();
+        let rust = sim.rides().pop().unwrap();
+        assert_eq!(
+            rust.kinds()[..4],
+            [Kind::Start, Kind::Samples, Kind::Samples, Kind::Pause]
+        );
+        let laps = |ride: &rides::Ride| {
+            ride.samples()
+                .filter_map(|s| Some((s.active_ms, s.lap?)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(laps(&rust), [(10, LapStart::Ride), (1810, LapStart::Step)]);
+        script.push_str("3190 BACK\n3590 ACT\n3990 SHOW\n");
+        let (mut media, done, mut recorded) = ride(Some(&files), &script);
+        assert_eq!(done["laps"], 1);
+        assert!(
+            history::load(&mut media, b'i', 1)
+                .unwrap()
+                .unwrap()
+                .summary
+                .finished
+        );
+        let blood = recorded.pop().unwrap();
+        assert_eq!(laps(&blood), laps(&rust));
+        assert_eq!(blood.kinds(), rust.kinds());
+    }
 }

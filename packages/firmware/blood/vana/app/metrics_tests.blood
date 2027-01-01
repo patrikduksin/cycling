@@ -1,5 +1,22 @@
 namespace vana.app
 
+test "a mid-second resume after mounting RAM credits only new active time" {
+    provide { Ram(16), Storage.Ram } {
+        let app = App.empty()
+        let _ = app.pass(0, .Button(.Act))?
+        let _ = app.pass(10, .Speed(.Measured(.Wheel, 8000)))?
+        assert app.pass(1500, .Button(.Act))? == .Some(.Pause)
+        let restored = App.mount(0)?
+        assert restored.summary().active_ms == 1500 && restored.odometer_mm() == 12000
+        let _ = restored.pass(400, .Speed(.Measured(.Wheel, 10000)))?
+        assert restored.pass(500, .Button(.Act))? == .Some(.Resume)
+        let _ = restored.pass(1000, .Power(200))?
+        assert restored.summary().active_ms == 2000
+        assert restored.odometer_mm() == 17000
+        assert restored.ride_metrics().power_ms == 500 && restored.ride_metrics().moving_ms == 500
+    }
+}
+
 test "a pause draining a sample batch credits the final fraction using the last moving reading" {
     provide { Ram(16), Storage.Ram } {
         let app = App.empty()
@@ -124,7 +141,7 @@ test "one clipped odometer interval splits heart and cadence targets and leaves 
     }
 }
 
-test "the drained part of a moving step can finish a test and queue its lap for resume" {
+test "the drained part of a moving step saves its lap before resume" {
     provide { Ram(16), Storage.Ram } {
         let app = App.empty()
         let assert .Ok(plan) = try vana.workout.Plan.build("FINISH", [
@@ -144,6 +161,9 @@ test "the drained part of a moving step can finish a test and queue its lap for 
         assert app.estimated_ftp() == .Some(190) && app.training.stats().in_ms == 1000
         assert app.training().status == .Paused && app.training().left == .Metres(97)
         assert app.summary().laps == 1 && app.odometer_mm() == 11600
+        let paused = App.mount(2000)?
+        assert paused.gaps() == 0 && paused.summary().phase == .Paused
+        assert paused.summary().laps == 1
         let _ = app.pass(3000, .Button(.Act))?
         let _ = app.pass(3010, .Tick)?
         let _ = app.pass(3020, .Button(.Act))?

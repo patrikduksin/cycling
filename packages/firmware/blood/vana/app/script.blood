@@ -43,6 +43,18 @@ pub fn event(text: str) -> Option<Event> {
         let pressure = vana.sensors.Pressure.new(centi_pa, temp)?
         return .Some(.Sensor(.Pressure(.Some(pressure))))
     }
+    if parts.before == "IDLE" {
+        let pair = std.text.split_once(parts.after, " ") catch { std.NotFound { .. } => return .None }
+        let seconds = std.num.parse_u64(pair.before) catch {
+            std.Malformed { .. } | std.Overflow { .. } => return .None
+        }
+        let level = std.num.parse_u64(pair.after) catch {
+            std.Malformed { .. } | std.Overflow { .. } => return .None
+        }
+        if seconds > MAX_DIM_SECS.to_u64() || level > MAX_BRIGHTNESS.to_u64() { return .None }
+        if !valid_idle(seconds.to_u16(), level.to_u8()) { return .None }
+        return .Some(.Idle { seconds: seconds.to_u16(), level: level.to_u8() })
+    }
     if parts.before == "DOWN" {
         let pair = std.text.split_once(parts.after, " ") catch { std.NotFound { .. } => return .None }
         let x = std.num.parse_u32(pair.before) ?? 240
@@ -62,7 +74,8 @@ pub fn event(text: str) -> Option<Event> {
         "POWER" if value <= 65534 => .Some(.Power(value.to_u16())),
         "BATTERY" if value <= 100 => .Some(.Battery(.Level { percent: value.to_u8(), millivolts: .None })),
         "AMBIENT" if value <= 65535 => .Some(.Sensor(.Ambient(.Some(value.to_u16())))),
-        "DIM" if value <= 3600 => .Some(.Dim(value.to_u16())),
+        "BRIGHTNESS" if value >= MIN_BRIGHTNESS.to_u64() && value <= MAX_BRIGHTNESS.to_u64() => .Some(.Brightness(value.to_u8())),
+        "DIM" if value <= MAX_DIM_SECS.to_u64() => .Some(.Dim(value.to_u16())),
         "UTC" => .Some(.Clock(value)),
         _ => .None,
     }

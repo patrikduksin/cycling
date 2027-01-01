@@ -1,19 +1,37 @@
 namespace vana.app
 
+pub const DEFAULT_BRIGHTNESS: u8 = 100
+pub const DEFAULT_DIM_SECS: u16 = 30
+pub const DEFAULT_DIM_BRIGHTNESS: u8 = 10
+pub const MIN_BRIGHTNESS: u8 = 5
+pub const MAX_BRIGHTNESS: u8 = 100
+pub const MAX_DIM_SECS: u16 = 3600
+priv const DEFAULT_DIM_MS: u64 = 30_000
+
+pub fn valid_brightness(level: u8) -> bool {
+    level >= MIN_BRIGHTNESS && level <= MAX_BRIGHTNESS
+}
+
+pub fn valid_idle(seconds: u16, level: u8) -> bool {
+    seconds <= MAX_DIM_SECS && valid_brightness(level)
+}
+
 @derive(Copy)
 pub struct Controls {
     priv last: u64 = 0,
-    priv brightness: u8 = 100,
-    priv dim: u8 = 10,
-    priv timeout: u64 = 0,
+    priv brightness: u8 = DEFAULT_BRIGHTNESS,
+    priv dim: u8 = DEFAULT_DIM_BRIGHTNESS,
+    priv timeout: u64 = DEFAULT_DIM_MS,
     priv touch: Touch = Touch {},
     priv waking: bool = false,
 }
 
 pub fn App.configure(mut app: App, settings: vana.preferences.Settings) {
-    app.controls.brightness = settings.brightness
-    app.controls.dim = std.num.min(settings.brightness, settings.dim_brightness)
-    app.controls.timeout = settings.dim_secs.to_u64() * 1000
+    if valid_brightness(settings.brightness) { app.controls.brightness = settings.brightness }
+    if valid_idle(settings.dim_secs, settings.dim_brightness) {
+        app.controls.dim = settings.dim_brightness
+        app.controls.timeout = settings.dim_secs.to_u64() * 1000
+    }
     app.light = settings.day
     app.zone = settings.zone
     app.automatic = settings.auto_pause
@@ -21,17 +39,47 @@ pub fn App.configure(mut app: App, settings: vana.preferences.Settings) {
     let _ = app.training.set_profile(.{ ftp_watts: settings.ftp_watts, lthr_bpm: settings.lthr_bpm })
 }
 
-pub fn App.brightness(app: App) -> u8 {
-    if app.controls.dimmed(app.last_ms) { app.controls.dim } else { app.controls.brightness }
-}
+pub fn App.brightness(app: App) -> u8 { app.controls.effective(app.last_ms) }
+pub fn App.configured_brightness(app: App) -> u8 { app.controls.brightness }
+pub fn App.dim_secs(app: App) -> u16 { (app.controls.timeout / 1000).to_u16() }
+pub fn App.dim_brightness(app: App) -> u8 { app.controls.dim }
+pub fn App.dimmed(app: App) -> bool { app.controls.dimmed(app.last_ms) }
+pub fn App.inactive_ms(app: App, now: u64) -> u64 { app.controls.inactive_ms(now) }
 
 pub fn App.live_settings(app: App) -> str {
     let profile = app.training.profile()
     "auto_pause=${app.automatic} light=${app.light} brightness=${app.controls.brightness} dim_secs=${app.controls.timeout / 1000} wheel_mm=${app.wheel_mm} ftp=${profile.ftp_watts} lthr=${profile.lthr_bpm} zone=${app.zone}"
 }
 
-priv fn Controls.dimmed(c: Controls, now: u64) -> bool {
+pub fn Controls.dimmed(c: Controls, now: u64) -> bool {
     c.timeout != 0 && !c.touch.held() && now.saturating_sub(c.last) >= c.timeout
+}
+
+pub fn Controls.effective(c: Controls, now: u64) -> u8 {
+    if c.dimmed(now) { std.num.min(c.brightness, c.dim) } else { c.brightness }
+}
+
+pub fn Controls.inactive_ms(c: Controls, now: u64) -> u64 {
+    now.saturating_sub(c.last)
+}
+
+pub fn Controls.activity(mut c: Controls, now: u64) {
+    c.last = now
+}
+
+pub fn Controls.set_brightness(mut c: Controls, now: u64, level: u8) -> bool {
+    if !valid_brightness(level) { return false }
+    c.brightness = level
+    c.last = now
+    true
+}
+
+pub fn Controls.set_idle(mut c: Controls, now: u64, seconds: u16, level: u8) -> bool {
+    if !valid_idle(seconds, level) { return false }
+    c.timeout = seconds.to_u64() * 1000
+    c.dim = level
+    c.last = now
+    true
 }
 
 priv fn press_button(mut c: Controls, now: u64, action: vana.ride.Action) -> vana.ride.Action {

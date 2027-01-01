@@ -5,6 +5,8 @@ pub enum Event {
     Button(vana.ride.Action),
     Contact(Contact),
     Wake,
+    Brightness(u8),
+    Idle { seconds: u16, level: u8 },
     Dim(u16),
     Zone(vana.clock.Zone),
     Profile(vana.workout.Profile),
@@ -76,6 +78,7 @@ pub fn App.mount(now: u64) -> App needs { Slots } fails { MediaError } {
     let app = App.empty()
     app.journal = journal
     app.last_ms = now
+    app.controls.activity(now)
     app.ride = ride
     app
 }
@@ -153,8 +156,10 @@ pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
             }
             return action
         },
-        .Wake => app.controls.last = now,
-        .Dim(seconds) => app.controls.timeout = seconds.to_u64() * 1000,
+        .Wake => app.controls.activity(now),
+        .Brightness(level) => { let _ = app.controls.set_brightness(now, level) },
+        .Idle { seconds, level } => { let _ = app.controls.set_idle(now, seconds, level) },
+        .Dim(seconds) => if seconds <= MAX_DIM_SECS { app.controls.timeout = seconds.to_u64() * 1000 },
         .Zone(zone) => app.zone = zone,
         .Profile(profile) => { let _ = app.training.set_profile(profile) },
         .WheelSize(mm) => app.wheel_mm = mm,

@@ -1,0 +1,71 @@
+namespace sim
+
+test "idle scenario covers BRIGHTNESS, IDLE, dim preservation, disable, touch loss and wake policy" {
+    let trace = provide { std.sys.Host } { std.sys.Fs.read_text("scenarios/idle.trace")? }
+    provide { CardImage, vana.app.Ram(16), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, trace)?
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let rows: Vec<Snapshot> = []
+        for line in std.text.lines(out) {
+            if !line.is_empty() { rows.push(std.json.decode<Snapshot>(line)?) }
+        }
+        assert rows.len() == 10
+        assert rows[0].phase == "home" && rows[0].backlight == 80
+        assert rows[1].phase == "home" && rows[1].backlight == 20
+        assert rows[2].phase == "home" && rows[2].backlight == 80
+        assert rows[3].phase == "home" && rows[3].backlight == 10
+        assert rows[4].phase == "home" && rows[4].backlight == 20
+        assert rows[5].phase == "home" && rows[5].backlight == 70
+        assert rows[6].phase == "home" && rows[6].backlight == 15
+        assert rows[7].phase == "home" && rows[7].backlight == 15
+        assert rows[8].phase == "home" && rows[8].backlight == 70
+        assert rows[9].phase == "recording" && rows[9].backlight == 70
+        assert app.configured_brightness() == 70
+        assert app.dim_secs() == 1
+        assert app.dim_brightness() == 15
+        assert !app.dimmed()
+    }
+}
+
+test "default 30 second idle dims and consumes only the first wake press" {
+    provide { CardImage, vana.app.Ram(16), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+        let app = vana.app.App.empty()
+        let _ = replay(mut app, """
+            29990 SHOW
+            30000 SHOW
+            30100 ACT
+            30100 SHOW
+            30200 ACT
+            30200 SHOW
+        """)?
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let rows: Vec<Snapshot> = []
+        for line in std.text.lines(out) {
+            if !line.is_empty() { rows.push(std.json.decode<Snapshot>(line)?) }
+        }
+        assert rows.len() == 4
+        assert rows[0].phase == "home" && rows[0].backlight == 100
+        assert rows[1].phase == "home" && rows[1].backlight == 10
+        assert rows[2].phase == "home" && rows[2].backlight == 100
+        assert rows[3].phase == "recording" && rows[3].backlight == 100
+    }
+}
+
+test "invalid BRIGHTNESS and IDLE commands fail replay" {
+    for line in [
+        "0 BRIGHTNESS 4\n",
+        "0 BRIGHTNESS 101\n",
+        "0 BRIGHTNESS\n",
+        "0 IDLE 3601 10\n",
+        "0 IDLE 30 4\n",
+        "0 IDLE 30 101\n",
+        "0 IDLE 30\n",
+    ] {
+        provide { CardImage, vana.app.Ram(8), Interruptions, vana.app.Drives, Screen, std.sys.Stdio.Capture } {
+            let app = vana.app.App.empty()
+            let res: Option<Capture> = try replay(mut app, line)
+            assert res.is_none()
+        }
+    }
+}

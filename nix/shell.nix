@@ -132,6 +132,7 @@ in
       pkgs.uv
     ];
     env = uvEnv // {
+      LD_LIBRARY_PATH = lib.makeLibraryPath (runtimeLibs ++ [ pkgs.expat ]);
       CYCLING_ESP_TOOLCHAIN = "${esp-rust}";
     };
   };

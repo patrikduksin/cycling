@@ -11,9 +11,14 @@ priv enum PhoneState { Idle, Ready, Code(u32), Approved, Serving }
 priv layer PhoneLab: PhonePeer, vana.phone.Peripheral, vana.phone.Bearer, vana.app.Nonce {
     let state: std.cell.Cell<PhoneState> = std.cell.Cell.new(PhoneState.Idle)
     let pending: std.cell.Cell<vana.phone.LinkEvent> = std.cell.Cell.new(vana.phone.LinkEvent.Idle)
+    let rx: std.cell.Cell<[u8; 256]> = std.cell.Cell.new([0u8; 256])
 
     fn random() -> u32 { 606 }
-    fn reset() { state.set(.Idle); pending.set(.Idle) }
+    fn reset() {
+        state.set(.Idle)
+        pending.set(.Idle)
+        rx.set([0; 256])
+    }
     fn input(command: str) -> bool {
         let text = std.text.strip_prefix(command, "AIR PHONE ") ?? return false
         if state.get() == .Idle || pending.get() != .Idle { return false }
@@ -21,6 +26,13 @@ priv layer PhoneLab: PhonePeer, vana.phone.Peripheral, vana.phone.Bearer, vana.a
             "OPEN" if state.get() == .Approved => { state.set(.Serving); .ChannelOpen },
             "DROP" => .Disconnected,
             "ERROR" => .Failed,
+            _ if state.get() == .Serving && text.starts_with("RX ") => {
+                let buf: [u8; 256] = [0; 256]
+                let len = std.enc.hex_decode(text[3..], mut buf) catch { std.Malformed { .. } => return false }
+                if len == 0 { return false }
+                rx.set(buf)
+                .Data(len.to_u32())
+            },
             _ if state.get() == .Ready || state.get() is .Code(_) => {
                 if text.len() != 6 { return false }
                 for i in 0..6 {
@@ -49,16 +61,28 @@ priv layer PhoneLab: PhonePeer, vana.phone.Peripheral, vana.phone.Bearer, vana.a
     }
     fn subscription() -> Option<u32> { .None }
     fn notify() -> vana.phone.Notice { .Skipped }
-    fn stop() { state.set(.Idle); pending.set(.Idle) }
-
-    fn next(mut _bytes: [u8], mut mtu: u16, mut mps: u16) -> vana.phone.LinkEvent {
-        let event = pending.get()
+    fn stop() {
+        state.set(.Idle)
         pending.set(.Idle)
+        rx.set([0; 256])
+    }
+
+    fn next(mut bytes: [u8], mut mtu: u16, mut mps: u16) -> vana.phone.LinkEvent {
         mtu = 256
         mps = 256
+        let event = pending.get()
+        if event is .Data(n) {
+            let len = n.to_u64()
+            if bytes.len() < len { return .Idle }
+            let buf = rx.get()
+            let _ = std.slice.copy_bytes(mut bytes[..len], buf[..len])
+        }
+        pending.set(.Idle)
         event
     }
-    fn post(_frame: [u8]) -> vana.phone.Post { .Failed }
+    fn post(frame: [u8]) -> vana.phone.Post {
+        if state.get() == .Serving && !frame.is_empty() && frame.len() <= 256 { .Copied } else { .Failed }
+    }
 }
 
 priv layer Preview: vana.app.Display {

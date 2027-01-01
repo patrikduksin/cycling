@@ -1,17 +1,32 @@
 import { expect } from 'bun:test'
-import { readFile } from 'node:fs/promises'
-import { replay, snapshots, test } from './simulator.js'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fromStdin, replay, snapshots, test } from './simulator.js'
 
 const flags = ['--ride', '--card', '@demo']
+const training = ['--ride', '--card', '@training']
 const states = rows => rows.map(row => row.phone)
 const compare = n => ({ Compare: { 0: n } })
 const text = row => row.labels.map(label => label.text)
+const route = '<trk><name>Test hill</name><trkpt lat="0" lon="0"/><trkpt lat="0.001" lon="0"/></trk>'
+const longerRoute = '<trk><name>Long hill</name><trkpt lat="0" lon="0"/><trkpt lat="0.002" lon="0"/></trk>'
+
+const frameHex = value => {
+  const body = Buffer.from(value)
+  return Buffer.concat([Buffer.from([body.length, 0]), body]).toString('hex')
+}
 
 const open = `0 DOWN 120 4
 30 DOWN 120 70
 45 UP
 100 DOWN 85 206
 125 UP
+`
+
+const serving = open + `200 AIR PHONE 000042
+1250 ACT
+1300 AIR PHONE OPEN
 `
 
 test('only an explicit match for the displayed number opens the phone session', async () => {
@@ -82,4 +97,111 @@ test('an empty card, a busy radio and a bench build never advertise rider sync',
   const bench = snapshots(open + '180 SHOW\n')[0]
   expect(bench.phone).toBeNull()
   expect(bench.sheet).toBe(false)
+})
+
+test('paired phone session deletes workout and uploads split course with immediate refresh and reboot persistence', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vana-paired-'))
+  try {
+    const saved = join(dir, 'saved.img')
+    const delWorkout = frameHex('DELETE /api/workouts HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n')
+    const split = 40
+    const coursePart1 = frameHex(
+      `PUT /api/course HTTP/1.1\r\nHost: vana\r\nContent-Length: ${route.length}\r\n\r\n${route.slice(0, split)}`,
+    )
+    const coursePart2 = frameHex(route.slice(split))
+    const rows = snapshots(serving + `1350 SHOW
+1400 AIR PHONE RX ${delWorkout}
+1450 SHOW
+1500 AIR PHONE RX ${coursePart1}
+1550 SHOW
+1600 AIR PHONE RX ${coursePart2}
+1650 SHOW
+1700 AIR PHONE DROP
+1750 SHOW
+`, ...training, '--save-card', saved)
+
+    expect(states(rows)).toEqual(['Serving', 'Serving', 'Serving', 'Serving', 'Closed'])
+    expect(rows[0]).toMatchObject({ workout_name: 'TEST SET', workout_steps: 3, course_total_m: 0 })
+    expect(rows[1]).toMatchObject({ workout_name: '', workout_steps: 0, course_total_m: 0 })
+    expect(rows[2]).toMatchObject({ workout_name: '', workout_steps: 0, course_total_m: 0 })
+    expect(rows[3].course_total_m).toBeGreaterThan(0)
+    expect(rows[3]).toMatchObject({ workout_name: '', workout_steps: 0 })
+    expect(rows[4]).toMatchObject({ workout_name: '', workout_steps: 0, course_total_m: rows[3].course_total_m })
+
+    const [boot] = snapshots('0 SHOW\n', '--ride', '--card', saved)
+    expect(boot.startup.files).toEqual({ course: null, workout: 'Missing' })
+    expect(boot).toMatchObject({
+      workout_name: '',
+      workout_steps: 0,
+      course_total_m: rows[3].course_total_m,
+      rides: 2,
+    })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('interrupted paired upload preserves the previous course and workout before and after reboot', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vana-paired-cut-'))
+  try {
+    const saved = join(dir, 'saved.img')
+    const firstCourse = frameHex(
+      `PUT /api/course HTTP/1.1\r\nHost: vana\r\nContent-Length: ${route.length}\r\n\r\n${route}`,
+    )
+    const partialSecond = frameHex(
+      `PUT /api/course HTTP/1.1\r\nHost: vana\r\nContent-Length: ${longerRoute.length}\r\n\r\n${longerRoute.slice(0, 40)}`,
+    )
+    const rows = snapshots(serving + `1400 AIR PHONE RX ${firstCourse}
+1450 SHOW
+1500 AIR PHONE RX ${partialSecond}
+1550 AIR PHONE DROP
+1600 SHOW
+`, ...training, '--save-card', saved)
+
+    expect(states(rows)).toEqual(['Serving', 'Closed'])
+    expect(rows[0].course_total_m).toBeGreaterThan(0)
+    expect(rows[0]).toMatchObject({ workout_name: 'TEST SET', workout_steps: 3 })
+    expect(rows[1]).toMatchObject({
+      workout_name: 'TEST SET',
+      workout_steps: 3,
+      course_total_m: rows[0].course_total_m,
+    })
+
+    const [boot] = snapshots('0 SHOW\n', '--ride', '--card', saved)
+    expect(boot.startup.files).toEqual({ course: null, workout: null })
+    expect(boot).toMatchObject({
+      workout_name: 'TEST SET',
+      workout_steps: 3,
+      course_total_m: rows[0].course_total_m,
+      rides: 2,
+    })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('paired RX rejects early unauthenticated states, malformed hex and USB bypasses', () => {
+  const delWorkout = frameHex('DELETE /api/workouts HTTP/1.1\r\nHost: vana\r\nContent-Length: 0\r\n\r\n')
+  const earlyCases = [
+    `0 AIR PHONE RX ${delWorkout}\n`,
+    open + `180 AIR PHONE RX ${delWorkout}\n`,
+    open + `200 AIR PHONE 000042\n250 AIR PHONE RX ${delWorkout}\n`,
+    open + `200 AIR PHONE 000042\n1250 ACT\n1280 AIR PHONE RX ${delWorkout}\n`,
+    serving + '1400 AIR PHONE RX 0\n',
+    serving + '1400 AIR PHONE RX zz\n',
+    serving + `1400 AIR PHONE RX ${'aa'.repeat(257)}\n`,
+  ]
+  for (const trace of earlyCases) {
+    const result = fromStdin(trace, ...training)
+    expect(result.exitCode).not.toBe(0)
+    expect(result.stderr.toString()).toContain('invalid phone event')
+  }
+
+  const usbConfirm = fromStdin(open + '200 AIR PHONE 000042\n250 PHONE CONFIRM 000042\n', ...training)
+  expect(usbConfirm.exitCode).not.toBe(0)
+  expect(usbConfirm.stderr.toString()).toContain('invalid event')
+
+  const pipeBypass = Bun.spawnSync([process.env.BLOOD_SIM, ...training, '--phone'])
+  expect(pipeBypass.exitCode).not.toBe(0)
+  expect(pipeBypass.stderr.toString()).toContain('use the phone profile for --phone')
 })

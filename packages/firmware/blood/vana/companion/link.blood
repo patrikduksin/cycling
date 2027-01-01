@@ -1,14 +1,15 @@
 namespace vana.companion
 
 priv const GNSS: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 2, 7, 0, 0, 1, 0, 0, 0x89, 0xe5]
-priv const ACK: [u8; 16] = [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 2, 0, 0, 0, 1, 0, 0, 0xc8, 0x2d]
-priv const PROBE_MS: [u64; 4] = [3000, 6000, 12000, 24000]
 
 @derive(Copy, Show)
 pub enum Tx { Idle, Pending, Sent, Uncertain }
 
 @derive(Copy, Show)
-pub enum Phase { Probing, Suppressed, AlreadyRunning, Unavailable, Pending, Uncertain, Waiting, Charging, Ready, TimedOut }
+pub enum Phase {
+    Probing, AlreadyRunning, RunningDegraded, Unavailable,
+    Pending, Uncertain, Waiting, Charging, WakePending, Ready, TimedOut,
+}
 
 @derive(Copy, Show)
 pub enum Fault { Uart, Framing, Checksum, InvalidReport }
@@ -40,19 +41,16 @@ priv struct Receiver {
     priv next_channel: u8 = 0,
     priv pending: Option<u8> = .None,
     priv changed: bool = false,
-    priv dirty: bool = false,
     priv choice_due: u64 = 0,
     priv channels: [Channel; 6] = [Channel.new(); 6],
     priv zero: Zero = Zero {},
     priv status: Status = Status {},
-    priv since: u64,
-    priv first: [u64; 3] = [0; 3],
-    priv latest: [u64; 3] = [0; 3],
+    priv startup: Startup,
     priv scan: Scan = Scan {},
 }
 
 pub fn Link.new(now_ms: u64, saved: Saved = Saved.new()) -> Link {
-    Link { rx: Receiver { since: now_ms, saved } }
+    Link { rx: Receiver { startup: Startup { since: now_ms }, saved } }
 }
 
 pub fn Link.status(link: Link) -> Status { link.rx.status }
@@ -61,20 +59,17 @@ priv fn expire(mut rx: Receiver, now: u64) {
     expire_zero(mut rx, now)
     rx.scan.phase = scan_phase(rx.scan, now)
     expire_search(mut rx, now)
-    if rx.status.power is .Waiting && now.saturating_sub(rx.since) >= 10000 {
+    if rx.status.power is .Waiting && now.saturating_sub(rx.startup.since) >= 10000 {
         rx.status.power = .TimedOut
     }
 }
 
-priv fn probe_fault(mut rx: Receiver, fault: Fault) {
-    rx.status.fault = .Some(fault)
-    rx.dirty = true
-    rx.first = [0; 3]
-    rx.latest = [0; 3]
-}
-
 priv fn fault(mut rx: Receiver, fault: Fault, now: u64) {
-    probe_fault(mut rx, fault)
+    rx.status.fault = .Some(fault)
+    if !(fault is .InvalidReport) {
+        rx.startup.dirty = true
+        rx.startup.latest = [0; 3]
+    }
     for i in 0..rx.channels.len() { rx.channels[i].loss(now) }
     channel_changed(mut rx, now)
 }
@@ -88,9 +83,7 @@ pub fn Link.loss(mut link: Link, now_ms: u64) {
     fault(mut link.rx, .Uart, now_ms)
 }
 
-priv fn Link.waiting_for_frame(link: Link, now: u64, overdue_ms: u64) -> bool {
-    link.used != 0 && overdue_ms < 100 && now.saturating_sub(link.last_byte) < 100
-}
+priv fn Phase.pending(phase: Phase) -> bool { phase is .Pending || phase is .WakePending }
 
 /// Drain RX first. A returned command is consumed even if the caller loses it.
 /// Pass awake=false in standby to defer automatic sensor work.
@@ -99,7 +92,7 @@ pub fn Link.poll(mut link: Link, now_ms: u64, awake: bool = true) -> Option<[u8;
     expire(mut link.rx, now_ms)
     if link.gnss_boundary() || link.sounding.is_some() || link.rx.pending.is_some() || link.rx.zero.wire is .Pending
         || link.rx.scan.phase is .Pending
-        || link.rx.status.gnss is .Pending || link.rx.status.power is .Pending { return .None }
+        || link.rx.status.gnss is .Pending || link.rx.status.power.pending() { return .None }
     if link.control(now_ms) is .Some(bytes) { return .Some(bytes) }
     if link.used != 0 { return .None }
     let .Some(command) = link.sound.poll(now_ms) else {
@@ -142,26 +135,7 @@ priv fn Link.control(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
             }
         }
     }
-    if !(link.rx.status.power is .Probing) { return .None }
-    let span = PROBE_MS[link.rx.status.retries.to_u64()]
-    let elapsed = now_ms.saturating_sub(link.rx.since)
-    if elapsed < span || link.waiting_for_frame(now_ms, elapsed - span) { return .None }
-    if link.used != 0 {
-        link.used = 0
-        fault(mut link.rx, .Framing, now_ms)
-    }
-    if link.rx.dirty {
-        if link.rx.status.retries == 3 {
-            link.rx.status.power = .Unavailable
-        } else {
-            link.rx.status.retries += 1
-            link.rx.since = now_ms
-            link.rx.dirty = false
-        }
-        return .None
-    }
-    link.rx.status.power = .Pending
-    .Some(ACK)
+    poll_startup(mut link, now_ms)
 }
 
 /// Call once immediately after each poll that produced a command. Only a
@@ -174,9 +148,9 @@ pub fn Link.submitted(mut link: Link, now_ms: u64, ok: bool) {
         link.sounding = .None
     } else if link.rx.status.gnss is .Pending {
         link.rx.status.gnss = if ok { .Sent } else { .Uncertain }
-    } else if link.rx.status.power is .Pending {
+    } else if link.rx.status.power.pending() {
         link.rx.status.power = if ok { .Waiting } else { .Uncertain }
-        link.rx.since = now_ms
+        link.rx.startup.since = now_ms
     } else if link.rx.scan.phase is .Pending {
         link.rx.scan.phase = if ok { .Listening } else { .Uncertain }
         link.rx.scan.since = now_ms
@@ -187,34 +161,5 @@ pub fn Link.submitted(mut link: Link, now_ms: u64, ok: bool) {
         link.rx.pending = .None
     } else if link.rx.zero.wire is .Pending {
         zero_submitted(mut link.rx.zero, now_ms, ok)
-    }
-}
-
-priv fn reason(mut rx: Receiver, reason: u8, now: u64) {
-    if !(rx.status.power is .Waiting || rx.status.power is .Charging) { return }
-    if rx.status.reason is .Some(previous) {
-        if previous != 4 || reason == 4 { return }
-    }
-    rx.status.reason = .Some(reason)
-    rx.status.power = if reason == 4 { .Charging } else { .Waiting }
-    rx.since = now
-}
-
-priv fn sample(mut rx: Receiver, index: u64, now: u64) {
-    let ready: Phase = match rx.status.power {
-        .Suppressed => .AlreadyRunning,
-        .Waiting if rx.status.reason.is_some() => .Ready,
-        _ => return,
-    }
-    if now <= rx.since { return }
-    rx.latest[index] = now
-    for i in 0..3 {
-        let last = rx.latest[i]
-        if last <= rx.first[i] || last > now || now - last > 5000 { return }
-    }
-    if rx.first[0] == 0 {
-        rx.first = rx.latest
-    } else if ready is .Ready || now - rx.since >= PROBE_MS[rx.status.retries.to_u64()] {
-        rx.status.power = ready
     }
 }

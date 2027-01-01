@@ -127,7 +127,7 @@ priv fn index_of(kind: u8) -> Option<u64> {
 }
 
 priv fn radio_ready(state: Status) -> bool {
-    state.gnss is .Sent && (state.power is .Ready || state.power is .AlreadyRunning)
+    state.gnss is .Sent && (state.power is .Ready || state.power is .AlreadyRunning || state.power is .RunningDegraded)
 }
 
 pub fn Link.owns(link: Link, kind: u8) -> bool {

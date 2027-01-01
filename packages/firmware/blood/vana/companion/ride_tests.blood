@@ -16,6 +16,7 @@ priv fn ride_link(saved: Saved) -> Link {
     streams(mut link, 100)
     assert link.poll(2999).is_none()
     streams(mut link, 3000)
+    assert link.poll(3000, false).is_none()
     link
 }
 

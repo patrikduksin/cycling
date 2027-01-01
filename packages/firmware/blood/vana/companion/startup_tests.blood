@@ -1,0 +1,156 @@
+namespace vana.companion
+
+test "a warm boot with only pressure keeps the companion running and admits ANT" {
+    let link = start()
+    let _ = feed(mut link, 100, frame(16, [0xf1, 3, 0, 0, 0, 0, 150, 0]))
+    assert link.poll(2999).is_none()
+    assert link.ant_command("ANT SCAN", 2999).status == "UNAVAILABLE"
+    assert link.poll(3000).is_none()
+    assert link.ant_command("ANT SCAN", 3000).status == "OK"
+    let assert .Some(command) = link.poll(3000)
+    assert command == SCAN
+}
+
+test "clean probe requires two fresh sets within its own window for full acquisition" {
+    let link = start()
+    streams(mut link, 100)
+    streams(mut link, 200)
+    assert link.poll(3000).is_none()
+    assert link.status().power is .AlreadyRunning
+
+    for fresh in [false, true] {
+        let retry = start()
+        streams(mut retry, 100)
+        retry.loss(500)
+        streams(mut retry, 1000)
+        streams(mut retry, 3000)
+        assert retry.poll(3000).is_none()
+        assert retry.status().power is .Probing
+        streams(mut retry, 4000)
+        if fresh { streams(mut retry, 8999) }
+        assert retry.poll(9000).is_none()
+        if fresh { assert retry.status().power is .AlreadyRunning }
+        else { assert retry.status().power is .RunningDegraded }
+    }
+}
+
+priv fn power_reason(mut link: Link, now: u64, value: u8) {
+    let _ = feed(mut link, now, frame(16, [0xe2, 2, 0, 0, 255, value, 0, 255]))
+}
+
+priv fn charging_link() -> Link {
+    let link = start()
+    assert transmit(mut link, 3000) == ACK
+    power_reason(mut link, 3100, 4)
+    link
+}
+
+priv fn bridge(mut link: Link, now: u64) {
+    let _ = feed(mut link, now, frame(0, [0x52, 0, 0, 0, 0x74, 0x0e, 21, 0]))
+    let _ = feed(mut link, now, frame(16, [0xf0, 2, 0, 0, 0, 0, 0, 0]))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rider_wake(value: u8) {
+    let link = charging_link()
+    bridge(mut link, 60000)
+    assert link.poll(60000).is_none()
+    assert link.status().power is .Charging
+    assert link.request_wake() == .Accepted
+    assert link.request_wake() == .Unavailable
+    let assert .Some(bytes) = link.poll(60001)
+    assert bytes[..14] == [0xa5, 12, 0x6f, 0xf1, 2, 16, 0xe2, 2, 0, 0, 0, 7, 0, 0]
+    assert std.bytes.load_u16_le(bytes, 14) == crc16(bytes[..14])
+    assert link.status().power is .WakePending && link.poll(60001).is_none()
+    link.submitted(60002, true)
+    power_reason(mut link, 60003, 4)
+    streams(mut link, 60004)
+    streams(mut link, 60005)
+    assert link.status().power is .Waiting && link.request_wake() == .Unavailable
+    power_reason(mut link, 70001, value)
+    streams(mut link, 70001)
+    streams(mut link, 70002)
+    assert link.status().power is .Waiting
+    power_reason(mut link, 70003, 4)
+    streams(mut link, 70004)
+    assert link.status().power is .Ready && link.status().reason == .Some(value)
+}
+
+test "only a new operating reason and independent progress confirm a rider wake" {
+    rider_wake(5)
+    rider_wake(6)
+}
+
+test "wake waits through stale and invalid bridge reports, a split frame and a fault" {
+    let link = charging_link()
+    assert link.request_wake() == .Accepted
+    assert link.poll(3200).is_none()
+    bridge(mut link, 3300)
+    assert link.poll(8301).is_none()
+    let power = frame(16, [0xf0, 2, 1, 0, 0, 0, 0, 0])
+    let _ = feed(mut link, 8302, power)
+    let _ = feed(mut link, 8303, frame(0, [0x52, 0, 0, 0, 0x74, 0x0e, 101, 0]))
+    assert link.poll(8303).is_none()
+    let _ = feed(mut link, 13303, frame(0, [0x52, 0, 0, 0, 0x74, 0x0e, 21, 0]))
+    assert link.poll(13303).is_none()
+    let _ = feed(mut link, 13304, power)
+    let _ = feed(mut link, 13305, [0xa5])
+    assert link.poll(13305).is_none()
+    assert link.poll(13405).is_none()
+    assert link.status().fault is .Some(.Framing)
+    assert transmit(mut link, 13406) == WAKE
+}
+
+test "failed writes and missing or late reasons never rearm wake or allow ANT" {
+    for ok in [false, true] {
+        let link = charging_link()
+        bridge(mut link, 3200)
+        assert link.request_wake() == .Accepted
+        assert transmit(mut link, 3300, ok) == WAKE
+        link.submitted(3400, true)
+        power_reason(mut link, 3500, 4)
+        power_reason(mut link, 13300, 5)
+        streams(mut link, 13301)
+        streams(mut link, 13302)
+        if ok { assert link.status().power is .TimedOut }
+        else { assert link.status().power is .Uncertain }
+        assert link.status().reason == .Some(4) && link.request_wake() == .Unavailable
+        assert link.ant_command("ANT SCAN", 13303).status == "UNAVAILABLE"
+        assert link.poll(13304).is_none()
+    }
+}
+
+test "activity since the ACK protects a running companion when the rider wakes it" {
+    let link = start()
+    assert link.request_wake() == .Unavailable
+    assert transmit(mut link, 3000) == ACK
+    let _ = feed(mut link, 3001, frame(16, [0xf1, 1, 0, 0, 0, 0, 0, 0]))
+    power_reason(mut link, 3100, 4)
+    bridge(mut link, 3200)
+    assert link.poll(3200).is_none() && link.status().power is .Charging
+    assert link.request_wake() == .Accepted
+    assert link.poll(3300).is_none() && link.status().power is .RunningDegraded
+    assert link.ant_command("ANT SCAN", 3301).status == "OK"
+}
+
+test "a UART fault at the end of the last burst belongs to the window it closes" {
+    let link = start()
+    streams(mut link, 100)
+    streams(mut link, 3000)
+    link.loss(3000)
+    assert link.poll(3000).is_none() && link.status().retries == 1
+    assert link.ant_command("ANT SCAN", 3001).status == "UNAVAILABLE"
+    assert link.poll(9000).is_none() && link.status().power is .RunningDegraded
+}
+
+test "power reasons before the ACK or at its deadline cannot authorize wake" {
+    let link = start()
+    power_reason(mut link, 100, 4)
+    assert link.status().reason.is_none() && link.request_wake() == .Unavailable
+    assert transmit(mut link, 3000) == ACK
+    power_reason(mut link, 3100, 7)
+    let _ = feed(mut link, 3200, frame(16, [0xe2, 2, 0, 0, 255, 4, 0, 0]))
+    power_reason(mut link, 13000, 4)
+    assert link.status().power is .TimedOut && link.status().reason.is_none()
+    assert link.request_wake() == .Unavailable
+}

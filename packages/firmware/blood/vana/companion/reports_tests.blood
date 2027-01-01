@@ -53,8 +53,9 @@ test "ANT heart and power exclude common battery pages and missing values" {
     let zero = frame(11, [0x10, 0, 0, 255, 0, 0, 0, 0])
     let assert .Some(.Power { watts: stopped, cadence_rpm: missing }) = feed(mut link, 6, zero)
     assert stopped == 0 && missing is .None
-    assert link.status().power is .Suppressed
+    assert link.status().power is .Probing
     assert link.poll(3000) is .None
+    assert link.status().power is .RunningDegraded
 }
 
 test "ANT control, scan and unknown radio groups preserve a running companion" {
@@ -68,8 +69,9 @@ test "ANT control, scan and unknown radio groups preserve a running companion" {
         link.loss(1)
         assert feed(mut link, 2999, bytes) is .None
         assert link.poll(3000) is .None
+        assert link.status().power is .Probing && link.status().retries == 1
         assert link.poll(9000) is .None
-        assert link.status().power is .Suppressed
+        assert link.status().power is .RunningDegraded
     }
 }
 
@@ -91,13 +93,14 @@ test "pressure preserves signed hundredths and invalid pressure suppresses ACK w
     let invalid = frame(16, [0xf1, 3, 0, 0, 0x3f, 0x42, 0x0f, 0])
     assert feed(mut link, 2999, invalid) is .Some(.Sensor(.Pressure(.None)))
     assert link.status().fault is .Some(.InvalidReport)
-    assert link.status().power is .Suppressed
+    assert link.status().power is .Probing
     assert link.poll(3000) is .None
+    assert link.status().power is .RunningDegraded
     let bytes = frame(16, [0xf1, 3, 0x2e, 0xfb, 0x15, 0x9c, 0x9a, 0])
     assert feed(mut link, 3001, bytes[..7]) is .None
     let assert .Some(.Sensor(.Pressure(.Some(p)))) = feed(mut link, 3002, bytes[7..])
     assert p.temperature_centi_c == -1234 && p.centi_pa == 10_132_501
-    assert link.ant_command("ANT SCAN", 9000).status == "UNAVAILABLE"
+    assert link.ant_command("ANT SCAN", 9000).status == "OK"
 }
 
 test "crank and combined reports carry independent event counters until link loss" {

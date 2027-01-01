@@ -10,6 +10,7 @@ priv fn running() -> Link {
     let link = start()
     streams(mut link, 100)
     streams(mut link, 3000)
+    assert link.poll(3000, false).is_none()
     link
 }
 
@@ -67,13 +68,12 @@ test "only verified startup and the exact opt-in command admit discovery" {
     assert link.poll(12001) is .None
 }
 
-test "suppression needs advancing streams, and a blocked request never transmits late" {
+test "radio activity admits discovery after probing and a blocked request never transmits late" {
     let link = start()
     let _ = feed(mut link, 10, frame(16, [0xf3, 3, 120, 0, 0, 0, 0, 16]))
-    assert link.ant_command("ANT SCAN", 3000).status == "UNAVAILABLE"
-    streams(mut link, 3001)
-    assert link.ant_command("ANT SCAN", 3002).status == "UNAVAILABLE"
-    streams(mut link, 3003)
+    assert link.ant_command("ANT SCAN", 2999).status == "UNAVAILABLE"
+    assert link.poll(3000).is_none()
+    assert link.status().power is .RunningDegraded
     attach(mut link, 120, 3003)
     assert link.ant_command("ANT SCAN", 3004).status == "OK"
     let hr = frame(120, [0, 0, 0, 0, 0, 0, 1, 73])

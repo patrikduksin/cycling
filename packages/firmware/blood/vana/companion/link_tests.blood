@@ -127,7 +127,7 @@ test "split report at decision time blocks ACK and malformed activity still supp
     assert link.poll(3000) is .None
     assert feed(mut link, 3001, short[6..10]) is .Some(.Sensor(.Pressure(.None)))
     assert link.poll(3001) is .None
-    assert link.status().power is .Suppressed
+    assert link.status().power is .RunningDegraded
     assert link.status().fault is .Some(.InvalidReport)
     let stalled = start()
     assert feed(mut stalled, 2999, [0xa5]) is .None

@@ -1,0 +1,77 @@
+namespace vana.ui
+
+priv const SIGN_TOP: u32 = 268
+
+@derive(Copy, Eq)
+priv enum SignPlace { Main, Data, Map }
+
+pub fn on_sign(x: u16, y: u16, radar: bool) -> bool {
+    (!radar || x.to_u32() >= RADAR_WIDTH) && y.to_u32() >= SIGN_TOP && y.to_u32() < NEWS_TOP
+}
+
+priv fn turn_words(glyph: vana.course.Glyph) -> (str, str) {
+    match glyph {
+        .Left => ("TURN LEFT", "L"),
+        .Right => ("TURN RIGHT", "R"),
+        .SharpLeft => ("SHARP LEFT", "S-L"),
+        .SharpRight => ("SHARP RIGHT", "S-R"),
+        .UTurn => ("U-TURN", "U"),
+        .Finish => ("FINISH", "END"),
+    }
+}
+
+priv fn sign_distance(d: vana.course.Distance) -> str {
+    let n = d.text()
+    n.push(if d.unit() == .Metres { " m" } else { " km" })
+    n
+}
+
+priv fn ride_sign(screen: Screen, theme: Theme, band: Band, mut pixels: [u16], place: SignPlace) needs { Text } {
+    let map = place == .Map
+    let top: u32 = if map { 72 } else { SIGN_TOP }
+    let bottom: u32 = if map { 104 } else { NEWS_TOP }
+    if band_end(band) <= top || band.y >= bottom { return }
+    let ((label, short), distance, fill) = match screen.sign {
+        .None => return,
+        .Chip(glyph, d) | .Turn(glyph, d) => (turn_words(glyph), sign_distance(d), theme.focus),
+        .OffCourse(d) => (("OFF COURSE", "OFF"), sign_distance(d), theme.bad),
+        .Arrived => (("ARRIVED", "ARRIVED"), "", theme.good),
+        .TurnAround => (("TURN AROUND", "TURN BACK"), "", theme.bad),
+    }
+    let ink = if screen.light { theme.on_tone } else { theme.on_fill }
+    let left = radar_left(screen)
+    let x = left + if map { 14 } else { 4 }
+    let chip = !map && screen.sign is .Chip(_, _)
+    if !map && !chip { fill_rect(band, mut pixels, left, top, WIDTH, bottom, fill) }
+    let right: u32 = match place {
+        .Map => 226,
+        .Data => 236,
+        .Main => {
+            let laps = buf_to_str(fmt_u32(screen.ride.laps))
+            let lap_ink = if chip { theme.text } else { ink }
+            let count_x = 236 - measure_str(.Tag, laps)
+            let lap_x = count_x - 3 - measure_str(.Tag, "LAP")
+            draw_text_raw(band, mut pixels, .Tag, lap_x, 271, count_x - lap_x, .Left, lap_ink, "LAP")
+            draw_text_raw(band, mut pixels, .Tag, count_x, 271, 236 - count_x, .Left, lap_ink, laps)
+            lap_x - 8
+        },
+    }
+    let width = right - x
+    let face: Face = if measure_str(.Label, label) + 6 + measure_str(.Label, distance) <= width { .Label } else { .Tag }
+    let dist_w = measure_str(face, distance)
+    let words = if measure_str(face, label) + 3 + dist_w <= width { label } else { short }
+    let label_w = measure_str(face, words)
+    let y = top + (bottom - top - face_header(face).height + 1) / 2
+    if map || chip {
+        let gap: u32 = if dist_w > 0 { 10 } else { 0 }
+        right = min_u32(right, x + label_w + gap + dist_w)
+    }
+    if map {
+        fill_rounded(band, mut pixels, left + 6, top, right + 8, bottom, 9, fill)
+    } else if chip {
+        fill_rounded(band, mut pixels, left, top, right + 3, bottom, 5, theme.raised)
+        fill_rounded(band, mut pixels, left, top, x + label_w + 2, bottom, 5, fill)
+    }
+    draw_text_raw(band, mut pixels, face, x, y, label_w, .Left, ink, words)
+    draw_text_raw(band, mut pixels, face, right - dist_w, y, dist_w, .Left, if chip { theme.text } else { ink }, distance)
+}

@@ -12,7 +12,6 @@ pub struct Stats {
 }
 
 priv const STATS_TOP: u32 = RADAR_TOP
-priv const STATS_SIGN_TOP: u32 = 268
 priv const STATS_MAX_ACTIVE_MS: u64 = 359_999_999
 priv const STATS_MAX_SPEED_MM_S: u32 = 40_000
 priv const STATS_MAX_DISTANCE_MM: u64 = 999_900_000
@@ -78,8 +77,8 @@ priv fn stats_has_toast(screen: Screen) -> bool {
 }
 
 priv fn stats_grid_bottom(screen: Screen) -> u32 {
-    if screen.sign.is_some() {
-        STATS_SIGN_TOP
+    if screen.sign != .None {
+        SIGN_TOP
     } else if stats_has_toast(screen) {
         NEWS_TOP
     } else if screen.storage != .Ready {
@@ -311,16 +310,16 @@ pub fn paint_stats(screen: Screen, stats: Stats, y: u32, mut pixels: [u16]) need
     fill_rect(band, mut pixels, left, r1_b, WIDTH, r2_t, theme.rule)
     fill_rect(band, mut pixels, left, r2_b, WIDTH, r3_t, theme.rule)
 
-    if screen.sign is .Some(sign) {
-        ride_sign(screen, theme, band, mut pixels, sign)
+    if screen.sign != .None {
+        ride_sign(screen, theme, band, mut pixels, .Data)
     }
 
     if screen.storage != .Ready {
-        if screen.sign.is_none() && !stats_has_toast(screen) {
+        if screen.sign == .None && !stats_has_toast(screen) {
             fill_rect(band, mut pixels, left, grid_bottom, WIDTH, NEWS_TOP, theme.rule)
         }
         draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 292)
-    } else if screen.sign.is_some() {
+    } else if screen.sign != .None {
         let cue = if screen.ride.phase == .Recording { "ACT PAUSE · BACK LAP" } else { "ACT RESUME · MOVE VIEW" }
         draw_text_raw(band, mut pixels, .Tag, 10, 299, 220, .Center, theme.sub, cue)
     }

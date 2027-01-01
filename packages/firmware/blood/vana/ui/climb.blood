@@ -125,6 +125,7 @@ priv fn climb_header(screen: Screen, metrics: vana.climb.Metrics, g: GridLayout,
 }
 
 priv fn road_bottom(screen: Screen) -> u32 {
+    if screen.sign != .None && !(screen.sign is .Chip(_, _)) { return SIGN_TOP }
     let footer = screen.storage != .Ready || screen.notice.is_some() || screen.battery_news.is_some()
         || (screen.alert.is_some() && screen.alert != .Some(.Remind))
     if footer { NEWS_TOP } else { HEIGHT }
@@ -155,6 +156,8 @@ pub fn paint_climb(screen: Screen, metrics: vana.climb.Metrics, climbs: vana.cli
     if band_end(band) <= 196 { return }
     let p = climbs.profile(screen.ride.distance_mm, active)
     if y < 236 { draw_road_stats(p, active.is_some(), g, theme, band, mut pixels) }
-    draw_road(climbs, p, g, road_bottom(screen), theme, screen.light, band, mut pixels)
+    let bottom = road_bottom(screen)
+    draw_road(climbs, p, g, bottom, theme, screen.light, band, mut pixels)
+    if bottom == SIGN_TOP { ride_sign(screen, theme, band, mut pixels, .Data) }
     draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 292)
 }

@@ -102,51 +102,6 @@ priv fn cue_label(cue: vana.course.Cue) -> str {
     }
 }
 
-pub fn on_sign(x: u16, y: u16, radar: bool) -> bool {
-    (!radar || x.to_u32() >= RADAR_WIDTH) && y >= 268 && y.to_u32() < NEWS_TOP
-}
-
-priv fn ride_sign(screen: Screen, theme: Theme, band: Band, mut pixels: [u16], sign: vana.course.Sign) needs { Text } {
-    if band_end(band) <= 268 || band.y >= NEWS_TOP { return }
-    let (label, distance, fill) = match sign {
-        .Arrived => ("ARRIVED", fmt_empty(), theme.good)
-        .OffCourse(back) => ("OFF COURSE", range_text(back), theme.bad)
-        .Next(cue, ahead) => (cue_label(cue), range_text(ahead), theme.focus)
-    }
-    let left = radar_left(screen)
-    let ink = if screen.light { theme.on_tone } else { theme.on_fill }
-    fill_rect(band, mut pixels, left, 268, WIDTH, NEWS_TOP, fill)
-    if left == 0 {
-        let right: u32 = if screen.detail { 234 } else { 174 }
-        if measure_str(.Label, buf_to_str(distance)) > right - 120 {
-            draw_text_raw(band, mut pixels, .Tag, 6, 272, 84, .Left, ink, label)
-            draw_buf(band, mut pixels, .Tag, 90, 272, right - 90, .Right, ink, distance)
-        } else {
-            draw_text_raw(band, mut pixels, .Label, 6, 269, 114, .Left, ink, label)
-            draw_buf(band, mut pixels, .Label, 120, 269, right - 120, .Right, ink, distance)
-        }
-        if !screen.detail {
-            draw_text_raw(band, mut pixels, .Tag, 181, 272, 28, .Left, ink, "LAP")
-            draw_buf(band, mut pixels, .Tag, 209, 272, 28, .Left, ink, fmt_u32(screen.ride.laps))
-        }
-    } else {
-        let right: u32 = if screen.detail { 234 } else { 180 }
-        let lbl_w = measure_str(.Label, label)
-        let dist_w = measure_str(.Label, buf_to_str(distance))
-        if lbl_w + dist_w + 6 > right - 32 {
-            draw_text_raw(band, mut pixels, .Tag, 32, 272, 82, .Left, ink, label)
-            draw_buf(band, mut pixels, .Tag, 114, 272, right - 114, .Right, ink, distance)
-        } else {
-            draw_text_raw(band, mut pixels, .Label, 32, 269, lbl_w, .Left, ink, label)
-            draw_buf(band, mut pixels, .Label, 32 + lbl_w + 6, 269, right - (32 + lbl_w + 6), .Right, ink, distance)
-        }
-        if !screen.detail {
-            draw_text_raw(band, mut pixels, .Tag, 186, 272, 26, .Left, ink, "LAP")
-            draw_buf(band, mut pixels, .Tag, 212, 272, 24, .Left, ink, fmt_u32(screen.ride.laps))
-        }
-    }
-}
-
 priv fn sign(band: Band, mut pixels: [u16], route: vana.course.View, theme: Theme, left: u32) needs { Text } {
     if band.y >= 97 { return }
     if route.status == .Waiting || route.status == .Arrived {

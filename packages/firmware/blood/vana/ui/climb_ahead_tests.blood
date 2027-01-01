@@ -75,7 +75,9 @@ test "the approach counts down to the foot and only the climb contributes gain" 
     }
     s.ride.distance_mm = 1_210_000
     s.storage = .Ready
+    s.sign = .TurnAround
     let (_, past) = ahead_frame(s, m, pin)
+    assert has_text(past, "TURN AROUND")
     assert has_text(past, "100%") && has_text(past, "0") && has_text(past, "HR HIGH 180")
 }
 

@@ -75,9 +75,9 @@ test "ride signs leave metrics, storage warnings and battery news visible" {
     for light in modes {
         for detail in modes {
             let screen = sample_recording(.Full, detail, light)
-            screen.sign = .Some(.OffCourse(66))
+            screen.sign = .OffCourse(vana.course.Distance.from_mm(66_000))
             let (frame, hits) = capture_frame(screen, 8)
-            assert has_text(hits, "OFF COURSE") && has_text(hits, "66 m")
+            assert has_text(hits, "OFF COURSE") && has_text(hits, "70 m")
             assert has_text(hits, "STORAGE FULL") && has_text(hits, "LAP")
             assert has_text(hits, "248") && has_text(hits, "SPEED KM/H")
             assert frame[268 * 240] == theme_for(light).bad

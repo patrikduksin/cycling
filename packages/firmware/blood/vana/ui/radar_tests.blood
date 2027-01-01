@@ -178,7 +178,7 @@ test "ride main and detail retile beside radar with signs, notices, storage pill
         for detail in [false, true] {
             let screen = sample_recording(.Volatile, detail, light)
             screen.radar = .Some(radar_threats())
-            screen.sign = .Some(.Next(.Right, 120))
+            screen.sign = .Turn(.Right, vana.course.Distance.from_mm(120_000))
             screen.notice = .Some(.Lap(.{ number: 3, time_secs: 312, avg_power: .Some(248) }))
             paint_all_bands_silent_zero_alloc(screen, mut band)
 
@@ -258,7 +258,7 @@ test "extreme metrics, off-course signs and waiting course stay clear of radar s
         power_w: .Some(1999),
         battery: .Some(15),
         storage: .Full,
-        sign: .Some(.OffCourse(12_340)),
+        sign: .OffCourse(vana.course.Distance.from_mm(12_340_000)),
         radar: .Some(radar_threats()),
         grade_tenths: .Some(-400),
     }
@@ -270,7 +270,7 @@ test "extreme metrics, off-course signs and waiting course stay clear of radar s
         if !detail { assert has_text(hv, "-40.0%") }
         assert has_text(hv, "119.9") && has_text(hv, "1999") && has_text(hv, "220")
         assert has_text(hv, "180") && has_text(hv, "999.9")
-        assert has_text(hv, "OFF COURSE") && has_text(hv, "12.34 km")
+        assert has_text(hv, "OFF COURSE") && has_text(hv, "12 km")
     }
     extreme.ride.phase = .Paused
     extreme.detail = true

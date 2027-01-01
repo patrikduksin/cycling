@@ -125,7 +125,7 @@ test "stats retiles cleanly beside radar, overlays and control sheet in day and 
         let theme = theme_for(light)
         let screen = sample_recording(.Full, true, light)
         screen.radar = .Some(radar_threats())
-        screen.sign = .Some(.Next(.Right, 120))
+        screen.sign = .Turn(.Right, vana.course.Distance.from_mm(120_000))
         screen.alert = .Some(.HeartHigh(180))
         let stats = sample_stats()
 
@@ -195,7 +195,7 @@ test "stats clamps huge values, handles missing metrics, respects bounds and all
         power_w: .Some(65535),
         battery: .Some(12),
         storage: .Volatile,
-        sign: .Some(.OffCourse(12_340)),
+        sign: .OffCourse(vana.course.Distance.from_mm(12_340_000)),
         radar: .Some(radar_threats()),
         detail: true,
         extra_pages: true,

@@ -1,0 +1,84 @@
+namespace vana.ui
+
+priv fn check_sign_row(hits: [TextHit]) {
+    assert_text_clears_radar(hits)
+    for i in 0..hits.len() {
+        let h = hits[i]
+        if h.y < 268 || h.y >= 288 { continue }
+        let face: Face = if h.y == 269 { .Label } else { .Tag }
+        let end = h.x + measure_str(face, h.value)
+        assert end <= WIDTH
+        for j in 0..hits.len() {
+            let other = hits[j]
+            if i != j && other.y >= 268 && other.y < 288 { assert other.x < h.x || other.x > end }
+        }
+    }
+}
+
+test "ride directions keep their distances, lap and actions beside radar" {
+    let d = vana.course.Distance.from_mm(1_050_000)
+    let cases: [(vana.course.NavSign, str, str); 9] = [
+        (.Turn(.Left, vana.course.Distance.from_mm(5_000)), "TURN LEFT", "0 m"),
+        (.Turn(.Right, vana.course.Distance.from_mm(90_000)), "TURN RIGHT", "90 m"),
+        (.Turn(.SharpLeft, d), "SHARP LEFT", "1.0 km"),
+        (.Chip(.SharpRight, d), "SHARP RIGHT", "1.0 km"),
+        (.Turn(.UTurn, d), "U-TURN", "1.0 km"),
+        (.Chip(.Finish, vana.course.Distance.from_mm(12_500_000)), "FINISH", "12 km"),
+        (.OffCourse(vana.course.Distance.from_mm(995_000)), "OFF COURSE", "990 m"),
+        (.TurnAround, "TURN AROUND", ""),
+        (.Arrived, "ARRIVED", ""),
+    ]
+    let screen = sample_recording(.Ready, false, false)
+    screen.radar = .Some(radar_threats())
+    screen.ride.laps = 123
+    let band: [u16; 1920] = [0; 1920]
+    for (sign, label, distance) in cases {
+        screen.sign = sign
+        paint_all_bands_silent_zero_alloc(screen, mut band)
+        let (pixels, hits) = capture_frame(screen, 8)
+        let (whole, _) = capture_frame(screen, HEIGHT)
+        assert pixels == whole
+        check_sign_row(hits)
+        assert has_text(hits, label) && has_text(hits, "LAP") && has_text(hits, "123")
+        assert has_text(hits, "ACT PAUSE · BACK LAP") && !has_text(hits, "MOVE DETAIL")
+        if !distance.is_empty() { assert has_text(hits, distance) }
+        if sign is .Chip(_, _) { assert pixels[278 * 240 + 239] == DARK.bg }
+        screen.detail = true
+        let (_, stats) = capture_stats(screen, sample_stats(), 8)
+        check_sign_row(stats)
+        assert has_text(stats, label) && has_text(stats, "NP W") && has_text(stats, "ACT PAUSE · BACK LAP")
+        if !distance.is_empty() { assert has_text(stats, distance) }
+        screen.detail = false
+    }
+    screen.sign = .None
+    let (_, clear) = capture_frame(screen, 8)
+    assert has_text(clear, "MOVE DETAIL") && !has_text(clear, "ARRIVED")
+    assert !on_sign(28, 267, true) && on_sign(28, 268, true)
+    assert on_sign(239, 287, true) && !on_sign(239, 288, true)
+}
+
+test "the widest sign leaves room for the entire lap count" {
+    let screen = sample_recording(.Ready, false, true)
+    screen.radar = .Some(radar_clear())
+    screen.sign = .Chip(.SharpRight, vana.course.Distance.from_mm(std.u32.MAX))
+    screen.ride.laps = std.u32.MAX
+    let (_, hits) = capture_frame(screen, 8)
+    check_sign_row(hits)
+    assert has_text(hits, "S-R") && has_text(hits, "4294 km") && has_text(hits, "4294967295")
+}
+
+test "map signs clear the speed, compass, radar and return directions" {
+    let s = sample_recording(.Ready, false, true)
+    s.radar = .Some(radar_threats())
+    let frame = MapFrame.new()
+    let (base, _) = capture_map(s, frame, .Some(riding_map()))
+    s.sign = .Chip(.SharpRight, vana.course.Distance.from_mm(std.u32.MAX))
+    let (badge, labels) = capture_map(s, frame, .Some(riding_map()))
+    for text in ["SHARP RIGHT", "4294 km", "34.2", "N", "TO START", "TRAIL", "100 M"] {
+        assert has_text(labels, text)
+    }
+    assert base != badge
+    for i in 0..base.len() {
+        if i < 70 * 240 || i >= 105 * 240 || i % 240 < 28 { assert badge[i] == base[i] }
+    }
+}

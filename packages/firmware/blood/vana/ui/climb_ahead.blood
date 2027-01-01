@@ -130,6 +130,8 @@ pub fn paint_ahead(screen: Screen, metrics: vana.climb.Metrics, ahead: Ahead,
     if band_end(band) <= 140 { return }
     let top: u32 = if ahead.open { 206 } else { 186 }
     if y < top { draw_ahead_stats(ahead, g, theme, band, mut pixels) }
-    draw_ahead_chart(ahead, g, top, road_bottom(screen), theme, screen.light, band, mut pixels)
+    let bottom = road_bottom(screen)
+    draw_ahead_chart(ahead, g, top, bottom, theme, screen.light, band, mut pixels)
+    if bottom == SIGN_TOP { ride_sign(screen, theme, band, mut pixels, .Data) }
     draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 292)
 }

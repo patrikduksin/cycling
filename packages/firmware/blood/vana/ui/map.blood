@@ -58,6 +58,7 @@ pub fn paint_map(screen: Screen, frame: MapFrame, view: Option<MapView>,
             draw_text_raw(band, mut pixels, .Tag, x + width + 14, 45, 40, .Left, theme.sub, "KM/H")
         }
     }
+    if screen.sign != .None { ride_sign(screen, theme, band, mut pixels, .Map) }
     if band_end(band) <= NEWS_TOP { return }
     let .Some(map) = view else {
         draw_storage_pill(band, mut pixels, screen.storage, theme, screen.light, 292)

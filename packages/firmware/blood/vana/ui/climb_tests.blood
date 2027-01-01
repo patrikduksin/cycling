@@ -43,8 +43,12 @@ test "live climb changes the road fields and preserves the radar and storage war
     assert has_text(hill, "LENGTH KM") && has_text(hill, "HEIGHT M") && !has_text(hill, "ASCENT M")
     assert has_text(hill, "8.7%") && has_text(hill, "245") && has_text(hill, "10%")
     assert has_text(hill, "STORAGE FULL")
+    s.sign = .Chip(.Left, vana.course.Distance.from_mm(200_000))
+    assert !has_text(climb_frame(s, m, c), "TURN LEFT")
+    s.sign = .Turn(.Left, vana.course.Distance.from_mm(90_000))
     s.notice = .Some(.AutoResume)
     let notice = climb_frame(s, m, c)
+    assert has_text(notice, "TURN LEFT") && has_text(notice, "90 m")
     assert has_text(notice, "AUTO RESUME") && !has_text(notice, "STORAGE FULL")
 }
 

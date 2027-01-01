@@ -312,8 +312,8 @@ priv fn paint_ride_main(screen: Screen, theme: Theme, band: Band, mut pixels: [u
 
     fill_rect(band, mut pixels, g.left, 264, WIDTH, 265, theme.rule)
 
-    if screen.sign is .Some(sign) {
-        ride_sign(screen, theme, band, mut pixels, sign)
+    if screen.sign != .None {
+        ride_sign(screen, theme, band, mut pixels, .Main)
     } else if screen.storage != .Ready {
         draw_text_raw(band, mut pixels, .Tag, g.x0, 271, 34, .Left, theme.sub, "LAP")
         draw_buf(band, mut pixels, .Tag, g.x0 + 36, 271, 44, .Left, theme.text, fmt_u32(screen.ride.laps))
@@ -358,8 +358,8 @@ priv fn paint_ride_detail(screen: Screen, theme: Theme, band: Band, mut pixels: 
     draw_grid_cell(band, mut pixels, g.c2_x, 208, g.c2_w, right_title, .Digits26, .Label, theme.sub, fmt_short_time(screen.ride.paused_ms), theme)
     fill_rect(band, mut pixels, g.left, 267, WIDTH, 268, theme.rule)
 
-    if screen.sign is .Some(sign) {
-        ride_sign(screen, theme, band, mut pixels, sign)
+    if screen.sign != .None {
+        ride_sign(screen, theme, band, mut pixels, .Data)
     } else if screen.storage != .Ready {
         let lw = g.c1_w - 6
         draw_text_raw(band, mut pixels, .Tag, g.x0, 272, lw, .Left, theme.sub, motion_tag(screen.motion))

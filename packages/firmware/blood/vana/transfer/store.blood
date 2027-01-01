@@ -3,6 +3,7 @@ namespace vana.transfer
 priv const VOLUMES: u16 = 3
 priv const STORE_STATUS: u16 = 30
 priv const STORE_LIST: u16 = 31
+priv const STORE_READ: u16 = 32
 priv const STORE_ENTRY: u64 = 48
 
 priv fn volumes(mut out: [u8]) -> Answer needs { vana.card.Blocks } {
@@ -32,7 +33,14 @@ priv fn volumes(mut out: [u8]) -> Answer needs { vana.card.Blocks } {
     reply
 }
 
-priv struct StoreRequest {
+priv enum StoreState {
+    Idle,
+    Cached(vana.card.StoreReader),
+    List(StoreList),
+    Read(vana.card.StoreScan, vana.card.StoreReader, u32, Answer),
+}
+
+priv struct StoreList {
     priv scan: vana.card.StoreScan,
     priv op: u16,
     priv prefix: [u8; 40] = [0; 40],
@@ -42,18 +50,31 @@ priv struct StoreRequest {
     priv used: u32 = 0,
 }
 
-priv fn begin_store(mut pending: Option<StoreRequest>, op: u16, skip: u64, prefix: [u8])
+priv fn store_pending(state: StoreState) -> bool {
+    state is .List(_) || state is .Read(_, _, _, _)
+}
+
+priv fn begin_store(mut state: StoreState, op: u16, skip: u64, count: u32, prefix: [u8])
     -> Option<Answer> needs { vana.card.Blocks } {
-    if !vana.card.store_directory(prefix) { return .Some(.{ status: 1 }) }
+    if op == STORE_READ {
+        if count == 0 || !vana.card.store_name(prefix) { return .Some(.{ status: 1 }) }
+        if skip > std.u32.MAX.to_u64() { return .Some(.{ status: 4 }) }
+    } else if !vana.card.store_directory(prefix) { return .Some(.{ status: 1 }) }
     let mounted = vana.card.store_scan() catch { e => return .Some(card_error(e)) }
     let .Some(scan) = mounted else { return .Some(.{ status: 10 }) }
-    let r = StoreRequest { scan: move scan, op, length: prefix.len(), skip }
+    if op == STORE_READ {
+        let cached: Option<vana.card.StoreReader> = if state is .Cached(cursor) { .Some(cursor) } else { .None }
+        let reader = vana.card.StoreReader.open(scan, prefix, skip.to_u32(), cached)
+        state = .Read(move scan, move reader, count, .{})
+        return .None
+    }
+    let r = StoreList { scan: move scan, op, length: prefix.len(), skip }
     let _ = std.slice.copy_bytes(mut r.prefix, prefix)
-    pending = .Some(move r)
+    state = .List(move r)
     .None
 }
 
-priv fn store_batch(mut r: StoreRequest, mut out: [u8]) -> Option<Answer>
+priv fn list_batch(mut r: StoreList, mut out: [u8]) -> Option<Answer>
     needs { vana.card.Blocks } fails { vana.card.Error } {
     let entries: [vana.card.StoreEntry; 8] = [vana.card.StoreEntry {}; 8]
     for _ in 0..BATCH.to_u64() {
@@ -89,4 +110,49 @@ priv fn store_batch(mut r: StoreRequest, mut out: [u8]) -> Option<Answer>
     std.bytes.store_u32_le_slice(mut out, 32, s.chunk_sectors)
     std.bytes.store_u32_le_slice(mut out, 36, vana.card.STORE_PAYLOAD)
     .Some(.{ next: s.generation, count: r.count, length: 40 })
+}
+
+@inline(never)
+priv fn store_batch(mut state: StoreState, mut out: [u8]) -> Option<Answer>
+    needs { vana.card.Blocks } fails { vana.card.Error } {
+    let request = std.mem.replace(mut state, .Idle)
+    match move request {
+        .Idle | .Cached(_) => return .None,
+        .List(list) => {
+            let result = list_batch(mut list, mut out)?
+            if result.is_none() { state = .List(move list) }
+            result
+        },
+        .Read(scan, reader, wanted, reply) => {
+            for _ in 0..BATCH.to_u64() {
+                match reader.step(scan, mut out[reply.length..])? {
+                    .More => continue,
+                    .Stale => return .Some(.{ status: 6 }),
+                    .Missing => return .Some(.{ status: 8 }),
+                    .Record(n) => {
+                        reply.length += n
+                        reply.count += 1
+                        if reply.count < wanted && reply.length + vana.card.STORE_PAYLOAD.to_u64() <= out.len() {
+                            continue
+                        }
+                    },
+                    .Hole(first, after) => {
+                        reply.next = first.to_u64()
+                        if reply.count == 0 {
+                            reply.status = 14
+                            reply.count = after - first
+                        }
+                        state = .Cached(move reader)
+                        return .Some(reply)
+                    },
+                    .End => {},
+                }
+                reply.next = reader.next_record().to_u64()
+                state = .Cached(move reader)
+                return .Some(reply)
+            }
+            state = .Read(move scan, move reader, wanted, reply)
+            .None
+        },
+    }
 }

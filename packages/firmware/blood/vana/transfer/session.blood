@@ -13,7 +13,7 @@ priv enum Operation {
 pub struct Session {
     priv catalog: Option<vana.card.Catalog> = .None,
     priv operation: Operation = .Idle,
-    priv store: Option<StoreRequest> = .None,
+    priv store: Box<StoreState>,
     priv writable: bool = false,
     priv frame: Frame,
     priv last_id: u32 = 0,
@@ -25,7 +25,7 @@ pub struct Session {
 }
 
 pub fn Session.new() -> Session {
-    .{ frame: .{ bytes: Vec.filled(frame_bytes().to_u64(), 0u8) } }
+    .{ store: Box.new(StoreState.Idle), frame: .{ bytes: Vec.filled(frame_bytes().to_u64(), 0u8) } }
 }
 
 pub fn Session.active(s: Session) -> bool { s.catalog.is_some() }
@@ -57,7 +57,6 @@ pub fn Session.command(mut s: Session, now_ms: u64, text: str, writable: bool = 
 
 pub fn Session.reset(mut s: Session) {
     s.catalog = .None
-    s.store = .None
     revoke(mut s)
     s.frame.used = 0
     s.last_id = 0
@@ -68,13 +67,14 @@ pub fn Session.reset(mut s: Session) {
 }
 
 priv fn revoke(mut s: Session) {
+    s.store.set(.Idle)
     s.operation = .Idle
     s.writable = false
 }
 
 /// True while pump can advance a request without more input.
 pub fn Session.processing(s: Session) -> bool {
-    s.store.is_some() || s.operation is .Reading(_, _) || s.operation is .Verifying(_, _)
+    store_pending(s.store.view_of()[0]) || s.operation is .Reading(_, _) || s.operation is .Verifying(_, _)
 }
 
 priv fn Session.busy(s: Session) -> bool { s.end > 0 || s.processing() }

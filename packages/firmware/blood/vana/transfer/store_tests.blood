@@ -3,6 +3,7 @@ namespace vana.transfer
 @derive(Copy, Eq)
 priv enum StoreFault {
     Ready, Empty, Torn, Tie, Foreign, Bounds, Damaged, BadBody, BadSlot, Outside, Partial, Path, Read, Full,
+    Short, Gap, MissingChunk, LostTail, Media, InvalidRecords,
 }
 
 priv fn seal_store(mut b: [u8]) {
@@ -31,6 +32,11 @@ priv layer StoreDisk(fault: StoreFault): vana.card.Blocks, Reads {
             seal_store(mut out)
             return
         }
+        if sector >= 238 {
+            reads.set(reads.get() + 1)
+            trace_sector(fault, sector - 238, mut out)?
+            return
+        }
         let base: u32 = if sector >= 174 { 174 } else { 110 }
         assert sector >= base && sector <= base + 16
         if sector == base {
@@ -50,7 +56,8 @@ priv layer StoreDisk(fault: StoreFault): vana.card.Blocks, Reads {
                 std.bytes.store_u32_le_slice(mut out, 64 + i * 4, crc)
             }
             let links: u32 = match fault {
-                .BadSlot => 0x3e28c3cf, .Outside => 0xfc3431f9, .Partial => 0x8af0f0c5, _ => 0xc5ba1e0b,
+                .BadSlot => 0x3e28c3cf, .Outside => 0xfc3431f9, .Partial => 0x8af0f0c5,
+                .Short => 0xb73574ac, .MissingChunk => 0x83a33e7b, _ => 0xc5ba1e0b,
             }
             std.bytes.store_u32_le_slice(mut out, 124, links)
             seal_store(mut out)
@@ -63,7 +70,8 @@ priv layer StoreDisk(fault: StoreFault): vana.card.Blocks, Reads {
             out[4] = 8
             out[8] = 129
             if fault != .Partial { out[11] = 128 }
-            out[10] = 1
+            if fault == .Short { out[0] = 129; out[1] = 1; out[3] = 128 }
+            out[10] = if fault == .MissingChunk { 2 } else { 1 }
             if fault == .Outside { out[16] = 1 }
         } else if fault == .Full {
             for i in 0..8 {
@@ -85,16 +93,17 @@ priv layer StoreDisk(fault: StoreFault): vana.card.Blocks, Reads {
     }
 }
 
-priv fn store_reply(mut s: Session, op: u16, id: u32, skip: u64 = 0, path: [u8] = b"") -> Vec<u8>
+priv fn store_reply(mut s: Session, op: u16, id: u32, skip: u64 = 0, path: [u8] = b"", count: u32 = 0) -> Vec<u8>
     needs { vana.card.Blocks, vana.card.Write } {
-    feed(mut s, request(op, skip, 0, path, id))
-    for i in 0..7 {
+    feed(mut s, request(op, skip, count, path, id))
+    for i in 0..80 {
         if !s.processing() { break }
         assert s.pending().len() == 0
         pump(mut s, i + 2)
     }
     let b = s.pending().to_vec()
-    assert b.len() >= 36 && std.bytes.load_u16_le(b, 6) == op && std.bytes.load_u32_le(b, 8) == id
+    assert b.len() >= 36 && b[..4] == b"C6VP" && std.bytes.load_u32_le(b, 24).to_u64() == b.len() - 36
+    assert std.bytes.load_u16_le(b, 6) == op && std.bytes.load_u32_le(b, 8) == id
     assert std.bytes.load_u32_le(b, 28) == std.hash.crc32(b[36..])
     assert std.bytes.load_u32_le(b, 32) == std.hash.crc32(b[..32])
     s.sent(b.len())

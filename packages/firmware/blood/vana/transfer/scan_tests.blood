@@ -10,7 +10,7 @@ priv struct History {
 }
 
 @derive(Copy, Eq)
-priv enum ScanKind { Read, Resume, Store }
+priv enum ScanKind { Read, Resume, Store, Pull }
 
 @derive(Copy)
 priv struct ScanModel { priv kind: ScanKind, priv lose_reset: bool = false }
@@ -32,7 +32,9 @@ impl verify.Model<History, Event> for ScanModel {
         .Some(next)
     }
     fn check(m: Self, h: History, mut broken: Vec<verify.FailureId>) {
-        let ok = if m.kind == .Store {
+        let ok = if m.kind == .Pull {
+            provide { StoreDisk(.Gap), NoWrites } { check_history(h, m) }
+        } else if m.kind == .Store {
             provide { StoreDisk(.Ready), NoWrites } { check_history(h, m) }
         } else {
             let fault = if m.kind == .Resume { Fault.Writing } else { Fault.None }
@@ -47,6 +49,7 @@ priv fn check_history(h: History, model: ScanModel) -> bool needs { vana.card.Bl
         .Read => (selected(), request(16, 0, 9), 40, 9, 0xbf0efce6),
         .Resume => (resumed(), request(14, 0, 9, [230u8, 252, 14, 191]), 41, 9, 0xbf0efce6),
         .Store => (open(), request(30, 0, 0), 76, 16, 9),
+        .Pull => (open(), request(32, 0, 16, b"traces/a"), 522, 17, 0x271a0d00),
     }
     feed(mut s, frame)
     let live = true
@@ -87,7 +90,7 @@ priv fn check_history(h: History, model: ScanModel) -> bool needs { vana.card.Bl
 }
 
 test "only a complete, live request can publish its scan result once" {
-    for kind in [ScanKind.Read, .Resume, .Store] {
+    for kind in [ScanKind.Read, .Resume, .Store, .Pull] {
         let graph = verify.spec<ScanModel, History, Event>(ScanModel { kind }).try_explore(.{})
         graph.verdict.assert_proved()
         assert graph.space.is_exhausted() && graph.space.states_len() == 781

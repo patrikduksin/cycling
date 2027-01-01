@@ -16,7 +16,13 @@ priv struct Frame {
 }
 
 priv fn binary_payload(r: Frame) -> bool {
-    r.used >= HEADER && !(std.bytes.load_u16_le(r.bytes, 4) == RIDES_READ && std.bytes.load_u32_le(r.bytes, 24) == 8)
+    if r.used < HEADER { return false }
+    let length = std.bytes.load_u32_le(r.bytes, 24)
+    match std.bytes.load_u16_le(r.bytes, 4) {
+        RIDES_READ => length != 8,
+        STORE_READ => length > 40,
+        _ => true,
+    }
 }
 
 @derive(Copy)
@@ -85,8 +91,10 @@ priv fn serve(mut s: Session) needs { vana.card.Blocks, vana.card.Write } {
         files(mut s.operation, s.writable, op, index, count, used - HEADER, mut s.frame.bytes[HEADER..]) catch {
             error => file_error(error)
         }
-    } else if count == 0 && (op == STORE_LIST || (op == STORE_STATUS && index == 0 && used == HEADER)) {
-        let result = begin_store(mut s.store, op, index, s.frame.bytes[HEADER..used])
+    } else if op == STORE_READ || (count == 0 && (op == STORE_LIST
+        || (op == STORE_STATUS && index == 0 && used == HEADER))) {
+        let store = s.store.view_of_mut()
+        let result = begin_store(mut store[0], op, index, count, s.frame.bytes[HEADER..used])
         let .Some(reply) = result else { return }
         reply
     } else if used != HEADER || index != 0 || count != 0 {
@@ -106,6 +114,7 @@ priv fn respond(mut s: Session, op: u16, id: u32, answer: Answer) {
     s.ending = answer.ending
     s.end = HEADER + answer.length
     if answer.status != 0 && (s.writable || op != TERRAIN_CRC) { s.operation = .Idle }
+    if answer.status != 0 && answer.status != 14 { s.store.set(.Idle) }
     encode(mut s.frame.bytes, op, id, answer)
 }
 

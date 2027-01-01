@@ -11,6 +11,7 @@ pub struct StoreScan {
     pub chunks: u32,
     pub chunk_sectors: u32,
     priv base: u32,
+    priv data: u32,
     priv tables: u32,
     priv crcs: [u32; 55] = [0; 55],
     priv owned: [u16; 120] = [0; 120],
@@ -51,7 +52,7 @@ pub fn store_scan() -> Option<StoreScan> needs { Blocks } fails { Error } {
             || id == 0 || std.bytes.load_u32_le(b, 40) == 0 || std.bytes.load_u32_le(b, 44) >= chunks
             || !zero(b[56..64]) || !zero(b[64 + body * 4..508]) { fail .Foreign }
         if best is .Some(previous) && previous.generation >= generation { continue }
-        let scan = StoreScan { generation, id, chunks, chunk_sectors, base, tables }
+        let scan = StoreScan { generation, id, chunks, chunk_sectors, base, data: store.start + STORE_DATA, tables }
         for k in 0..body { scan.crcs[k] = std.bytes.load_u32_le(b, 64 + k * 4) }
         best = .Some(move scan)
     }
@@ -72,17 +73,41 @@ priv fn store_segments(path: [u8]) -> bool {
     true
 }
 
-priv fn links(mut s: StoreScan, b: [u8]) fails { Error } {
-    for i in 0..128 {
-        let owner = std.bytes.load_u16_le(b, i * 4)
-        let position = std.bytes.load_u16_le(b, i * 4 + 2)
-        if owner == 0 && position == 0 { continue }
-        let slot = (owner & 127).to_u64()
-        let records = (owner >> 7).to_u32()
-        if slot == 0 || slot > STORE_CAPACITY.to_u64() || s.cursor * 128 + i.to_u32() >= s.chunks
-            || (position & 0x8000 == 0 && records != 0) || records >= s.chunk_sectors { fail .Corrupt }
-        s.owned[slot - 1] += 1
-    }
+@derive(Copy)
+priv struct Link {
+    priv slot: u64,
+    priv position: u32,
+    priv records: u32,
+}
+
+priv fn store_link(s: StoreScan, chunk: u32, bytes: [u8]) -> Option<Link> fails { Error } {
+    let owner = std.bytes.load_u16_le(bytes, 0)
+    let position = std.bytes.load_u16_le(bytes, 2)
+    if owner == 0 && position == 0 { return .None }
+    let slot = (owner & 127).to_u64()
+    let records = (owner >> 7).to_u32()
+    let full = position & 0x8000 == 0
+    if slot == 0 || slot > STORE_CAPACITY.to_u64() || chunk >= s.chunks
+        || (full && records != 0) || records >= s.chunk_sectors { fail .Corrupt }
+    .Some(.{ slot: slot - 1, position: (position & 0x7fff).to_u32(),
+        records: if full { s.chunk_sectors } else { records } })
+}
+
+priv fn store_entry(slot: [u8]) -> Option<StoreEntry> fails { Error } {
+    if zero(slot) { return .None }
+    let n = std.slice.find_index(slot[..40], { c => c == 0 }).unwrap_or(40)
+    let id = std.bytes.load_u32_le(slot, 40)
+    if !store_name(slot[..n]) || id == 0 || !zero(slot[n..40]) || !zero(slot[44..]) { fail .Corrupt }
+    let entry = StoreEntry { id }
+    let _ = std.slice.copy_bytes(mut entry.name, slot[..40])
+    .Some(entry)
+}
+
+pub fn store_name(path: [u8]) -> bool { valid_name(path) && store_segments(path) }
+
+priv fn store_body(s: StoreScan, k: u32, mut b: [u8]) needs { Blocks } fails { Error } {
+    Blocks.read(s.base + 1 + k, mut b)?
+    if std.hash.crc32(b) != s.crcs[k.to_u64()] { fail .Corrupt }
 }
 
 pub fn StoreScan.done(s: StoreScan) -> bool { s.cursor == s.tables + DIRECTORY }
@@ -92,21 +117,18 @@ pub fn StoreScan.step(mut s: StoreScan, mut entries: [StoreEntry; 8]) -> u64 nee
     if s.done() { fail .Range }
     let b: [u8; 512] = [0; 512]
     let k = if s.cursor < s.tables { DIRECTORY + s.cursor } else { s.cursor - s.tables }
-    Blocks.read(s.base + 1 + k, mut b)?
-    if std.hash.crc32(b) != s.crcs[k.to_u64()] { fail .Corrupt }
+    store_body(s, k, mut b)?
     let count: u64 = 0
     if s.cursor < s.tables {
-        links(mut s, b)?
+        for i in 0..128 {
+            if store_link(s, s.cursor * 128 + i.to_u32(), b[i * 4..i * 4 + 4])? is .Some(link) {
+                s.owned[link.slot] += 1
+            }
+        }
     } else {
         for i in 0..8 {
-            let slot = b[i * 64..i * 64 + 64]
-            if zero(slot) { continue }
-            let n = std.slice.find_index(slot[..40], { c => c == 0 }).unwrap_or(40)
-            let id = std.bytes.load_u32_le(slot, 40)
-            if !valid_name(slot[..n]) || !store_segments(slot[..n]) || id == 0
-                || !zero(slot[n..40]) || !zero(slot[44..]) { fail .Corrupt }
-            let _ = std.slice.copy_bytes(mut entries[count].name, slot[..40])
-            entries[count].id = id
+            let .Some(entry) = store_entry(b[i * 64..i * 64 + 64])? else { continue }
+            entries[count] = entry
             entries[count].chunks = s.owned[k.to_u64() * 8 + i].to_u32()
             count += 1
         }

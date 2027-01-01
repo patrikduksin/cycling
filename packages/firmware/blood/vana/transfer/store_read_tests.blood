@@ -1,0 +1,154 @@
+namespace vana.transfer
+
+// The variable-length payloads from console/src/transfer/tests.rs::record_traces.
+// Physical chunk 1 belongs to another file. Chunk 2 resumes at logical record 512.
+priv fn trace_sector(fault: StoreFault, offset: u32, mut out: [u8]) fails { vana.card.Error } {
+    assert offset < 512 || (offset >= 1024 && offset < 1536)
+    let i = if offset < 512 { offset } else { offset - 512 }
+    if i >= 515 || (fault == .Gap && i > 0 && i < 14) || (fault == .LostTail && i >= 509 && i < 512) { return }
+    if fault == .Media && i == 2 { fail .Io }
+    let _ = std.slice.copy_bytes(mut out, b"CSRD")
+    out[4] = if fault == .Tie { 110 } else { 174 }
+    out[12] = 3
+    std.bytes.store_u32_le_slice(mut out, 16, i)
+    let length = 486 - i % 7 * 50
+    std.bytes.store_u16_le_slice(mut out, 20, length.to_u16())
+    for j in 0..length.to_u64() { out[22 + j] = ((j * 13 + i.to_u64()) & 255).to_u8() }
+    if fault == .InvalidRecords {
+        match i {
+            0 => out[0] = 0,
+            1 => out[4] = 110,
+            2 => out[12] = 7,
+            3 => out[16] = 0,
+            4 => std.bytes.store_u16_le_slice(mut out, 20, 0),
+            5 => std.bytes.store_u16_le_slice(mut out, 20, 487),
+            _ => {},
+        }
+    }
+    seal_store(mut out)
+    if fault == .InvalidRecords && i == 6 { out[22] ^= 1 }
+}
+
+priv fn pull(mut s: Session, id: u32, start: u64, expected: Answer, count: u32 = 16,
+             name: [u8] = b"traces/a") -> Vec<u8> needs { vana.card.Blocks, vana.card.Write } {
+    let b = store_reply(mut s, 32, id, start, name, count)
+    assert std.bytes.load_u16_le(b, 4) == expected.status
+    assert std.bytes.load_u64_le(b, 12) == expected.next
+    assert std.bytes.load_u32_le(b, 20) == expected.count
+    if expected.status != 0 || expected.count == 0 { assert b.len() == 36 }
+    b[36..].to_vec()
+}
+
+test "STORE_READ packs Rust records, reuses the cursor and crosses a fragmented chain" {
+    provide { StoreDisk(.Ready), NoWrites } {
+        let s = open(true)
+        let first = pull(mut s, 1, 0, .{ next: 10, count: 10 })
+        assert first.len() == 3660 && std.hash.crc32(first[..486]) == 0x52748c0a
+        assert std.hash.crc32(first[486..922]) == 0xf3ccf052
+        let reads = Reads.data()
+        let _ = pull(mut s, 2, 10, .{ next: 11, count: 1 }, 1)
+        assert Reads.data() == reads + 1
+        let tail = pull(mut s, 3, 510, .{ next: 515, count: 5 })
+        assert tail.len() == 1830
+        assert std.hash.crc32(tail[..186]) == 0x3bffb120 && std.hash.crc32(tail[186..672]) == 0xa5293478
+        assert std.hash.crc32(tail[672..1108]) == 0x8cd47bb9
+        assert std.hash.crc32(tail[1108..1494]) == 0xc91683ca && std.hash.crc32(tail[1494..]) == 0x80304700
+        let _ = pull(mut s, 4, 515, .{ next: 515 })
+        let _ = pull(mut s, 5, 4294967295, .{ next: 1024 })
+        let _ = pull(mut s, 6, 4294967296, .{ status: 4 })
+        let _ = pull(mut s, 7, 0, .{ status: 8 }, 1, b"traces/absent")
+        let _ = pull(mut s, 8, 0, .{ status: 1 }, 1, b"traces/")
+        let _ = pull(mut s, 9, 0, .{ status: 1 }, 1, b"traces//a")
+        let _ = call(mut s, 33, 10, 0, 0, b"traces/a", .{ status: 1 })
+    }
+}
+
+test "STORE_READ reports only proven holes and skips unwritten partial chunk space" {
+    provide { StoreDisk(.Short), NoWrites } {
+        let s = open()
+        let b = pull(mut s, 1, 2, .{ next: 513, count: 2 }, 2)
+        assert b.len() == 822 && std.hash.crc32(b[386..]) == 0x8cd47bb9
+        let _ = pull(mut s, 2, 100, .{ next: 513, count: 1 }, 1)
+    }
+    provide { StoreDisk(.Gap), NoWrites } {
+        let s = open()
+        let b = pull(mut s, 1, 0, .{ next: 1, count: 1 })
+        assert std.hash.crc32(b) == 0x52748c0a
+        let _ = pull(mut s, 2, 1, .{ status: 14, next: 1, count: 13 })
+        let _ = pull(mut s, 3, 14, .{ next: 15, count: 1 }, 1)
+    }
+    provide { StoreDisk(.LostTail), NoWrites } {
+        let s = open()
+        let _ = pull(mut s, 1, 509, .{ status: 14, next: 509, count: 3 })
+        let _ = pull(mut s, 2, 512, .{ next: 515, count: 3 })
+    }
+    provide { StoreDisk(.InvalidRecords), NoWrites } {
+        let s = open()
+        let _ = pull(mut s, 1, 0, .{ status: 14, count: 7 })
+        let b = pull(mut s, 2, 7, .{ next: 8, count: 1 }, 1)
+        assert std.hash.crc32(b) == 0x2a344d0c
+    }
+}
+
+test "STORE_READ drops a failed batch for the Rust single-record retry and rejects stale cursors" {
+    provide { StoreDisk(.Media), NoWrites } {
+        let s = open()
+        let _ = pull(mut s, 1, 0, .{ status: 2 })
+        let _ = pull(mut s, 2, 0, .{ next: 1, count: 1 }, 1)
+        let _ = pull(mut s, 3, 1, .{ next: 2, count: 1 }, 1)
+        let _ = pull(mut s, 4, 2, .{ status: 2 }, 1)
+    }
+    for fault in [StoreFault.MissingChunk, .BadSlot, .Partial, .Outside, .Path] {
+        provide { StoreDisk(fault), NoWrites } {
+            let s = open()
+            let _ = pull(mut s, 1, 0, .{ status: 12 })
+        }
+    }
+    let s = provide { StoreDisk(.Ready), NoWrites } {
+        let session = open()
+        let _ = pull(mut session, 1, 0, .{ next: 1, count: 1 }, 1)
+        session
+    }
+    provide { StoreDisk(.Tie), NoWrites } {
+        let _ = pull(mut s, 2, 1, .{ status: 6 }, 1)
+        let _ = pull(mut s, 3, 1, .{ next: 2, count: 1 }, 1)
+    }
+}
+
+test "the Rust 16-record pull loop reconstructs the whole trace through EOF" {
+    provide { StoreDisk(.Ready), NoWrites } {
+        let s = open()
+        let record: u64 = 0
+        let bytes: u64 = 0
+        let crc: u32 = 0
+        for id in 1..=516 {
+            let b = store_reply(mut s, 32, id.to_u32(), record, b"traces/a", 16)
+            assert std.bytes.load_u16_le(b, 4) == 0
+            let count = std.bytes.load_u32_le(b, 20)
+            assert count <= 16 && std.bytes.load_u64_le(b, 12) == record + count.to_u64()
+            if count == 0 {
+                assert b.len() == 36 && record == 515 && bytes == 173340 && crc == 0x92891b6c
+                return
+            }
+            record += count.to_u64()
+            bytes += b.len() - 36
+            crc = std.hash.crc32_from(crc, b[36..])
+        }
+        assert false
+    }
+}
+
+test "the Rust console can cancel at every STORE_READ cut without publishing a record" {
+    let frame = request(32, 0, 16, b"traces/a")
+    provide { StoreDisk(.Ready), NoWrites } {
+        for cut in 0..=frame.len() {
+            let s = open(true)
+            feed(mut s, frame[..cut])
+            for _ in 0..257 { s.push(2, 35) }
+            s.push(2, 10)
+            pump(mut s, 3)
+            assert !s.active() && !s.processing() && s.pending().len() == 0
+        }
+        assert Reads.data() == 0
+    }
+}

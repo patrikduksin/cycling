@@ -130,7 +130,7 @@ pub fn TerrainWriter.begin(spec: PackSpec, expected: Option<PackStatus> = .None)
         stamp: spec.stamp,
     }
     encode_pack_header(header, mut b)
-    if current.is_none() && !zero(a) && a[..508] != b[..508] { fail .Corrupt }
+    if current.is_none() && !zero(a) && a[..96] != b[..96] { fail .Corrupt }
     write_verified(extent.start + copy, b, mut a)?
     TerrainWriter { extent, header, header_copy: copy }
 }

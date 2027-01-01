@@ -685,7 +685,7 @@ test "unknown bytes in either header prevent treating the volume as blank" {
     }
 }
 
-test "after a torn first begin only an identical header can retry" {
+test "a torn first begin can retry the same content with a new upload timestamp" {
     let data = make_payload(1074, 31)
     let spec = spec_for(data, b"FIRST", 77)
     for cut in [Cut.Cancel, Cut.Torn] {
@@ -698,12 +698,14 @@ test "after a torn first begin only an identical header can retry" {
             let assert .Err(.Empty) = try TerrainWriter.resume()
             if cut == .Torn {
                 let other = spec.clone()
-                other.stamp += 1
+                other.digest[31] ^= 1
                 let assert .Err(.Corrupt) = try TerrainWriter.begin(other)
                 assert PackDiskCtl.writes() == 1
             }
-            let done = install_pack(data, spec)
-            assert done.generation == 2 && done.state == .Ready
+            let retry = spec.clone()
+            retry.stamp += 1
+            let done = install_pack(data, retry)
+            assert done.generation == 2 && done.state == .Ready && done.stamp == retry.stamp
         }
     }
 }

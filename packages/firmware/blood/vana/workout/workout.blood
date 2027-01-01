@@ -103,6 +103,9 @@ pub fn Workout.set_profile(mut w: Workout, p: Profile) -> bool {
 pub fn Workout.loaded(w: Workout) -> bool { w.loaded }
 pub fn Workout.planned_secs(w: Workout) -> u32 { w.plan.planned_secs() }
 pub fn Workout.done(w: Workout) -> bool { w.status == .Done }
+pub fn Workout.current(w: Workout) -> Option<Played> {
+    if !w.loaded || w.status == .Done { .None } else { .Some(w.played) }
+}
 pub fn Workout.stats(w: Workout) -> Stats { w.stats }
 pub fn Workout.ftp(w: Workout) -> Option<u16> { w.effort.ftp }
 pub fn Workout.distance_step(w: Workout, index: u16) -> bool {

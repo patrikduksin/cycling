@@ -43,7 +43,7 @@ pub fn Intensity.short_label(i: Intensity) -> str {
     match i { .Warmup => "WARM", .Recovery => "REC", .Cooldown => "COOL", .Work => "WORK", .Test => "TEST" }
 }
 
-@derive(Copy, Eq, Hash)
+@derive(Copy, Eq, Hash, Show)
 pub enum Length { Time(u16), Distance(u32), Open }
 
 @derive(Copy, Eq, Hash)

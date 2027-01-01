@@ -21,6 +21,7 @@ priv fn update_alerts(mut app: App, mark: Option<vana.ride.Mark>) {
     }
     if app.alerts.update(app.last_ms, app.limits, ride.phase, ride.active_ms, sample) is .Some(alert) {
         app.notice = .Some((app.last_ms, alert))
+        if alert != .Remind { app.controls.feedback = .None }
     }
 }
 

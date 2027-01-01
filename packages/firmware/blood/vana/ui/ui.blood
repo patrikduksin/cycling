@@ -15,17 +15,27 @@ pub struct Today {
     pub bars: [u8; 24],
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Hash, Show)
 pub struct LapNotice {
     pub number: u16,
     pub time_secs: u32,
     pub avg_power: Option<u16> = .None,
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Hash, Show)
+pub struct WorkoutStepNotice {
+    pub intensity: vana.workout.Intensity,
+    pub repetition: u8,
+    pub repeats: u8,
+    pub length: vana.workout.Length,
+}
+
+@derive(Copy, Eq, Hash, Show)
 pub enum Notice {
     Lap(LapNotice),
     AutoResume, Mark(u16), CourseOff, ExtraMinute, ExtraDistance,
+    WorkoutStep(WorkoutStepNotice),
+    WorkoutDone,
 }
 
 pub struct Screen {

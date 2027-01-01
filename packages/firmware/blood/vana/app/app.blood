@@ -427,6 +427,7 @@ pub fn App.pass(mut app: App, now: u64, event: Event) -> Option<vana.ride.Mark>
     observe_track(mut app, motion, mark)
     settle_pages(mut app, phase, mark, gesture)
     follow(mut app, mark, gesture)
+    apply_workout_ui(mut app, steps_before)
     if mark == .Some(.Start) { app.history = .None }
     if mark == .Some(.Finish) {
         app.history = keep_workout(app)

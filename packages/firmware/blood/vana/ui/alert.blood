@@ -25,7 +25,35 @@ priv fn fmt_lap_notice(lap: LapNotice) -> FmtBuf {
     base
 }
 
-priv fn draw_notice(notice: Notice, theme: Theme, band: Band, mut pixels: [u16]) needs { Text } {
+priv fn fmt_workout_step_notice(step: WorkoutStepNotice) -> FmtBuf {
+    let text = fmt_empty()
+    push_literal(mut text, step.intensity.label())
+    if step.repeats > 1 {
+        push_byte(mut text, ' ')
+        push_u64(mut text, step.repetition.to_u64() + 1)
+        push_byte(mut text, '/')
+        push_u64(mut text, step.repeats.to_u64())
+    }
+    match step.length {
+        .Time(secs) => {
+            push_byte(mut text, ' ')
+            push_u64(mut text, secs.to_u64() / 60)
+            push_byte(mut text, ':')
+            push_u64_2d(mut text, secs.to_u64() % 60)
+        },
+        .Distance(metres) => {
+            push_byte(mut text, ' ')
+            push_u64(mut text, metres.to_u64() / 1000)
+            push_byte(mut text, '.')
+            push_byte(mut text, digit_byte((metres.to_u64() % 1000) / 100))
+            push_literal(mut text, "KM")
+        },
+        .Open => {},
+    }
+    text
+}
+
+priv fn draw_notice(notice: Notice, theme: Theme, light: bool, band: Band, mut pixels: [u16]) needs { Text } {
     let text = fmt_empty()
     match notice {
         .Lap(lap) => text = fmt_lap_notice(lap),
@@ -37,9 +65,14 @@ priv fn draw_notice(notice: Notice, theme: Theme, band: Band, mut pixels: [u16])
         .CourseOff => push_literal(mut text, "COURSE OFF"),
         .ExtraMinute => push_literal(mut text, "+1 MIN"),
         .ExtraDistance => push_literal(mut text, "+0.5 KM"),
+        .WorkoutStep(step) => text = fmt_workout_step_notice(step),
+        .WorkoutDone => push_literal(mut text, "WORKOUT DONE"),
     }
-    fill_rect(band, mut pixels, 0, NEWS_TOP, WIDTH, HEIGHT, theme.info)
-    draw_fit_buf(band, mut pixels, .Label, .Tag, 10, NEWS_TOP + 7, 220, .Center, theme.on_tone, text)
+    let good = notice == .WorkoutDone
+    let bg = if good { theme.good } else { theme.info }
+    let ink = if good && !light { theme.on_fill } else { theme.on_tone }
+    fill_rect(band, mut pixels, 0, NEWS_TOP, WIDTH, HEIGHT, bg)
+    draw_fit_buf(band, mut pixels, .Label, .Tag, 10, NEWS_TOP + 7, 220, .Center, ink, text)
 }
 
 priv fn draw_alert(alert: vana.alerts.Alert, theme: Theme, light: bool, band: Band, mut pixels: [u16]) needs { Text } {

@@ -1,0 +1,290 @@
+namespace vana.app
+
+priv fn short_workout_bytes(mut out: [u8]) -> u64 {
+    let assert .Ok(plan) = try vana.workout.Plan.build("SHORT SET", [
+        .{ intensity: .Warmup, length: .Time(3), target: .Watts { low: 150, high: 200 } },
+        .{ intensity: .Work, length: .Time(3), target: .Watts { low: 250, high: 280 } },
+        .{ intensity: .Cooldown, length: .Distance(200), target: .Free },
+    ], [.{ first: 1, len: 1, count: 2 }], .None)
+    let assert .Some(len) = vana.workout.encode(plan, mut out)
+    len
+}
+
+priv fn load_short_workout(mut app: App) {
+    let bytes: [u8; 475] = [0; 475]
+    let n = short_workout_bytes(mut bytes)
+    let assert .Ok(_) = try app.load_workout(bytes[..n])
+}
+
+priv layer FailAfterOneSlot(mem: std.sync.Shared<std.sync.Mutex<Vec<u8>>>): Slots {
+    fn capacity() -> u32 { 64 }
+    fn read(index: u32, mut slot: [u8]) fails { MediaError } {
+        std.sync.Shared.with_mutex<Vec<u8>, ()>(mem, { buf =>
+            let base = index.to_u64() * 256
+            for i in 0..slot.len() { slot[i] = buf[base + i] }
+        })
+    }
+    fn program(index: u32, offset: u32, bytes: [u8]) fails { MediaError } {
+        if index >= 1 { fail .Write }
+        std.sync.Shared.with_mutex<Vec<u8>, ()>(mem, { mut buf =>
+            let base = index.to_u64() * 256 + offset.to_u64()
+            for i in 0..bytes.len() { buf[base + i] = buf[base + i] & bytes[i] }
+        })
+    }
+}
+
+test "timed, distance, ramp and early-skip transitions show temporary cues and return only from Workout" {
+    provide { Ram(128), Storage.Ram } {
+        let app = App.empty()
+        load_short_workout(mut app)
+        let _ = pass_ok(mut app, 0, .Button(.Move))
+        assert app.page() == .Main
+        assert pass_ok(mut app, 1000, .Button(.Act)) == .Some(.Start)
+        assert app.page() == .Workout && app.notice().is_none()
+
+        for t in [2000u64, 3000u64] { let _ = pass_ok(mut app, t, .Tick) }
+        assert app.notice().is_none()
+        let _ = pass_ok(mut app, 4000, .Tick)
+        let want_work1 = vana.ui.Notice.WorkoutStep(.{
+            intensity: .Work, repetition: 0, repeats: 2, length: .Time(3),
+        })
+        assert app.page() == .Workout && app.notice() == .Some(want_work1)
+        let _ = pass_ok(mut app, 5999, .Tick)
+        assert app.notice() == .Some(want_work1)
+        let _ = pass_ok(mut app, 6000, .Tick)
+        assert app.notice().is_none()
+
+        let _ = pass_ok(mut app, 6500, .Button(.Back))
+        assert app.training().repetition == 0 && app.notice().is_none()
+        let _ = pass_ok(mut app, 7000, .Button(.Back))
+        let want_work2 = vana.ui.Notice.WorkoutStep(.{
+            intensity: .Work, repetition: 1, repeats: 2, length: .Time(3),
+        })
+        assert app.page() == .Workout && app.training().repetition == 1
+        assert app.notice() == .Some(want_work2)
+
+        for t in [8000u64, 9000u64, 10000u64] { let _ = pass_ok(mut app, t, .Tick) }
+        assert app.page() == .Workout
+        assert app.notice() == .Some(.WorkoutStep(.{
+            intensity: .Cooldown, repetition: 0, repeats: 1, length: .Distance(200),
+        }))
+
+        let _ = pass_ok(mut app, 11000, .Speed(.Measured(.Wheel, 100000)))
+        let _ = pass_ok(mut app, 12000, .Speed(.Measured(.Wheel, 100000)))
+        assert app.training().status == .Done
+        assert app.page() == .Main
+        assert app.notice() == .Some(.WorkoutDone)
+        let _ = pass_ok(mut app, 13999, .Tick)
+        assert app.notice() == .Some(.WorkoutDone)
+        let _ = pass_ok(mut app, 14000, .Tick)
+        assert app.notice().is_none()
+
+        for page in [Page.Detail, .Climb, .Workout] {
+            let _ = pass_ok(mut app, app.last_ms + 100, .Button(.Move))
+            assert app.page() == page
+        }
+        let _ = pass_ok(mut app, app.last_ms + 1000, .Tick)
+        assert app.page() == .Workout && app.notice().is_none()
+    }
+
+    provide { Ram(128), Storage.Ram } {
+        let app = App.empty()
+        let _ = pass_ok(mut app, 0, .Workout(.Some(.FtpRamp)))
+        let _ = pass_ok(mut app, 0, .Button(.Act))
+        let _ = pass_ok(mut app, 100, .Button(.Move))
+        let _ = pass_ok(mut app, 200, .Button(.Move))
+        let _ = pass_ok(mut app, 300, .Button(.Move))
+        assert app.page() == .Climb
+        let _ = pass_ok(mut app, 4000, .Button(.Back))
+        assert app.page() == .Climb
+        assert app.notice() == .Some(.WorkoutStep(.{
+            intensity: .Test, repetition: 0, repeats: 1, length: .Open,
+        }))
+        let _ = pass_ok(mut app, 8000, .Button(.Back))
+        assert app.training().status == .Done
+        assert app.page() == .Climb
+        assert app.notice() == .Some(.WorkoutDone)
+    }
+}
+
+test "priority with course guidance, ride alerts, radar alarms, lap and auto-resume matches Rust" {
+    provide { Ram(128), Storage.Ram } {
+        let app = App.empty()
+        app.configure(.{
+            status: .Current,
+            alerts: .{ heart_high_bpm: 160, radar: true },
+        })
+        app.course = vana.course.Course.demo()
+        let _ = pass_ok(mut app, 0, .Workout(.Some(.FtpRamp)))
+        let _ = pass_ok(mut app, 0, .Button(.Act))
+        assert app.page() == .Workout
+        let _ = pass_ok(mut app, 4000, .Button(.Back))
+        app.nmea(8000, "$$GNRMC,123519.00,A,0000.054,N,00000.000,E,022.4,084.4,230394,,,A*4F\n")
+        let _ = pass_ok(mut app, 8000, .Button(.Back))
+        assert app.training().status == .Done && app.page() == .Main
+        assert app.notice() == .Some(.WorkoutDone)
+        assert app.screen(.Ready).sign == .Turn(.Right, vana.course.Distance.from_mm(90_000))
+
+        for s in 0u64..=10 {
+            let _ = pass_ok(mut app, 8100 + s * 1000, .Heart(170))
+        }
+        assert app.alert() == .Some(.HeartHigh(170))
+        let _ = pass_ok(mut app, 19000, .Button(.Act))
+        let _ = pass_ok(mut app, 19100, .Button(.Move))
+        let _ = pass_ok(mut app, 19200, .Button(.Act))
+        let _ = pass_ok(mut app, 19300, .Button(.Act))
+        assert app.summary().phase == .Home
+        let _ = pass_ok(mut app, 20000, .Button(.Act))
+        for s in 0u64..=10 {
+            let _ = pass_ok(mut app, 20100 + s * 1000, .Heart(170))
+        }
+        assert app.alert() == .Some(.HeartHigh(170))
+        let _ = pass_ok(mut app, 30500, .Button(.Back))
+        assert app.notice() == .Some(.WorkoutStep(.{
+            intensity: .Test, repetition: 0, repeats: 1, length: .Open,
+        }))
+    }
+
+    let cues = Cues.new()
+    let buzzer = vana.sound.Player.new()
+    schedule(mut cues, .Some(.Radar(.Appeared)), .Some(.OffCourse), { _ => true }, mut buzzer, 0, true, false)
+    schedule(mut cues, .Some(.Step), .None, { _ => true }, mut buzzer, 100, true, false)
+    assert step_sound(mut buzzer, 100) == .Some(22)
+    assert drain(mut cues, mut buzzer, 800, 2000, { _ => true }, true, false).is_empty()
+
+    let nav_cues = Cues.new()
+    let nav_player = vana.sound.Player.new()
+    schedule(mut nav_cues, .None, .Some(.OffCourse), { _ => true }, mut nav_player, 0, true, true)
+    assert step_sound(mut nav_player, 0) == .Some(10)
+    schedule(mut nav_cues, .Some(.Step), .None, { _ => true }, mut nav_player, 250, true, true)
+    let heard = drain(mut nav_cues, mut nav_player, 500, 3500, { _ => true })
+    assert heard.len() == 4
+        && heard[0] == (500, 10) && heard[1] == (1000, 10)
+        && heard[2] == (1500, 10) && heard[3] == (2000, 21)
+}
+
+test "pause freezes workout, Confirm clears notices, and pause-drain completion returns to Main" {
+    provide { Ram(128), Storage.Ram } {
+        let app = App.empty()
+        let bytes: [u8; 475] = [0; 475]
+        let assert .Ok(plan) = try vana.workout.Plan.build("ONE STEP", [
+            .{ intensity: .Work, length: .Time(3), target: .Free },
+        ], [], .None)
+        let assert .Some(len) = vana.workout.encode(plan, mut bytes)
+        let assert .Ok(_) = try app.load_workout(bytes[..len])
+
+        let _ = pass_ok(mut app, 1000, .Button(.Act))
+        let _ = pass_ok(mut app, 2000, .Tick)
+        let _ = pass_ok(mut app, 2500, .Button(.Act))
+        assert app.summary().phase == .Paused && app.training().status == .Paused
+        let _ = pass_ok(mut app, 20000, .Tick)
+        assert app.training().status == .Paused && app.training().left == .Secs(2) && app.notice().is_none()
+
+        let _ = pass_ok(mut app, 20500, .Button(.Act))
+        let _ = pass_ok(mut app, 21500, .Tick)
+        assert app.training().status == .Running
+        let _ = pass_ok(mut app, 22500, .Button(.Act))
+        assert app.summary().phase == .Paused
+        assert app.training().status == .Done
+        assert app.page() == .Main
+        assert app.notice() == .Some(.WorkoutDone)
+
+        let _ = pass_ok(mut app, 22800, .Button(.Move))
+        assert app.summary().phase == .Confirm && app.notice().is_none()
+        let _ = pass_ok(mut app, 23000, .Button(.Move))
+        assert app.summary().phase == .Paused && app.notice().is_none()
+        let _ = pass_ok(mut app, 23200, .Button(.Act))
+        assert app.summary().phase == .Recording && app.page() == .Main && app.notice().is_none()
+    }
+}
+
+test "SAVER mode redraws immediately on step change, WORKOUT DONE page return and cue expiry" {
+    provide { Ram(128), Storage.Ram } {
+        let app = App.empty()
+        app.configure(.{ status: .Current, display: .Saver })
+        let _ = pass_ok(mut app, 0, .Workout(.Some(.FtpRamp)))
+        let _ = pass_ok(mut app, 370, .Button(.Act))
+        app.frame_drawn(370)
+        assert app.page() == .Workout && !app.frame_due(500)
+
+        let _ = pass_ok(mut app, 3500, .Button(.Back))
+        assert app.notice() == .Some(.WorkoutStep(.{
+            intensity: .Test, repetition: 0, repeats: 1, length: .Open,
+        }))
+        assert app.frame_due(3500)
+        app.frame_drawn(3500)
+        assert !app.frame_due(3600)
+
+        let _ = pass_ok(mut app, 5490, .Tick)
+        assert app.notice().is_some()
+        let _ = pass_ok(mut app, 5500, .Tick)
+        assert app.notice().is_none() && app.frame_due(5500)
+        app.frame_drawn(5500)
+
+        let _ = pass_ok(mut app, 6600, .Button(.Back))
+        assert app.page() == .Main && app.notice() == .Some(.WorkoutDone)
+        assert app.frame_due(6600)
+        app.frame_drawn(6600)
+        assert !app.frame_due(6700)
+    }
+}
+
+test "failed journal write never mutates workout, emits cues or leaves Workout" {
+    let mem = std.sync.Shared.new_mutex<Vec<u8>>(Vec.filled<u8>(64 * 256, 255))
+    provide { FailAfterOneSlot(mem), Storage.Ram } {
+        let app = App.empty()
+        let bytes: [u8; 475] = [0; 475]
+        let assert .Ok(plan) = try vana.workout.Plan.build("ONE", [
+            .{ intensity: .Work, length: .Time(1), target: .Free },
+        ], [], .None)
+        let assert .Some(len) = vana.workout.encode(plan, mut bytes)
+        let assert .Ok(_) = try app.load_workout(bytes[..len])
+        assert pass_ok(mut app, 0, .Button(.Act)) == .Some(.Start)
+        assert app.page() == .Workout && app.training().position == 0
+        // Pause flushes a new journal slot at t=1000 right as the 1 s step would complete.
+        let assert .Err(.Write) = try app.pass(1000, .Button(.Act))
+        assert app.page() == .Workout
+        assert app.training().position == 0 && app.training().steps_done == 0
+        assert app.notice().is_none()
+    }
+    match std.sync.Shared.try_unwrap_mutex<Vec<u8>>(move mem) {
+        .Ok(_) => {},
+        .Err(rem) => std.sync.Shared.release_mutex<Vec<u8>>(move rem),
+    }
+}
+
+test "interrupted mid-workout finish clears cues, consumes Today and keeps MOVE hold working after Done" {
+    provide { Ram(128), Storage.Ram } {
+        let app = today_app()
+        assert pass_ok(mut app, 0, .Button(.Act)) == .Some(.Start)
+        assert app.page() == .Workout
+        let _ = pass_ok(mut app, 4000, .Button(.Back))
+        assert app.notice() is .Some(.WorkoutStep(_))
+        let _ = pass_ok(mut app, 4200, .Button(.Act))
+        let _ = pass_ok(mut app, 4400, .Button(.Move))
+        assert app.summary().phase == .Confirm && app.notice().is_none()
+        let _ = pass_ok(mut app, 4600, .Button(.Act))
+        assert app.summary().phase == .Done && app.notice().is_none()
+        assert app.training().steps_done == 1 && app.training().status != .Done
+        let _ = pass_ok(mut app, 4800, .Button(.Act))
+        assert app.summary().phase == .Home && app.page() == .Main
+        assert app.screen(.Ready).today.is_none() && app.training().status == .Empty
+    }
+
+    provide { Ram(128), Storage.Ram } {
+        let app = App.empty()
+        let _ = pass_ok(mut app, 0, .Workout(.Some(.FtpRamp)))
+        let _ = pass_ok(mut app, 0, .Button(.Act))
+        let _ = pass_ok(mut app, 4000, .Button(.Back))
+        let _ = pass_ok(mut app, 8000, .Button(.Back))
+        assert app.page() == .Main && app.training().status == .Done
+        let _ = pass_ok(mut app, 10500, .Button(.Move))
+        let _ = pass_ok(mut app, 10600, .Button(.Move))
+        let _ = pass_ok(mut app, 10700, .Button(.Move))
+        assert app.page() == .Workout
+        let _ = pass_ok(mut app, 11000, .Switch(.Press(.Move)))
+        assert app.page() == .Main
+        let _ = pass_ok(mut app, 12500, .Switch(.MoveHeld))
+        assert app.page() == .Workout && app.notice() == .Some(.Mark(1))
+    }
+}

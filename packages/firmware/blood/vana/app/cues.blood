@@ -109,8 +109,8 @@ priv fn Moment.change(after: Moment, before: Moment) -> Option<Cue> {
             .Fuel => Cue.Fuel, .Remind => Cue.StillPaused, .RadarClear => Cue.RadarClear, _ => Cue.Band,
         })
     }
-    if after.marks > before.marks { return .Some(.Mark) }
     if after.steps > before.steps { return .Some(.Step) }
+    if after.marks > before.marks { return .Some(.Mark) }
     if after.countdown.is_some() && after.countdown != before.countdown { return .Some(.Countdown) }
     if after.phase == .Recording {
         if before.phase == .Home { return .Some(.Start) }

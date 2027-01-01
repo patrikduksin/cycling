@@ -190,3 +190,36 @@ test "paint_workout allocates zero heap memory across all states, storage modes 
         assert band[0] == (if light { LIGHT.bg } else { DARK.bg })
     }
 }
+
+test "workout step and completion notices format like Rust, use info/good tones and preserve guidance" {
+    let band: [u16; 1920] = [0; 1920]
+    let cases: [(Notice, str, bool); 7] = [
+        (.WorkoutStep(.{ intensity: .Warmup, repetition: 0, repeats: 1, length: .Time(720) }), "WARM UP 12:00", false),
+        (.WorkoutStep(.{ intensity: .Work, repetition: 1, repeats: 5, length: .Time(180) }), "WORK 2/5 3:00", false),
+        (.WorkoutStep(.{ intensity: .Recovery, repetition: 4, repeats: 5, length: .Time(30) }), "RECOVER 5/5 0:30", false),
+        (.WorkoutStep(.{ intensity: .Cooldown, repetition: 0, repeats: 1, length: .Distance(2000) }), "COOL DOWN 2.0KM", false),
+        (.WorkoutStep(.{ intensity: .Work, repetition: 1, repeats: 3, length: .Distance(1590) }), "WORK 2/3 1.5KM", false),
+        (.WorkoutStep(.{ intensity: .Test, repetition: 0, repeats: 1, length: .Open }), "TEST", false),
+        (.WorkoutDone, "WORKOUT DONE", true),
+    ]
+    let training = active_vo2_view(280)
+    for light in [false, true] {
+        let theme = theme_for(light)
+        for (notice, label, good) in cases {
+            let screen = sample_recording(.Ready, false, light)
+            screen.notice = .Some(notice)
+            screen.sign = .Turn(.Right, vana.course.Distance.from_mm(120_000))
+            paint_all_bands_silent_zero_alloc(screen, mut band)
+            paint_workout_all_bands_zero_alloc(screen, training, mut band)
+            let (whole, hits) = capture_frame(screen, HEIGHT)
+            let (partial, _) = capture_frame(screen, 17)
+            assert whole == partial
+            assert has_text(hits.view_of(), label)
+            assert has_text(hits.view_of(), "TURN RIGHT")
+            let bg = whole[NEWS_TOP.to_u64() * WIDTH.to_u64() + 2]
+            assert bg == (if good { theme.good } else { theme.info })
+            let (_, workout_hits) = capture_workout_frame(screen, training, 8)
+            assert has_text(workout_hits.view_of(), label)
+        }
+    }
+}

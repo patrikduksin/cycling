@@ -493,7 +493,7 @@ priv fn content_band(screen: Screen, theme: Theme, y: u32, mut pixels: [u16]) ->
     let band = Band { y, rows: rows.to_u32() }
     if band_end(band) > NEWS_TOP && has_toast(screen) {
         if screen.notice is .Some(notice) {
-            draw_notice(notice, theme, band, mut pixels)
+            draw_notice(notice, theme, screen.light, band, mut pixels)
         } else if screen.battery_news is .Some(news) {
             draw_news(news, theme, screen.light, band, mut pixels)
         } else if screen.alert is .Some(alert) && alert != .Remind {

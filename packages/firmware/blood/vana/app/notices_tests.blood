@@ -113,7 +113,7 @@ test "automatic distance and position laps emit finalized lap notices" {
     }
 }
 
-test "active workout laps suppress lap notices while post-workout free laps show them" {
+test "active workout laps show workout cues instead of lap notices while post-workout free laps show them" {
     provide { Ram(256), Storage.Ram } {
         let app = App.empty()
         let _ = pass_ok(mut app, 0, .Workout(.Some(.Vo2Max)))
@@ -121,12 +121,22 @@ test "active workout laps suppress lap notices while post-workout free laps show
         let _ = pass_ok(mut app, 5000, .Power(150))
         let _ = pass_ok(mut app, 5000, .Button(.Back))
         assert app.summary().laps == 1
+        assert app.notice() == .Some(.WorkoutStep(.{
+            intensity: .Work, repetition: 0, repeats: 5, length: .Time(180),
+        }))
+        let _ = pass_ok(mut app, 7000, .Tick)
         assert app.notice().is_none()
 
         let t: u64 = 9000
         while !app.training.done() {
             let _ = pass_ok(mut app, t, .Button(.Back))
-            assert app.notice().is_none()
+            if app.training.done() {
+                assert app.notice() == .Some(.WorkoutDone)
+                assert app.page() == .Main
+            } else {
+                assert app.notice() is .Some(.WorkoutStep(_))
+                assert app.page() == .Workout
+            }
             t += 4000
         }
         let finished_laps = app.summary().laps

@@ -95,7 +95,9 @@ pub fn App.training(app: App) -> vana.workout.View {
 }
 
 priv fn settle_pages(mut app: App, before: vana.ride.Phase, mark: Option<vana.ride.Mark>, gesture: Gesture) {
-    if mark == .Some(.Start) || mark == .Some(.Finish) { app.controls.feedback = .None }
+    if mark == .Some(.Start) || mark == .Some(.Finish) || app.summary().phase == .Confirm {
+        app.controls.feedback = .None
+    }
     if mark == .Some(.Pause) {
         app.pause = if app.summary().phase == .AutoPaused && app.course.loaded() && has_trail(app) {
             .Inspect
@@ -111,7 +113,10 @@ priv fn settle_pages(mut app: App, before: vana.ride.Phase, mark: Option<vana.ri
         _ => {},
     }
     if before == .Done && app.summary().phase == .Home { app.page = .Main }
-    let .Some(focus) = app.choice else { return }
+    let .Some(focus) = app.choice else {
+        if mark == .Some(.Start) && app.training.loaded() && app.page != .Course { app.page = .Workout }
+        return
+    }
     if mark == .Some(.Start) {
         let choice: vana.ui.Start = match gesture {
             .Begin(tapped) => tapped,

@@ -1,0 +1,109 @@
+namespace vana.trace
+
+/// Accept a complete v10 block, including its length and CRC, or stop recording.
+pub service Sink {
+    fn block(bytes: [u8]) -> bool
+}
+
+priv const END: u64 = 4096 - 4 // Reserve the CRC.
+priv const PASS: u8 = 1
+priv const SESSION: u8 = 44
+
+/// One boot. A refused block or invalid record closes the session permanently.
+pub struct Block {
+    priv data: [u8; 4096] = [0; 4096],
+    priv end: u64 = 2,
+    priv now: u64 = 0,
+    priv started: bool = false,
+    priv stopped: bool = false,
+}
+
+pub fn Block.new() -> Block { .{} }
+pub fn Block.failed(b: Block) -> bool { b.stopped }
+
+priv fn Block.stop(mut b: Block) -> bool {
+    b.stopped = true
+    false
+}
+
+priv fn Block.append(mut b: Block, data: [u8]) {
+    let _ = std.slice.copy_bytes(mut b.data[b.end..], data)
+    b.end += data.len()
+}
+
+pub fn Block.flush(mut b: Block) -> bool needs { Sink } {
+    if b.stopped { return false }
+    if b.end == 2 { return true }
+    let crc = std.hash.crc32(b.data[2..b.end])
+    std.bytes.store_u16_le_slice(mut b.data, 0, (b.end - 2).to_u16())
+    std.bytes.store_u32_le_slice(mut b.data, b.end, crc)
+    if !Sink.block(b.data[..b.end + 4]) { return b.stop() }
+    b.end = 2
+    true
+}
+
+pub fn Block.begin(mut b: Block, boot: u32) -> bool needs { Sink } {
+    if b.started || b.stopped { return b.stop() }
+    b.started = true
+    let header = Binary.new(0)
+    header.byte(10)
+    header.bytes([0; 20])
+    header.byte(4)
+    header.bytes(b"c606")
+    header.varint(boot.to_u64())
+    header.byte(0) // Found::Absent
+    b.append(header.body())
+    if !b.flush() { return false }
+    b.event(0, SESSION, [7, 1]) // Memory::ALL, redacted
+}
+
+// Reserve the whole record before copying any part. Open lazily so repeated
+// flushes cannot publish a block containing only RESUME.
+priv fn Block.reserve(mut b: Block, size: u64) -> bool needs { Sink } {
+    if !b.started || b.stopped { return b.stop() }
+    if size > END - b.end && !b.flush() { return false }
+    if b.end == 2 {
+        let clock = Binary.new(0)
+        clock.varint(b.now)
+        if size > END - 5 - clock.body().len() { return b.stop() }
+        b.append([0, 0, clock.body().len().to_u8()])
+        b.append(clock.body())
+    }
+    true
+}
+
+priv fn Block.write(mut b: Block, cap: u8, op: u8, body: [u8]) -> bool needs { Sink } {
+    let prefix = Binary.new(0)
+    prefix.byte(cap)
+    prefix.byte(op)
+    prefix.varint(body.len())
+    if !b.reserve(prefix.body().len() + body.len()) { return false }
+    b.append(prefix.body())
+    b.append(body)
+    true
+}
+
+/// Only sanitized records. RESUME, PASS and command text are not caller events.
+pub fn Block.event(mut b: Block, cap: u8, op: u8, body: [u8]) -> bool needs { Sink } {
+    if cap >= 128 || (cap == 0 && (op <= PASS || op == 18)) { return b.stop() }
+    b.write(cap, op, body)
+}
+
+pub fn Block.record(mut b: Block, cap: u8, op: u8, body: Binary) -> bool needs { Sink } {
+    if body.failed() { return b.stop() }
+    b.event(cap, op, body.body())
+}
+
+pub fn Block.pass(mut b: Block, now_ms: u64) -> bool needs { Sink } {
+    let delta = now_ms.wrapping_sub(b.now)
+    if delta < 128 {
+        if !b.reserve(1) { return false }
+        b.append([128 | delta.to_u8()])
+    } else {
+        let body = Binary.new(now_ms)
+        body.time(b.now)
+        if !b.write(0, PASS, body.body()) { return false }
+    }
+    b.now = now_ms
+    true
+}

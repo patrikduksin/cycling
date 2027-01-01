@@ -1,0 +1,52 @@
+namespace vana.trace
+
+/// One v10 record body. Block.record propagates overflow to the session.
+pub struct Binary {
+    priv data: [u8; 256] = [0; 256],
+    priv used: u64 = 0,
+    priv now: u64,
+    priv overflow: bool = false,
+}
+
+pub fn Binary.new(now_ms: u64) -> Binary { .{ now: now_ms } }
+pub fn Binary.failed(w: Binary) -> bool { w.overflow }
+
+pub fn Binary.body(w: Binary) -> [u8] from { w } {
+    w.data[..if w.overflow { 0 } else { w.used }]
+}
+
+pub fn Binary.byte(mut w: Binary, value: u8) {
+    if w.used == w.data.len() { w.overflow = true; return }
+    w.data[w.used] = value
+    w.used += 1
+}
+
+pub fn Binary.bytes(mut w: Binary, data: [u8]) {
+    if data.len() > w.data.len() - w.used { w.overflow = true; return }
+    let _ = std.slice.copy_bytes(mut w.data[w.used..], data)
+    w.used += data.len()
+}
+
+pub fn Binary.varint(mut w: Binary, value: u64) {
+    let n = value
+    while n >= 128 {
+        w.byte((n & 127).to_u8() | 128)
+        n >>= 7
+    }
+    w.byte(n.to_u8())
+}
+
+pub fn Binary.zigzag(mut w: Binary, value: i64) {
+    w.varint((value.to_u64() << 1) ^ (value >> 63).to_u64())
+}
+
+pub fn Binary.time(mut w: Binary, at: u64) {
+    w.zigzag(w.now.wrapping_sub(at).to_i64())
+}
+
+pub fn Binary.times(mut w: Binary, at: Option<u64>) {
+    match at {
+        .Some(ms) => { w.byte(1); w.time(ms) },
+        .None => w.byte(0),
+    }
+}

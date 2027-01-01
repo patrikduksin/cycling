@@ -15,6 +15,7 @@ priv struct Media {
     state: str,
     used_slots: u32,
     capacity_slots: u32,
+    free_s: u32,
 }
 
 @derive(std.Json)
@@ -27,6 +28,7 @@ priv struct Status {
     lthr: u16,
     mode: str = "bluetooth",
     indexing: bool = false,
+    clear: Option<str> = .None,
     media: Vec<Media>,
 }
 
@@ -35,10 +37,12 @@ priv fn medium_status(medium: Medium, used: u32, capacity: u32, recording: bool,
         medium: medium_name(medium),
         state: if recording { "recording" } else if empty { "ready" } else { "saved" },
         used_slots: used, capacity_slots: capacity,
+        free_s: vana.record.Writer.new(0).remaining_secs(capacity.saturating_sub(used)),
     }
 }
 
-priv fn status_json(s: Session, product: vana.fit.Product, info: Snapshot) -> str {
+priv fn status_json(s: Session, product: vana.fit.Product, info: Snapshot, mode: str = "bluetooth",
+                    move clear: Option<str> = .None, indexing: bool = false) -> str {
     let media: Vec<Media> = []
     if s.offer is .Library(lib) {
         media.push(medium_status(.Internal, lib.internal, lib.capacity, lib.recording, lib.internal == 0))
@@ -49,6 +53,6 @@ priv fn status_json(s: Session, product: vana.fit.Product, info: Snapshot) -> st
     std.json.encode(Status {
         device: product.name.clone(), volatile: s.medium == .Internal,
         battery: info.battery, ftp: info.profile.ftp_watts, lthr: info.profile.lthr_bpm,
-        media,
+        mode: mode.clone(), clear: move clear, indexing, media,
     })
 }

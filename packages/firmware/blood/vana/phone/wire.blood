@@ -93,7 +93,7 @@ priv fn route(mut session: Session, access: Access, product: vana.fit.Product, r
     if plan_file(path) is .Some(file) { return plan_request(method, file) }
     if method == .Get && path == "/api/activities" { return .List(.None) }
     if method == .Delete {
-        if path == "/api/phone" { return .Control(.ForgetPhone) }
+        if path == "/api/phone" && access == .Paired { return .Control(.ForgetPhone) }
         if path == "/api/activities" {
             return .Text(409, if session.medium == .Bulk { "{\"error\":\"durable\"}" } else { "{\"error\":\"state\"}" })
         }
@@ -122,51 +122,60 @@ priv fn serve(mut work: Option<Work>, out: Output, mut session: Session, product
               budget: u32, control: Control -> (u16, str), mut pending: Option<std.Box<Index>>,
               now: u64) -> bool needs { Channel, vana.fit.Source } {
     provide { Response(out) } {
-        let current = move work
-        work = .None
-        match move current {
-            .None => true,
-            .Some(.Control(op)) => {
-                let (code, body) = control(op)
-                Reply.plain(code, body)
-            },
-            .Some(.Text(code, body)) => Reply.plain(code, body),
-            .Some(.List(deadline)) => {
-                let until = deadline ?? now.saturating_add(LIST_SCAN_MS)
-                let result = list_step(mut pending, session, budget, now >= until) ?? return Reply.plain(503, "")
-                let .Some(json) = result else {
-                    work = .Some(.List(.Some(until)))
-                    return true
-                }
-                if !out.begin(200, json.len(), false) { return false }
-                work = .Some(.Body(move json, 0))
-                true
-            },
-            .Some(.Body(json, at)) => {
-                let end = std.num.min(json.len(), at + 8 * (FRAME_BYTES - 2))
-                let bytes: [u8] = json
-                if !out.append(bytes[at..end]) { return false }
-                if end == json.len() { return out.end() }
-                work = .Some(.Body(move json, end))
-                true
-            },
-            .Some(.Find(q, rider)) => {
-                work = .Some(routed(find_ride(move q, budget), rider))
-                true
-            },
-            .Some(.Fit(cursor)) => {
-                let file = cursor.view_of_mut()
-                if step_download(mut file[0], mut session, product, budget) is .Some((code, body)) {
-                    return code == 200 || Reply.plain(code, body)
-                }
-                work = .Some(.Fit(move cursor))
-                true
-            },
-        }
+        serve_step(mut work, mut session, product, budget, control, mut pending, now)
+    }
+}
+
+@inline(never)
+priv fn serve_step(mut work: Option<Work>, mut session: Session, product: vana.fit.Product,
+                   budget: u32, control: Control -> (u16, str), mut pending: Option<std.Box<Index>>,
+                   now: u64) -> bool needs { Reply, Transfer, vana.fit.Sink, vana.fit.Source } {
+    let current = move work
+    work = .None
+    match move current {
+        .None => true,
+        .Some(.Control(op)) => {
+            let (code, body) = control(op)
+            Reply.plain(code, body)
+        },
+        .Some(.Text(code, body)) => Reply.plain(code, body),
+        .Some(.List(deadline)) => {
+            let until = deadline ?? now.saturating_add(LIST_SCAN_MS)
+            let result = list_step(mut pending, session, budget, now >= until) ?? return Reply.plain(503, "")
+            let .Some(json) = result else {
+                work = .Some(.List(.Some(until)))
+                return true
+            }
+            if !Reply.list(json.len()) { return false }
+            work = .Some(.Body(move json, 0))
+            true
+        },
+        .Some(.Body(json, at)) => {
+            let end = std.num.min(json.len(), at + 8 * (FRAME_BYTES - 2))
+            let bytes: [u8] = json
+            if !Reply.part(bytes[at..end]) { return false }
+            if end == json.len() { return Transfer.finish() }
+            work = .Some(.Body(move json, end))
+            true
+        },
+        .Some(.Find(q, rider)) => {
+            work = .Some(routed(find_ride(move q, budget), rider))
+            true
+        },
+        .Some(.Fit(cursor)) => {
+            let file = cursor.view_of_mut()
+            if step_download(mut file[0], mut session, product, budget) is .Some((code, body)) {
+                return code == 200 || Reply.plain(code, body)
+            }
+            work = .Some(.Fit(move cursor))
+            true
+        },
     }
 }
 
 priv service Reply {
+    fn list(size: u64) -> bool
+    fn part(bytes: [u8]) -> bool
     fn plain(status: u16, body: str) -> bool
 }
 
@@ -185,12 +194,7 @@ priv fn send(mut frame: [u8], used: u64) -> bool needs { Channel } {
 priv fn Output.begin(out: Output, status: u16, size: u64, fit: bool) -> bool needs { Channel } {
     if out.remaining.get().is_some() { return false }
     out.remaining.set(.Some(size))
-    let reason = match status {
-        200 => "OK", 202 => "Accepted", 204 => "No Content", 400 => "Bad Request", 401 => "Unauthorized",
-        404 => "Not Found", 405 => "Method Not Allowed", 409 => "Conflict",
-        413 => "Content Too Large", 422 => "Unprocessable Content",
-        507 => "Insufficient Storage", _ => "Service Unavailable",
-    }
+    let reason = http_reason(status)
     let head = "HTTP/1.1 $status $reason\r\nContent-Length: $size\r\n"
     if fit {
         head.push("Content-Type: application/vnd.ant.fit\r\n")
@@ -246,6 +250,8 @@ priv layer Response(out: Output): Transfer, vana.fit.Sink, Reply needs { Channel
         if !out.append(bytes) { fail .Write }
     }
     fn finish() -> bool { out.end() }
+    fn list(size: u64) -> bool { out.begin(200, size, false) }
+    fn part(bytes: [u8]) -> bool { out.append(bytes) }
     fn plain(status: u16, body: str) -> bool {
         out.begin(status, body.len(), false) && out.append(body) && out.end()
     }

@@ -109,6 +109,8 @@ pub fn Session.unsaved(s: Session) -> bool { s.delivery != .Saved }
 pub fn Session.take_clock(mut s: Session) -> Option<u64> { std.mem.replace(mut s.clock, .None) }
 
 priv struct Download {
+    ride: u32,
+    fallback: Option<u64>,
     origin: Origin,
     encoder: vana.fit.Encoder,
     receipt: Option<u32>,
@@ -132,7 +134,10 @@ priv struct FitRequest {
 }
 
 priv fn begin_download(file: FitRequest, rider: vana.ride.Rider) -> Download {
-    .{ origin: file.origin, encoder: file.activity.encoder(file.start, rider), receipt: file.receipt }
+    .{
+        ride: file.activity.ride_id(), fallback: file.start,
+        origin: file.origin, encoder: file.activity.encoder(file.start, rider), receipt: file.receipt,
+    }
 }
 
 priv enum Plan { Status(u16), Find(Lookup), File(FitRequest) }

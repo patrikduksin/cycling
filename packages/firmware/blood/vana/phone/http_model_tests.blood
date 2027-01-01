@@ -1,0 +1,87 @@
+namespace vana.phone
+
+@derive(Copy, Eq, Hash)
+priv enum Credentials { None, Cookie, Url, StaleUrl, StaleHeader }
+
+@derive(Copy, Eq, Hash)
+priv enum Wait { None, Before, Expired }
+
+@derive(Copy, Eq, Hash)
+priv struct Attempt {
+    auth: Option<Credentials> = .None,
+    head: Wait = .None,
+    stalled: Wait = .None,
+}
+
+@derive(Copy, Eq)
+priv enum HttpModel { Actual, TrustCookie, ExtendHead }
+
+@derive(Copy)
+priv enum Step { Start(Credentials), Delay(Wait) }
+
+impl verify.Model<Attempt, Step> for HttpModel {
+    fn init(_m: Self, mut out: Vec<Attempt>) { out.push(.{}) }
+    fn actions(_m: Self, s: Attempt, mut out: Vec<Step>) {
+        if s.auth.is_none() {
+            for auth in [Credentials.None, .Cookie, .Url, .StaleUrl, .StaleHeader] { out.push(.Start(auth)) }
+        } else if s.head != .Expired && s.stalled == .None {
+            out.push(.Delay(.Before))
+            out.push(.Delay(.Expired))
+        }
+    }
+    fn step(_m: Self, s: Attempt, action: Step) -> Option<Attempt> {
+        let next = s
+        match action {
+            .Start(auth) => next.auth = .Some(auth),
+            .Delay(d) if s.head == .None => next.head = d,
+            .Delay(d) => next.stalled = d,
+        }
+        .Some(next)
+    }
+    fn check(m: Self, s: Attempt, mut broken: Vec<verify.FailureId>) {
+        let .Some(auth) = s.auth else { return }
+        let fresh = auth == .Cookie || auth == .Url
+        let request = match auth {
+            .None => "$SET_TIME$HEADERS",
+            .Cookie => "$SET_TIME HTTP/1.1\r\nCookie: vana=$TEST_KEY\r\n\r\n",
+            .Url => "$SET_TIME&t=$TEST_KEY HTTP/1.1\r\nCookie: vana=old\r\n\r\n",
+            .StaleUrl if m == .TrustCookie => "$SET_TIME$AUTH",
+            .StaleUrl => "$SET_TIME&t=old$AUTH",
+            .StaleHeader => "$SET_TIME HTTP/1.1\r\nCookie: vana=$TEST_KEY\r\nX-Session: old\r\n\r\n",
+        }
+        let limits = LinkLimits { read: request.len() - 1, write: 0, stall: true }
+        provide { Journal, NoPlans, Browser(request, limits) } {
+            let assert .Ok(session) = try Session.latest(.Bulk, 0, 7)
+            let h = Http.new(session, TEST_KEY, false)
+            let first = browser_poll(mut h, 0, no_clear)
+            if first.request || first.clock.is_some() || Client.closed() {
+                broken.push(verify.FailureId.invariant("head", .Custom("incomplete request dispatched")))
+            }
+            if s.head == .None { return }
+            let late = s.head == .Expired
+            let now: u64 = if late && m != .ExtendHead { 5000 } else { 4999 }
+            let e = browser_poll(mut h, now, no_clear)
+            if e.request == late || e.clock.is_some() != (fresh && !late) || Client.closed() != late {
+                broken.push(verify.FailureId.invariant("auth", .Custom("wrong dispatch at head deadline")))
+            }
+            if s.stalled == .None { return }
+            let expired = s.stalled == .Expired
+            let elapsed: u64 = if expired { 10000 } else { 9999 }
+            let pending = browser_poll(mut h, now + 1, no_clear)
+            let last = browser_poll(mut h, now + elapsed, no_clear)
+            if pending.clock.is_some() || last.clock.is_some() || last.request || Client.closed() != expired {
+                broken.push(verify.FailureId.invariant("stall", .Custom("replayed request or extended write timeout")))
+            }
+        }
+    }
+}
+
+test "model: browser dispatch requires a timely complete head and current credentials despite write stalls" {
+    let graph = verify.spec<HttpModel, Attempt, Step>(.Actual).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 26
+    for bug in [HttpModel.TrustCookie, .ExtendHead] {
+        let broken = verify.spec<HttpModel, Attempt, Step>(bug).try_explore(.{})
+        assert broken.verdict is .Violated { .. }
+    }
+}

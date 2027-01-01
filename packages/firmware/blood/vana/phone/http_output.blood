@@ -1,0 +1,115 @@
+namespace vana.phone
+
+/// A step produces at most four FIT slots, eight listing fragments or one
+/// small JSON response. Drain it before permitting another step.
+priv struct HttpOutput {
+    queue: Vec<std.cell.Cell<[u8; 256]>> = packets(8),
+    used: std.cell.Cell<u64> = std.cell.Cell.new(0u64),
+    offset: u64 = 0,
+    remaining: std.cell.Cell<Option<u64>> = std.cell.Cell.new(Option.None),
+    receipt: std.cell.Cell<Option<u32>> = std.cell.Cell.new(Option.None),
+    ride: u32 = 0,
+    fallback: Option<u64> = .None,
+    start: std.cell.Cell<Option<u64>> = std.cell.Cell.new(Option.None),
+    fit: std.cell.Cell<bool> = std.cell.Cell.new(false),
+}
+
+@inline(never)
+priv fn push_http(out: HttpOutput, bytes: [u8]) -> bool {
+    let used = out.used.get()
+    if used + bytes.len() > out.queue.len() * 256 { return false }
+    let at: u64 = 0
+    while at < bytes.len() {
+        let n = used / 256
+        let chunk = out.queue[n].get()
+        let count = std.num.min(bytes.len() - at, 256 - used % 256)
+        for i in 0..count { chunk[used % 256 + i] = bytes[at + i] }
+        out.queue[n].set(chunk)
+        used += count
+        at += count
+    }
+    out.used.set(used)
+    true
+}
+
+priv fn HttpOutput.append(out: HttpOutput, bytes: [u8]) -> bool {
+    let .Some(left) = out.remaining.get() else { return false }
+    if bytes.len() > left { return false }
+    out.remaining.set(.Some(left - bytes.len()))
+    push_http(out, bytes)
+}
+
+priv fn filename(out: HttpOutput) -> str {
+    let ms = out.start.get() ?? (out.fallback ?? 0)
+    if ms > std.i64.MAX.to_u64() / 1000000 { return "vana-ride${out.ride}.fit" }
+    let date = std.time.utc(.{ ns: ms.to_i64() * 1000000 })
+    let stamp = std.time.format_civil(date, "%Y-%m-%d-%H%M")
+    "vana-$stamp-ride${out.ride}.fit"
+}
+
+priv fn http_response(status: u16, size: u64) -> str {
+    "HTTP/1.1 $status ${http_reason(status)}\r\nConnection: close\r\nContent-Length: $size\r\n"
+}
+
+priv fn HttpOutput.begin(out: HttpOutput, status: u16, size: u64, fit: bool, retry: bool = false) -> bool {
+    if out.remaining.get().is_some() { return false }
+    out.remaining.set(.Some(size))
+    let head = http_response(status, size)
+    head.push("Cache-Control: no-store\r\n")
+    if fit {
+        out.fit.set(true)
+        head.push("Content-Type: application/vnd.ant.fit\r\nContent-Disposition: attachment; filename=\"${filename(out)}\"\r\n")
+        if out.receipt.get() is .Some(n) { head.push("X-Receipt: $n\r\n") }
+    } else {
+        head.push("Content-Type: application/json\r\n")
+        if retry { head.push("Retry-After: 60\r\n") }
+    }
+    head.push("\r\n")
+    push_http(out, head)
+}
+
+priv fn send_index(out: HttpOutput, body: bool, fresh: bool, token: std.Redacted<str>) -> bool {
+    let head = http_response(200, if body { INDEX_HTML_GZ.len() } else { 0 })
+    head.push("Content-Type: text/html; charset=utf-8\r\nContent-Encoding: gzip\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n")
+    if fresh {
+        head.push("Set-Cookie: vana=")
+        head.push(token.expose())
+        head.push("; Path=/; SameSite=Strict; HttpOnly\r\n")
+    }
+    head.push("\r\n")
+    defer std.text.zeroize(mut head)
+    push_http(out, head)
+}
+
+priv layer HttpResponse(out: HttpOutput): Reply, Transfer, vana.fit.Sink, vana.fit.Source needs { vana.fit.Source } {
+    fn prepare(receipt: Option<u32>) -> bool { out.receipt.set(receipt); true }
+    fn finish() -> bool { out.remaining.get() == .Some(0) }
+    fn list(size: u64) -> bool { out.begin(200, size, false) }
+    fn part(bytes: [u8]) -> bool { out.append(bytes) }
+    fn plain(status: u16, body: str) -> bool {
+        let retry = status == 503 && body == r#"{"error":"ride"}"#
+        out.begin(status, body.len(), false, retry) && out.append(body)
+    }
+    fn write(bytes: [u8]) fails { vana.fit.Error } {
+        if out.remaining.get().is_none() {
+            if bytes.len() != 14 || bytes[0] != 14 { fail .Write }
+            let size = std.bytes.load_u32_le(bytes, 4).to_u64() + 16
+            if !out.begin(200, size, true) { fail .Write }
+        }
+        if !out.append(bytes) { fail .Write }
+    }
+    // Date the attachment from the encoder's sizing pass without a third scan.
+    fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
+        let entry = vana.fit.Source.read(index)?
+        if entry.kind == .Samples && out.start.get().is_none() {
+            for i in 0..entry.count.to_u64() {
+                let sample = entry.samples[i]
+                if sample.utc_ms is .Some(ms) && ms >= sample.active_ms {
+                    out.start.set(.Some(ms - sample.active_ms))
+                    break
+                }
+            }
+        }
+        entry
+    }
+}

@@ -1,0 +1,313 @@
+namespace vana.phone
+
+priv const TEST_KEY: str = "0123456789abcdef"
+priv const AUTH: str = " HTTP/1.1\r\nX-Session: 0123456789abcdef\r\n\r\n"
+
+priv service Client {
+    fn closed() -> bool
+    fn response() -> Vec<u8>
+}
+
+@derive(Copy)
+priv struct LinkLimits {
+    read: u64 = 1024,
+    write: u64 = 2048,
+    cut: u64 = std.u64.MAX,
+    stall: bool = false,
+    pause: bool = false,
+}
+
+priv layer Browser(input: [u8], limits: LinkLimits): Tcp, Client {
+    let at: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    let opened: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let done: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let paused: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let output: std.sync.Mutex<Vec<u8>> = std.sync.Mutex.new(Vec.new<u8>())
+    fn accept() -> bool { !opened.replace(true) }
+    fn close() { assert opened.get() && !done.replace(true) }
+    fn closed() -> bool { done.get() }
+    fn response() -> Vec<u8> { output.with { mut bytes => bytes.clone() } }
+    fn read(mut bytes: [u8]) -> i32 {
+        assert opened.get() && !done.get() && bytes.len() <= 1024
+        let start = at.get()
+        let n = std.num.min(input.len() - start, std.num.min(limits.read, bytes.len()))
+        if n == 0 && !limits.stall { return -1 }
+        for i in 0..n { bytes[i] = input[start + i] }
+        at.set(start + n)
+        n.to_i32()
+    }
+    fn write(bytes: [u8]) -> i32 {
+        assert opened.get() && !done.get() && bytes.len() > 0 && bytes.len() <= 2048
+        if limits.pause && paused.replace(!paused.get()) { return 0 }
+        output.with { mut out =>
+            let n = std.num.min(limits.cut - out.len(), std.num.min(limits.write, bytes.len()))
+            if n == 0 && !limits.stall { return -1 }
+            for i in 0..n { out.push(bytes[i]) }
+            n.to_i32()
+        }
+    }
+}
+
+priv fn radio_control(op: Control) -> (u16, str) {
+    let assert .Network(request) = op
+    match request {
+        .Read => (200, "{}"),
+        .Scan | .Forget => (202, "{}"),
+        .Join(b) => if b.view_of() == b"private" { (202, "{}") } else { (400, "") },
+    }
+}
+
+priv fn no_clear(_op: ClearOp) -> Clear { assert false; .State }
+
+priv fn browser_poll(mut h: Http, now: u64, clear: ClearOp -> Clear) -> HttpEvent
+    needs { vana.fit.Source, Plans, Tcp } {
+    h.poll(now, .{ used: 15, capacity: 90 }, .{ name: "VANA C606", fit_id: 606 }, radio_control, clear)
+}
+
+priv fn exchange(mut h: Http, input: [u8], limits: LinkLimits, clear: ClearOp -> Clear) -> (Vec<u8>, HttpEvent)
+    needs { vana.fit.Source, Plans } {
+    provide { Browser(input, limits) } {
+        let seen = HttpEvent {}
+        for i in 0..4000 {
+            let e = browser_poll(mut h, i * 5, clear)
+            if e.request { assert !seen.request; seen.request = true }
+            if e.clock.is_some() { assert seen.clock.is_none(); seen.clock = e.clock }
+            if Client.closed() {
+                seen.download = e.download
+                seen.close = e.close
+                return (Client.response(), seen)
+            }
+            assert !e.close && !e.download
+        }
+        assert false
+        ([], seen)
+    }
+}
+
+priv fn visit(mut h: Http, input: [u8], limits: LinkLimits = .{}) -> Vec<u8> needs { vana.fit.Source, Plans } {
+    exchange(mut h, input, limits, no_clear).0
+}
+
+test "browser sees a gzip page without a session and receives a cookie only for the fresh URL" {
+    provide { Journal, NoPlans } {
+        let h = Http.new(Session.latest(.Internal, 15, 7)?, TEST_KEY, true)
+        let page = visit(mut h, "GET / HTTP/1.1\r\n\r\n", .{ read: 1, write: 11, pause: true })
+        let n = std.bytes.find(page, 0, page.len(), b"\r\n\r\n")
+        assert n < page.len()
+        let head = std.text.from_utf8_slice(page[..n])?
+        assert head.starts_with("HTTP/1.1 200 OK\r\nConnection: close")
+        assert head.contains("Content-Length: ${INDEX_HTML_GZ.len()}") && head.contains("Content-Encoding: gzip")
+        assert !head.contains("Set-Cookie") && !head.contains(TEST_KEY)
+        assert page[n + 4..] == INDEX_HTML_GZ[..]
+        let index = visit(mut h, "HEAD /index.html?t=$TEST_KEY HTTP/1.1\r\nCookie: vana=old\r\n\r\n")
+        let text = index.to_str()?
+        assert text.contains("Set-Cookie: vana=$TEST_KEY; Path=/; SameSite=Strict; HttpOnly\r\n")
+        assert text.contains("Content-Length: 0\r\n") && text.ends_with("\r\n\r\n")
+        let stale = visit(mut h, "HEAD /?t=old$AUTH")
+        assert !stale.to_str()?.contains("Set-Cookie")
+    }
+}
+
+test "browser auth checks every API method, supersedes old cookies and cannot forget a paired phone" {
+    provide { Journal, NoPlans } {
+        let h = Http.new(Session.latest(.Internal, 15, 7)?, TEST_KEY, false)
+        for line in ["GET /api/status", "POST /api/close", "OPTIONS /api/status", "DELETE /api/activities", GET, POST] {
+            let r = visit(mut h, "$line$HEADERS")
+            assert r.to_str()?.starts_with("HTTP/1.1 401 ") && !r.to_str()?.contains(TEST_KEY)
+        }
+        let status = "GET /api/status"
+        for headers in ["cOoKiE: first=1; vana=$TEST_KEY; second=2", "Cookie: vana=bad\r\nx-SESSION: $TEST_KEY"] {
+            let r = visit(mut h, "$status HTTP/1.1\r\n$headers\r\n\r\n", .{ read: 1, write: 3 })
+            assert r.to_str()?.contains("\"mode\":\"home\"") && !r.to_str()?.contains(TEST_KEY)
+            assert r.to_str()?.contains("\"free_s\":292")
+        }
+        for headers in ["Cookie: vana=$TEST_KEY\r\nX-Session: bad", "X-Session: $TEST_KEY\r\nCookie: vana=expired"] {
+            let r = visit(mut h, "$status HTTP/1.1\r\n$headers\r\n\r\n")
+            assert r.to_str()?.starts_with("HTTP/1.1 401 ")
+        }
+        assert visit(mut h, "$status?t=expired$AUTH").to_str()?.starts_with("HTTP/1.1 401 ")
+        assert visit(mut h, "$status?t=$TEST_KEY$HEADERS").to_str()?.starts_with("HTTP/1.1 200 ")
+        assert visit(mut h, "DELETE /api/phone$AUTH").to_str()?.starts_with("HTTP/1.1 404 ")
+        assert visit(mut h, "OPTIONS /api/status$AUTH").to_str()?.starts_with("HTTP/1.1 204 ")
+        let (r, e) = exchange(mut h, "POST /api/close$AUTH$SET_TIME$AUTH", .{ write: 1, pause: true }, no_clear)
+        assert r.to_str()?.starts_with("HTTP/1.1 204 ") && e.close && e.request && e.clock.is_none()
+    }
+}
+
+test "HTTP head limits and duplicate lengths agree with the network transport" {
+    provide { Journal, NoPlans } {
+        let h = Http.new(Session.latest(.Bulk, 0, 7)?, TEST_KEY, false)
+        let long = ""
+        for _ in 0..97 { long.push("x") }
+        let cases: [(str, u16); 12] = [
+            ("GET / HTTP/2", 505), ("GET /", 400), ("GET / HTTP/1.1 ", 400),
+            ("GET x HTTP/1.1", 414), ("GET /$long HTTP/1.1", 414), ("GET /?$long HTTP/1.1", 414),
+            ("BREW / HTTP/1.1", 405), ("GET / HTTP/1.0\r\nbroken", 400),
+            ("GET / HTTP/1.1\r\nContent-Length: 1", 413),
+            ("PUT / HTTP/1.1\r\nTransfer-Encoding: chunked", 501),
+            ("POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 0", 400),
+            ("POST / HTTP/1.1\r\nContent-Length: 4194305", 413),
+        ]
+        for c in cases {
+            let r = visit(mut h, "${c.0}\r\n\r\n")
+            assert r.to_str()?.starts_with("HTTP/1.1 ${c.1} ")
+        }
+        let prefix = "PUT /api/wifi HTTP/1.1\r\nX-Session: $TEST_KEY\r\nContent-Length: "
+        for bad in ["+1", "", "2,2", "-0", "1 2", "0x10", "٥"] {
+            assert visit(mut h, "$prefix$bad\r\n\r\n").to_str()?.starts_with("HTTP/1.1 400 ")
+        }
+        let join = "${prefix}7\r\ncontent-length: 007\r\n\r\nprivate"
+        assert visit(mut h, join).to_str()?.starts_with("HTTP/1.1 202 ")
+        assert visit(mut h, join, .{ read: 1 }).to_str()?.starts_with("HTTP/1.1 202 ")
+        let full = "HEAD / HTTP/1.1\r\nFiller: "
+        while full.len() < 1020 { full.push("x") }
+        assert visit(mut h, "$full\r\n\r\n").to_str()?.starts_with("HTTP/1.1 200 ")
+        assert visit(mut h, "${full}x\r\n\r\n").to_str()?.starts_with("HTTP/1.1 431 ")
+        assert visit(mut h, b"GET /\xff HTTP/1.1\r\n\r\n").to_str()?.starts_with("HTTP/1.1 400 ")
+    }
+}
+
+test "short writes retain exact FIT bytes and a dropped trailer cannot authorize an acknowledgement" {
+    provide { Journal, NoPlans, Phone(.None) } {
+        let s = Session.latest(.Internal, 15, 7)?
+        let h = Http.new(s, TEST_KEY, true)
+        assert h.unsynced() && Sync.new().unsynced()
+        assert request(mut s, .Authorized, .Get, PATH, START) == 200
+        let expected = Capture.body()
+        let (cut, lost) = exchange(mut h, "$GET$AUTH", .{ cut: 600 }, no_clear)
+        assert !lost.download && cut.len() == 600
+        assert visit(mut h, "$POST$AUTH").to_str()?.starts_with("HTTP/1.1 409 ") && h.unsynced()
+        let (data, done) = exchange(mut h, "$GET$AUTH", .{ write: 3, pause: true }, no_clear)
+        let at = std.bytes.find(data, 0, data.len(), b"\r\n\r\n")
+        assert done.download && done.request && !done.close && at < data.len()
+        let headers = std.text.from_utf8_slice(data[..at])?
+        assert headers.contains("Content-Length: 540") && headers.contains("X-Receipt: 8")
+        assert headers.contains("filename=\"vana-2026-09-10-0026-ride3.fit\"")
+        assert data[at + 4..] == expected.view_of() && h.unsynced()
+        let ack = "POST /api/synced?activity=i12-3&receipt=8&crc=47828"
+        assert visit(mut h, "$ack$AUTH").to_str()?.starts_with("HTTP/1.1 204 ") && !h.unsynced()
+        let prior = Session.latest(.Internal, 15, 9)?
+        prior.mark_saved()
+        let restored = Http.new(prior, TEST_KEY, false)
+        assert !restored.unsynced()
+        let again = visit(mut restored, "$GET$AUTH")
+        assert std.bytes.find(again, 0, again.len(), b"X-Receipt") == again.len()
+    }
+}
+
+test "only complete authenticated GPX and workout requests change the card" {
+    provide { Journal, CourseCard(.Ready), FromCard(true) } {
+        let h = Http.new(Session.latest(.Bulk, 0, 7)?, TEST_KEY, false)
+        let before = CourseProbe.writes()
+        let head = "POST /api/course HTTP/1.1\r\nContent-Length: ${CORNER_GPX.len()}\r\n"
+        assert visit(mut h, "$head\r\n").to_str()?.starts_with("HTTP/1.1 401 ")
+        let data = std.bytes.Bytes.new()
+        data.push_str("${head}X-Session: $TEST_KEY\r\n\r\n")
+        data.push_bytes(CORNER_GPX)
+        assert visit(mut h, data.view_of()[..data.len() - 1], .{ read: 5 }).is_empty()
+        assert CourseProbe.writes() == before && Changed.file().is_none()
+        assert visit(mut h, data, .{ read: 7 }).to_str()?.starts_with("HTTP/1.1 200 ")
+        assert Changed.file() == .Some(.Course)
+        assert visit(mut h, "GET /api/course$AUTH").to_str()?.contains("\"loaded\":true")
+        let workout = Vec.filled<u8>(vana.workout.ENCODED_MAX, 0)
+        let plan = vana.workout.Plan.preset(.FtpRamp)
+        let assert .Some(n) = vana.workout.encode(plan, mut workout.items.slice_mut(0, vana.workout.ENCODED_MAX))
+        data.clear()
+        data.push_str("PUT /api/workouts HTTP/1.1\r\nCookie: vana=$TEST_KEY\r\nContent-Length: $n\r\n\r\n")
+        data.push_bytes(workout[..n])
+        assert visit(mut h, data).to_str()?.starts_with("HTTP/1.1 200 ")
+        assert Changed.file() == .Some(.Workout)
+        assert visit(mut h, "DELETE /api/workouts$AUTH").to_str()?.starts_with("HTTP/1.1 204 ")
+        assert visit(mut h, "DELETE /api/activities$AUTH").to_str()?.contains("\"durable\"")
+    }
+}
+
+test "a listed RAM clear asks the rider and reports the outcome once before relisting" {
+    provide { Journal, NoPlans } {
+        let s = Session.latest(.Internal, 15, 7)?
+        let h = Http.new(s, TEST_KEY, true)
+        let delete = "DELETE /api/activities$AUTH"
+        assert visit(mut h, delete).to_str()?.contains("\"indexing\"")
+        let listing = visit(mut h, "$LIST$AUTH", .{ write: 1, pause: true })
+        assert listing.to_str()?.ends_with(s.activities()?)
+        for result in [Clear.Kept, .Cleared] {
+            let (response, _) = exchange(mut h, delete, .{}) { op =>
+                assert op == .Request(15, true)
+                .Asking
+            }
+            assert response.to_str()?.ends_with("{\"clear\":\"asking\"}")
+            assert visit(mut h, "$GET$AUTH").to_str()?.contains("Retry-After: 60")
+            let status = "GET /api/status$AUTH"
+            let (next, _) = exchange(mut h, status, .{}) { op => assert op == .Status; result }
+            assert next.to_str()?.contains(if result == .Kept { "\"clear\":\"kept\"" } else { "\"clear\":\"cleared\"" })
+            assert visit(mut h, status).to_str()?.contains("\"clear\":null")
+        }
+        assert visit(mut h, "$LIST$AUTH").to_str()?.contains("\"activities\":[]")
+        assert visit(mut h, "$GET$AUTH").to_str()?.starts_with("HTTP/1.1 404 ")
+    }
+}
+
+test "a peer stalled mid-upload times out and cannot complete on a new socket" {
+    provide { Journal, CourseCard(.Ready), FromCard(true) } {
+        let h = Http.new(Session.latest(.Bulk, 0, 7)?, TEST_KEY, false)
+        let prefix = "PUT /api/course HTTP/1.1\r\nX-Session: $TEST_KEY\r\nContent-Length: 4194304\r\n\r\n<trk>"
+        provide { Browser(prefix, .{ stall: true }) } {
+            assert browser_poll(mut h, 0, no_clear).request
+            assert !browser_poll(mut h, 9999, no_clear).request && !Client.closed()
+            let _ = browser_poll(mut h, 10000, no_clear)
+            assert Client.closed() && Client.response().is_empty()
+        }
+        let result = visit(mut h, "$SET_TIME$HEADERS")
+        assert result.to_str()?.starts_with("HTTP/1.1 401 ")
+        assert Changed.file().is_none()
+    }
+}
+
+test "HTTP library lookup and indexing keep four-slot polls even under TCP backpressure" {
+    provide { HourRides, NoPlans } {
+        let choice = Selection.Library(HOUR_NOR_SLOTS, HOUR_NOR_SLOTS)
+        let h = Http.new(choice.open(HOUR_CARD_SLOTS, 7)?, TEST_KEY, false)
+        let lines = ["$LIST$AUTH", "GET /api/activities/b0-1.fit$AUTH"]
+        for line in lines {
+            provide { Browser(line, .{ pause: true }) } {
+                let ready = false
+                for i in 0..4000 {
+                    let event = browser_poll(mut h, i * 5, no_clear)
+                    assert SlotReads.take() <= 4
+                    if Client.closed() {
+                        ready = true
+                        let bytes = Client.response()
+                        assert std.bytes.starts_with(bytes, b"HTTP/1.1 200 ")
+                        if line == "$LIST$AUTH" {
+                            assert !event.download && bytes.to_str()?.contains("\"indexing\":true")
+                        } else {
+                            assert event.download && bytes.len() > 90000
+                            let i = std.bytes.find(bytes, 0, bytes.len(), b"\r\n\r\n")
+                            assert !std.text.from_utf8_slice(bytes[..i])?.contains("X-Receipt")
+                        }
+                        break
+                    }
+                }
+                assert ready
+            }
+        }
+    }
+}
+
+test "only an active acknowledged BLE RAM offer can restore saved state" {
+    provide { Journal, Link(100), Adapter(.Idle, "") } {
+        let s = begin_sync()
+        assert s.unsynced()
+        assert s.command(4, "PHONE CONFIRM 001234", true).status == "OK"
+        let _ = radio_step(mut s, .ChannelOpen, "", 5, 15)
+        let get = framed("$GET$HEADERS").to_str()?
+        let post = framed("$POST$HEADERS").to_str()?
+        let _ = radio_step(mut s, .Data(get.len().to_u32()), get, 6, 15)
+        let _ = radio_step(mut s, .Idle, "", 7, 15)
+        assert s.unsynced()
+        let _ = radio_step(mut s, .Data(post.len().to_u32()), post, 8, 15)
+        assert !s.unsynced()
+        s.close()
+        assert s.unsynced()
+    }
+}

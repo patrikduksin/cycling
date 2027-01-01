@@ -1,0 +1,141 @@
+namespace vana.phone
+
+@inline(never)
+priv fn receive_http(mut h: Http, mut p: Peer, now: u64, info: Snapshot, product: vana.fit.Product,
+                     clear: ClearOp -> Clear, mut event: HttpEvent) -> HttpProgress needs { Tcp, Plans } {
+    if p.phase is .Head(used) {
+        let n = Tcp.read(mut p.input.slice_mut(used, HTTP_HEAD))
+        if n < 0 || n.to_u64() > HTTP_HEAD - used { return .Failed }
+        if n == 0 { return .More }
+        let end = used + n.to_u64()
+        let stop = std.bytes.find(p.input.view_of(), used.saturating_sub(3), end, b"\r\n\r\n")
+        if stop == end && end < HTTP_HEAD {
+            p.phase = .Head(end)
+            return .More
+        }
+        let parsed = if stop == end { HttpHead.Refuse(431) } else { http_head(p.input.view_of()[..stop], h.token) }
+        p.phase = .Respond
+        p.deadline = now.saturating_add(10000)
+        match move parsed {
+            .Refuse(status) => {
+                if !push_http(p.out, "${http_response(status, 0)}\r\n") { return .Failed }
+            },
+            .Request(req, access, fresh) => {
+                event.request = true
+                let method = req.method
+                if (method == .Get || method == .Head) && (req.path == "/" || req.path == "/index.html") {
+                    if !send_index(p.out, method == .Get, fresh, h.token) { return .Failed }
+                    if method == .Get { p.phase = .Page(0) }
+                } else if req.path.starts_with("/api/") && access == .Denied {
+                    p.work = .Some(.Text(401, r#"{"error":"session"}"#))
+                } else if req.content_length > 0 && (plan_file(req.path).is_some() ||
+                    (method == .Put && req.path == "/api/wifi")) {
+                    let upload = begin_upload(method, req.path, req.content_length, false, busy(h.session) || h.clearing)
+                    Peer.feed(mut p, move upload, req.content_length, stop + 4, end)
+                } else {
+                    p.work = .Some(h.dispatch(req, info, product, clear, mut p.close))
+                    event.clock = h.session.take_clock()
+                }
+            },
+        }
+        let buffer = p.input.slice_mut(0, end)
+        for i in 0..end { buffer[i] = 0 }
+        return .More
+    }
+    for _ in 0..8 {
+        let .Body(left, _) = p.phase else { break }
+        let size = std.num.min(left.to_u64(), 512)
+        let n = Tcp.read(mut p.input.slice_mut(0, size))
+        if n < 0 || n.to_u64() > size { return .Failed }
+        if n == 0 { return .More }
+        p.deadline = now.saturating_add(10000)
+        let .Body(_, upload) = std.mem.replace(mut p.phase, Phase.Respond) else { return .Failed }
+        Peer.feed(mut p, move upload, left, 0, n.to_u64())
+    }
+    .More
+}
+
+@inline(never)
+priv fn Peer.feed(mut p: Peer, move upload: Upload, left: u32, at: u64, end: u64) needs { Plans } {
+    let count = std.num.min(end - at, left.to_u64())
+    let next = append_upload(move upload, p.input.view_of()[at..at + count])
+    if count == left.to_u64() || next is .Refused(_, _) {
+        p.work = .Some(finish_upload(move next))
+    } else {
+        p.phase = .Body(left - count.to_u32(), move next)
+    }
+}
+
+priv fn Http.outcome(mut h: Http, result: Clear) -> str {
+    h.clearing = result == .Asking || result == .Clearing
+    match result {
+        .Asking => "asking",
+        .Clearing => "clearing",
+        .Cleared => {
+            h.session.offer = .Empty
+            h.session.delivery = .Saved
+            h.pending = .None
+            h.listed = .None
+            "cleared"
+        },
+        .Kept => "kept",
+        .Failed | .Busy | .State => "failed",
+    }
+}
+
+priv fn Http.clear_rides(mut h: Http, clear: ClearOp -> Clear) -> Work {
+    if h.session.medium != .Internal { return .Text(409, r#"{"error":"durable"}"#) }
+    let .Some(bound) = h.listed else { return .Text(409, r#"{"error":"indexing"}"#) }
+    match clear(.Request(bound, h.session.unsaved())) {
+        .Busy => .Text(409, r#"{"error":"busy"}"#),
+        .State => .Text(409, r#"{"error":"state"}"#),
+        result => .Text(202, "{\"clear\":\"${h.outcome(result)}\"}"),
+    }
+}
+
+@inline(never)
+priv fn Http.dispatch(mut h: Http, req: InboundHead, info: Snapshot, product: vana.fit.Product,
+                      clear: ClearOp -> Clear, mut close: bool) -> Work needs { Plans } {
+    let path = req.path
+    let method = req.method
+    if method == .Get && path == "/favicon.ico" { return .Text(404, "") }
+    if method == .Get && path == "/api/status" {
+        let mode = if h.access_point { "access_point" } else { "home" }
+        let state: Option<str> = if h.clearing { .Some(h.outcome(clear(.Status))) } else { .None }
+        return .Text(200, status_json(h.session, product, info, mode, move state, h.pending.is_some()))
+    }
+    if path.starts_with("/api/") && method != .Options && (busy(h.session) || h.clearing) {
+        return .Text(503, r#"{"error":"ride"}"#)
+    }
+    if wifi_path(path) { return wifi_request(method, path) }
+    if path == "/api/traces" || path.starts_with("/api/traces/") {
+        return .Text(if method == .Get { 503 } else { 405 }, "")
+    }
+    if method == .Post && path == "/api/close" {
+        close = true
+        return .Text(204, "")
+    }
+    if path == "/api/activities" && method == .Delete { return h.clear_rides(clear) }
+    if path.starts_with("/api/activities/") {
+        let name = path["/api/activities/".len()..]
+        let id = std.text.strip_suffix(name, ".fit") ?? name
+        if parse_id(id).is_none() { return .Text(404, r#"{"error":"activity"}"#) }
+        if method == .Options { return .Text(405, "") }
+    } else if method == .Options { return .Text(204, "") }
+    else if !((path == "/api/activities" && method == .Get)
+        || (path == "/api/time" && (method == .Put || method == .Post))
+        || (path == "/api/synced" && method == .Post)
+        || (plan_file(path).is_some() && method != .Head)) {
+        return .Text(404, r#"{"error":"not_found"}"#)
+    }
+    let job = route(mut h.session, .Authorized, product, req, info)
+    match job {
+        .Text(400, _) if path == "/api/time" => return .Text(400, r#"{"error":"unix_ms"}"#),
+        .Text(400, _) if path == "/api/synced" => return .Text(400, r#"{"error":"acknowledgment"}"#),
+        .Text(404, _) if path == "/api/synced" => return .Text(404, r#"{"error":"not_protected"}"#),
+        .Text(409, _) if path == "/api/synced" => return .Text(409, r#"{"error":"not_this_export"}"#),
+        .Text(404, _) if path.starts_with("/api/activities/") => return .Text(404, r#"{"error":"activity"}"#),
+        _ => {},
+    }
+    move job
+}

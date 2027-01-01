@@ -3,21 +3,27 @@ namespace vana.companion
 /// The settings rank is unique across all profiles. Lower ranks win.
 @derive(Copy, Eq)
 pub struct Saved {
-    priv selected: [Option<Peer>; 5] = [.None; 5],
-    priv ranks: [u8; 5] = [255; 5],
+    priv peers: [Option<Peer>; 10] = [.None; 10],
 }
 
 pub fn Saved.new() -> Saved { Saved {} }
 
 pub fn Saved.remember(mut saved: Saved, rank: u8, peer: Peer) {
-    if index_of(peer.device_type) is .Some(i) && peer.valid() && rank < saved.ranks[i] {
-        saved.selected[i] = .Some(peer)
-        saved.ranks[i] = rank
+    let i = rank.to_u64()
+    if peer.valid() && i < saved.peers.len() && saved.peers[i].is_none() {
+        saved.peers[i] = .Some(peer)
     }
 }
 
+priv fn preferred(saved: Saved, kind: u8) -> Option<u64> {
+    for i in 0..saved.peers.len() {
+        if saved.peers[i] is .Some(p) && p.device_type == kind { return .Some(i) }
+    }
+    .None
+}
+
 pub fn Saved.active(saved: Saved, kind: u8) -> Option<Peer> {
-    saved.selected[index_of(kind)?]
+    saved.peers[preferred(saved, kind)?]
 }
 
 priv const TYPES: [u8; 5] = [11, 120, 121, 122, 123]
@@ -52,18 +58,31 @@ priv fn request(mut link: Link, text: str, now: u64) -> vana.console.Reply {
     }
     let .Some(i) = index_of(kind) else { return vana.console.unsupported() }
     link.rx.channels[i].expire(now)
-    let selected = link.saved.active(kind)
+    let selected = link.rx.saved.active(kind)
     if verb == "CONNECT" {
         let .Some(peer) = selected else { return .{ status: "UNAVAILABLE", data: "saved=false" } }
         if !radio_ready(link.status()) { return .{ status: "UNAVAILABLE", data: "ready=false" } }
+        if link.ride_sensors_enabled() && blocks_connect(link.rx.scan) {
+            return .{ status: "BUSY", data: "passive=${scan_name(link.rx.scan.phase)}" }
+        }
         if !link.rx.channels[i].connect(peer, now) {
             return .{ status: "BUSY", data: "channel=${link.rx.channels[i].status()}" }
         }
     } else if verb == "DISCONNECT" {
-        if !link.rx.channels[i].disconnect(now) {
+        let pause = link.ride_sensors_enabled() && selected.is_some()
+        if pause { link.rx.channels[i].paused = true }
+        let closed = pause && link.rx.channels[i].phase is .Disconnected
+        if !closed && link.rx.channels[i].disconnect(now) {
+            link.rx.changed = true
+        } else if !pause {
             return .{ status: "UNAVAILABLE", data: "channel=${link.rx.channels[i].status()}" }
         }
-        link.rx.changed = true
     } else if verb != "STATUS" { return vana.console.unsupported() }
-    .{ data: "saved=${selected.is_some()} channel=${link.rx.channels[i].status()}" }
+    let data = "saved=${selected.is_some()} channel=${link.rx.channels[i].status()}"
+    if link.ride_sensors_enabled() {
+        let auto = selected.is_some() && !link.rx.channels[i].paused
+        let state = ride_state(link.rx, i, now)
+        return .{ data: "$data auto=$auto state=$state" }
+    }
+    .{ data: move data }
 }

@@ -25,6 +25,11 @@ priv enum ChannelPhase {
 pub struct Channel {
     priv peer: Option<Peer> = .None,
     priv phase: ChannelPhase = .Idle,
+    priv paused: bool = false,
+    priv attempts: u8 = 0,
+    priv closes: u8 = 0,
+    priv quiet_since: u64 = 0,
+    // Command deadline while in flight, earliest retry after a failure.
     priv until: u64 = 0,
 }
 
@@ -39,6 +44,12 @@ pub fn Channel.connect(mut c: Channel, peer: Peer, now: u64) -> bool {
         .TimedOut | .TransportLost if c.peer == .Some(peer) => {},
         _ => return false,
     }
+    if c.peer != .Some(peer) || c.paused {
+        c.quiet_since = now
+        c.attempts = 0
+    }
+    c.paused = false
+    c.closes = 0
     c.peer = .Some(peer)
     c.phase = .Connecting(.Queued)
     c.until = now.saturating_add(CONNECT_TIMEOUT_MS)
@@ -64,10 +75,12 @@ pub fn Channel.poll(mut c: Channel, now: u64) -> Option<[u8; 16]> {
             bytes[10] = peer.transmission
             std.bytes.store_u16_le_slice(mut bytes, 12, (CONNECT_TIMEOUT_MS / 1000).to_u16())
             c.phase = .Connecting(.Pending)
+            c.attempts = std.num.min(c.attempts + 1, 6)
         },
         .Disconnecting(.Queued) => {
             bytes[11] = 1
             c.phase = .Disconnecting(.Pending)
+            c.closes = std.num.min(c.closes + 1, 6)
         },
         _ => return .None,
     }
@@ -79,11 +92,12 @@ pub fn Channel.poll(mut c: Channel, now: u64) -> Option<[u8; 16]> {
 /// Call immediately after a poll that returned a command.
 pub fn Channel.submitted(mut c: Channel, now: u64, ok: bool) {
     c.expire(now)
-    c.phase = match c.phase {
-        .Connecting(.Pending) => if ok { .Connecting(.Sent) } else { .TransportLost },
-        .Disconnecting(.Pending) => if ok { .Disconnecting(.Sent) } else { .TransportLost },
+    let sent: ChannelPhase = match c.phase {
+        .Connecting(.Pending) => .Connecting(.Sent),
+        .Disconnecting(.Pending) => .Disconnecting(.Sent),
         _ => return,
     }
+    if ok { c.phase = sent } else { c.loss(now) }
 }
 
 pub fn Channel.control(mut c: Channel, now: u64, data: [u8]) {
@@ -96,14 +110,17 @@ pub fn Channel.control(mut c: Channel, now: u64, data: [u8]) {
     let number = std.bytes.load_u16_le(data, 2)
     if data[4] != peer.transmission || (number != peer.number && number != (peer.number & 255)) {
         // Data pages identify only the profile. A new owner makes them ambiguous.
-        if data[5] == 3 && c.phase is .Connected { c.loss() }
+        if data[5] == 3 && c.phase is .Connected { c.loss(now) }
         return
     }
     match data[5] {
-        3 if c.phase is .Connecting(.Sent) => c.phase = .Connected,
-        4 => c.phase = .Disconnected,
+        3 if c.phase is .Connecting(.Sent) => {
+            c.phase = .Connected
+            c.quiet_since = now
+        },
+        4 => finish(mut c, .Disconnected, now),
         5 if c.phase is .Connecting(_) || c.phase is .Connected || c.phase is .Disconnecting(_) => {
-            c.phase = .TimedOut
+            finish(mut c, .TimedOut, now)
         },
         _ => {},
     }
@@ -111,12 +128,12 @@ pub fn Channel.control(mut c: Channel, now: u64, data: [u8]) {
 
 pub fn Channel.expire(mut c: Channel, now: u64) {
     if now >= c.until && (c.phase is .Connecting(_) || c.phase is .Disconnecting(_)) {
-        c.phase = .TimedOut
+        finish(mut c, .TimedOut, c.until)
     }
 }
 
-pub fn Channel.loss(mut c: Channel) {
-    if c.peer.is_some() { c.phase = .TransportLost }
+pub fn Channel.loss(mut c: Channel, now: u64 = 0) {
+    if c.peer.is_some() { finish(mut c, .TransportLost, now) }
 }
 
 pub fn Channel.owns(c: Channel, device_type: u8) -> bool {

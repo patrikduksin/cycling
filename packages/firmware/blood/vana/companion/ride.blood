@@ -1,0 +1,149 @@
+namespace vana.companion
+
+priv const RETRY_MS: [u64; 7] = [0, 1000, 2000, 4000, 8000, 16000, 30000]
+priv const SILENCE_MS: u64 = 30000
+
+/// Opt in at boot. Repeating this leaves manual disconnects in force.
+pub fn Link.enable_ride_sensors(mut link: Link) { link.rx.automatic = true }
+
+pub fn Link.ride_sensors_enabled(link: Link) -> bool { link.rx.automatic }
+
+// Arm once on loss. More faults and status reads must not postpone a retry.
+priv fn finish(mut c: Channel, phase: ChannelPhase, now: u64) {
+    if c.phase is .Connecting(_) || c.phase is .Connected || c.phase is .Disconnecting(_) {
+        let failures = if c.closes > 0 && !(phase is .Disconnected) { c.closes } else { c.attempts }
+        c.until = now.saturating_add(RETRY_MS[failures.to_u64()])
+    }
+    c.phase = phase
+}
+
+priv fn heard(mut c: Channel, now: u64) {
+    c.quiet_since = now
+    c.attempts = 0
+}
+
+priv fn blocks_connect(scan: Scan) -> bool {
+    match scan.phase {
+        .Queued | .Pending | .Listening | .Draining | .Uncertain => true,
+        .Idle | .Done | .Expired | .NotSent => false,
+    }
+}
+
+priv fn settling(mut rx: Receiver, now: u64) -> bool {
+    for i in 0..rx.channels.len() {
+        rx.channels[i].expire(now)
+        let phase = rx.channels[i].phase
+        if phase is .Connecting(_) || phase is .Disconnecting(_) { return true }
+    }
+    false
+}
+
+priv fn can_choose(c: Channel, now: u64) -> bool {
+    if c.paused || now.saturating_sub(c.quiet_since) < SILENCE_MS { return false }
+    c.phase is .TimedOut || c.phase is .Disconnected || c.phase is .TransportLost
+}
+
+priv fn needs_scan(rx: Receiver, now: u64) -> bool {
+    if now < rx.choice_due || rx.scan.phase is .Expired { return false }
+    let needed = false
+    for i in 0..TYPES.len() {
+        let c = rx.channels[i]
+        if !c.paused && c.phase is .Idle && rx.saved.active(TYPES[i]).is_some() { return false }
+        if !can_choose(c, now) { continue }
+        for peer in rx.saved.peers {
+            if peer is .Some(p) && p.device_type == TYPES[i] && peer != c.peer { needed = true }
+        }
+    }
+    needed
+}
+
+// Use only this completed window. A heard active sensor always wins.
+// The choice stays in RAM and cannot relabel a still-open channel.
+priv fn choose(mut rx: Receiver, now: u64) {
+    for i in 0..TYPES.len() {
+        if !can_choose(rx.channels[i], now) { continue }
+        let .Some(rank) = preferred(rx.saved, TYPES[i]) else { continue }
+        if rx.scan.heard[rank] >= -128 { continue }
+        let best = rank
+        for j in 0..rx.saved.peers.len() {
+            if rx.saved.peers[j] is .Some(p) && p.device_type == TYPES[i] && rx.scan.heard[j] > rx.scan.heard[best] {
+                best = j
+            }
+        }
+        if best != rank {
+            let previous = rx.saved.peers[rank]
+            rx.saved.peers[rank] = rx.saved.peers[best]
+            rx.saved.peers[best] = previous
+            rx.channels[i].attempts = 0
+            rx.channels[i].quiet_since = now
+            rx.channels[i].until = now
+        }
+    }
+}
+
+@derive(Copy)
+priv enum Need { Wait, Connect, Close }
+
+priv fn need(c: Channel, peer: Peer, now: u64) -> Need {
+    if c.paused { return .Wait }
+    match c.phase {
+        .Connecting(_) | .Disconnecting(_) => .Wait,
+        .Connected => if c.peer != .Some(peer) || now.saturating_sub(c.quiet_since) >= SILENCE_MS {
+            .Close
+        } else { .Wait },
+        .Idle | .Disconnected | .TimedOut | .TransportLost => {
+            if now < c.until { return .Wait }
+            if c.peer.is_some() && c.peer != .Some(peer) && !(c.phase is .Disconnected) { return .Close }
+            .Connect
+        },
+    }
+}
+
+// Automatic requests go straight to the free UART. A busy pass consumes
+// neither the channel's timeout nor another channel's place in the rotation.
+priv fn ride_command(mut rx: Receiver, now: u64) -> Option<[u8; 16]> {
+    if blocks_connect(rx.scan) { return .None }
+    let busy = settling(mut rx, now)
+    if !busy && needs_scan(rx, now) {
+        rx.scan = Scan { phase: .Pending, since: now }
+        return .Some(SCAN)
+    }
+    for offset in 0..TYPES.len() {
+        let i = (rx.next_channel.to_u64() + offset) % TYPES.len()
+        let .Some(peer) = rx.saved.active(TYPES[i]) else { continue }
+        match need(rx.channels[i], peer, now) {
+            .Wait => continue,
+            .Connect => if !rx.channels[i].connect(peer, now) { continue },
+            .Close => {
+                if !rx.channels[i].disconnect(now) { continue }
+                rx.changed = true
+            },
+        }
+        let bytes = rx.channels[i].poll(now)?
+        rx.pending = .Some(i)
+        rx.next_channel = ((i + 1) % TYPES.len()).to_u8()
+        return .Some(bytes)
+    }
+    .None
+}
+
+priv fn ride_state(rx: Receiver, i: u64, now: u64) -> str {
+    let .Some(peer) = rx.saved.active(TYPES[i]) else { return "unsaved" }
+    let c = rx.channels[i]
+    if c.paused { return "paused" }
+    if c.peer.is_some() && c.peer != .Some(peer) && !(c.phase is .Disconnected) { return "switching" }
+    match c.phase {
+        .Connecting(_) => return "searching",
+        .Disconnecting(_) => return "closing",
+        .Connected => {
+            if c.attempts != 0 { return "waiting_for_data" }
+            if now.saturating_sub(c.quiet_since) >= 3000 { return "data_lost" }
+            return "live"
+        },
+        _ => {},
+    }
+    if rx.scan.phase is .Uncertain || rx.status.gnss is .Uncertain || rx.status.power is .Unavailable
+        || rx.status.power is .TimedOut || rx.status.power is .Uncertain { return "radio_unavailable" }
+    if !radio_ready(rx.status) || blocks_connect(rx.scan) { return "waiting_for_radio" }
+    if now < c.until { "retry" } else { "ready" }
+}

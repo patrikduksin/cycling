@@ -1,0 +1,88 @@
+namespace vana.companion
+
+@derive(Copy, Eq, Hash)
+priv enum RideStep { Awake, Standby, Sound, Pause, Loss }
+
+@derive(Copy, Eq, Hash)
+priv struct RideTrace {
+    priv steps: [RideStep; 4] = [.Awake; 4],
+    priv count: u64 = 0,
+}
+
+@derive(Copy)
+priv struct RideModel { priv forget_pause: bool }
+
+impl verify.Model<RideTrace, RideStep> for RideModel {
+    fn init(_m: Self, mut out: Vec<RideTrace>) { out.push(RideTrace {}) }
+
+    fn actions(_m: Self, s: RideTrace, mut out: Vec<RideStep>) {
+        if s.count == 4 { return }
+        out.push(.Awake)
+        out.push(.Standby)
+        out.push(.Sound)
+        out.push(.Pause)
+        out.push(.Loss)
+    }
+
+    fn step(_m: Self, s: RideTrace, a: RideStep) -> Option<RideTrace> {
+        let next = s
+        next.steps[s.count] = a
+        next.count += 1
+        .Some(next)
+    }
+
+    fn check(m: Self, s: RideTrace, mut broken: Vec<verify.FailureId>) {
+        if !ride_agrees(s, m.forget_pause) {
+            broken.push(verify.FailureId.invariant("ride", .Custom("wrong UART command")))
+        }
+    }
+}
+
+// Short writes force a retry. The oracle counts only actual opens and
+// expects a due request to survive both standby and a competing sound.
+priv fn ride_agrees(s: RideTrace, forget_pause: bool) -> bool {
+    let link = ride_link(saved_heart())
+    let times: [u64; 4] = [3000, 3900, 4000, 6000]
+    let paused = false
+    let opens: u64 = 0
+    let due: u64 = 0
+    for i in 0..s.count {
+        let now = times[i]
+        let action = s.steps[i]
+        match action {
+            .Awake | .Standby => {},
+            .Sound => { assert link.sound.stop(now) },
+            .Pause => {
+                if !forget_pause { let _ = link.ant_command("ANT DISCONNECT HR", now) }
+                paused = true
+            },
+            .Loss => link.loss(now),
+        }
+        let awake = !(action is .Standby)
+        let packet = link.poll(now, awake)
+        if packet is .Some(bytes) {
+            if link.poll(now, awake).is_some() { return false }
+            link.submitted(now, bytes[5] == 16)
+            if action is .Pause && bytes[11] == 1 { continue }
+        }
+        if action is .Sound {
+            let .Some(stop) = packet else { return false }
+            if stop[5..9] != [16, 0xe2, 1, 19] { return false }
+        } else if awake && !paused && now >= due {
+            let .Some(open) = packet else { return false }
+            if open[6..14] != [0x17, 120, 0x34, 0x12, 5, 0, 10, 0] { return false }
+            opens += 1
+            due = now + (1000 << (opens - 1))
+        } else if packet.is_some() { return false }
+    }
+    true
+}
+
+test "ride retries preserve due work across UART contention and respect manual disconnect" {
+    let sound = verify.spec<RideModel, RideTrace, RideStep>(RideModel { forget_pause: false }).try_explore(.{})
+    sound.verdict.assert_proved()
+    assert sound.space.states_len() == 781
+    let broken = verify.spec<RideModel, RideTrace, RideStep>(RideModel { forget_pause: true }).try_explore(.{})
+    verify.breaks("forgotten manual pause", broken.verdict,
+        op: .Some("ride"), kind: .Some(.Custom("wrong UART command"))).assert_caught()
+}

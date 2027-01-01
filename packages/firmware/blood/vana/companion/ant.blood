@@ -19,6 +19,8 @@ priv struct Scan {
     priv power: bool = false,
     priv cadence: bool = false,
     priv speed: bool = false,
+    // Signed RSSI by saved rank. No unsaved identity survives a report.
+    priv heard: [i16; 10] = [-129; 10],
 }
 
 priv fn expire_scan(mut scan: Scan, now: u64) {
@@ -37,18 +39,30 @@ priv fn scan_loss(mut scan: Scan) {
 }
 
 // Class 4, group 16, F3 03. Never retain device number or transmission type.
-priv fn discovery(mut scan: Scan, p: [u8], now: u64) {
+priv fn discovery(mut rx: Receiver, p: [u8], now: u64) {
     if p[7] == 0 {
-        if scan.phase is .Draining && now.saturating_sub(scan.since) >= TIMER_MS {
-            scan.phase = .Done
+        if rx.scan.phase is .Draining && now.saturating_sub(rx.scan.since) >= TIMER_MS {
+            rx.scan.phase = .Done
+            if rx.automatic { choose(mut rx, now) }
         }
         return
     }
-    if !(scan.phase is .Listening) || p[7] > 15 { return }
+    if !(rx.scan.phase is .Listening) || p[7] > 15 { return }
+    let raw = p[6].to_i32()
+    let rssi = if raw >= 128 { raw - 256 } else { raw }
+    if rx.automatic {
+        let peer = Peer { device_type: p[2], number: std.bytes.load_u16_le(p, 3), transmission: p[5] }
+        for i in 0..rx.saved.peers.len() {
+            if rx.saved.peers[i] == .Some(peer) { rx.scan.heard[i] = rssi.to_i16() }
+        }
+    }
+    note(mut rx.scan, p[2], rssi)
+}
+
+priv fn note(mut scan: Scan, kind: u8, rssi: i32) {
     scan.reports = scan.reports.saturating_add(1)
-    let rssi = p[6].to_i32()
-    scan.peak = std.num.max(scan.peak, if rssi >= 128 { rssi - 256 } else { rssi })
-    match p[2] {
+    scan.peak = std.num.max(scan.peak, rssi)
+    match kind {
         120 => scan.heart = true,
         11 => scan.power = true,
         121 => {
@@ -75,6 +89,9 @@ pub fn Link.ant_command(mut link: Link, text: str, now_ms: u64) -> vana.console.
         let state = link.status()
         if !radio_ready(state) {
             return .{ status: "UNAVAILABLE", data: "power=${state.power} gnss=${state.gnss}" }
+        }
+        if link.rx.automatic && settling(mut link.rx, now_ms) {
+            return .{ status: "BUSY", data: "channels=settling" }
         }
         // End reports have no request ID. Never reuse an ambiguous window.
         match link.rx.scan.phase {

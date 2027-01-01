@@ -25,7 +25,6 @@ pub struct Status {
 pub struct Link {
     pub sound: vana.sound.Player = vana.sound.Player.new(),
     priv sounding: Option<vana.sound.Command> = .None,
-    priv saved: Saved,
     priv bytes: [u8; 256] = [0; 256],
     priv used: u64 = 0,
     priv last_byte: u64 = 0,
@@ -33,6 +32,10 @@ pub struct Link {
 }
 
 priv struct Receiver {
+    priv saved: Saved,
+    priv automatic: bool = false,
+    priv next_channel: u8 = 0,
+    priv choice_due: u64 = 0,
     priv channels: [Channel; 5] = [Channel.new(); 5],
     priv pending: Option<u64> = .None,
     priv changed: bool = false,
@@ -45,7 +48,7 @@ priv struct Receiver {
 }
 
 pub fn Link.new(now_ms: u64, saved: Saved = Saved.new()) -> Link {
-    Link { saved, rx: Receiver { since: now_ms } }
+    Link { rx: Receiver { since: now_ms, saved } }
 }
 
 pub fn Link.status(link: Link) -> Status { link.rx.status }
@@ -64,9 +67,9 @@ priv fn probe_fault(mut rx: Receiver, fault: Fault) {
     rx.latest = [0; 3]
 }
 
-priv fn fault(mut rx: Receiver, fault: Fault) {
+priv fn fault(mut rx: Receiver, fault: Fault, now: u64) {
     probe_fault(mut rx, fault)
-    for i in 0..rx.channels.len() { rx.channels[i].loss() }
+    for i in 0..rx.channels.len() { rx.channels[i].loss(now) }
     rx.changed = true
 }
 
@@ -75,7 +78,7 @@ pub fn Link.loss(mut link: Link, now_ms: u64) {
     link.used = 0
     expire(mut link.rx, now_ms)
     scan_loss(mut link.rx.scan)
-    fault(mut link.rx, .Uart)
+    fault(mut link.rx, .Uart, now_ms)
 }
 
 priv fn Link.waiting_for_frame(link: Link, now: u64, overdue_ms: u64) -> bool {
@@ -83,13 +86,19 @@ priv fn Link.waiting_for_frame(link: Link, now: u64, overdue_ms: u64) -> bool {
 }
 
 /// Drain RX first. A returned command is consumed even if the caller loses it.
-pub fn Link.poll(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
+/// Pass awake=false in standby to defer automatic sensor work.
+pub fn Link.poll(mut link: Link, now_ms: u64, awake: bool = true) -> Option<[u8; 16]> {
     link.sound.tick(now_ms)
     if link.sounding.is_some() || link.rx.pending.is_some() || link.rx.scan.phase is .Pending
         || link.rx.status.gnss is .Pending || link.rx.status.power is .Pending { return .None }
     if link.control(now_ms) is .Some(bytes) { return .Some(bytes) }
     if link.used != 0 { return .None }
-    let .Some(command) = link.sound.poll(now_ms) else { return .None }
+    let .Some(command) = link.sound.poll(now_ms) else {
+        if awake && link.rx.automatic && radio_ready(link.status()) {
+            return ride_command(mut link.rx, now_ms)
+        }
+        return .None
+    }
     link.sounding = .Some(command)
     let id: u8 = match command {
         .Play(pattern) => pattern.id,
@@ -125,7 +134,7 @@ priv fn Link.control(mut link: Link, now_ms: u64) -> Option<[u8; 16]> {
     if elapsed < span || link.waiting_for_frame(now_ms, elapsed - span) { return .None }
     if link.used != 0 {
         link.used = 0
-        fault(mut link.rx, .Framing)
+        fault(mut link.rx, .Framing, now_ms)
     }
     if link.rx.dirty {
         if link.rx.status.retries == 3 {
@@ -155,6 +164,7 @@ pub fn Link.submitted(mut link: Link, now_ms: u64, ok: bool) {
     } else if link.rx.scan.phase is .Pending {
         link.rx.scan.phase = if ok { .Listening } else { .Uncertain }
         link.rx.scan.since = now_ms
+        if link.rx.automatic { link.rx.choice_due = now_ms.saturating_add(SILENCE_MS) }
     } else if link.rx.pending is .Some(i) {
         link.rx.channels[i].submitted(now_ms, ok)
         link.rx.pending = .None

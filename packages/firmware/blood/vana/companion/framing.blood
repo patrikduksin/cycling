@@ -28,21 +28,21 @@ pub fn Link.next(mut link: Link) -> Option<Event> {
     while at < link.used {
         let left = link.used - at
         if link.bytes[at] != 0xa5 {
-            if at == 0 { fault(mut link.rx, .Framing) }
+            if at == 0 { fault(mut link.rx, .Framing, link.last_byte) }
             at += 1
             continue
         }
         if left < 4 { break }
         let size = link.bytes[at + 1].to_u64() + 4
         if size < 8 || size > 256 || link.bytes[at + 2] != 0x6f || link.bytes[at + 3] != 0xf1 {
-            fault(mut link.rx, .Framing)
+            fault(mut link.rx, .Framing, link.last_byte)
             at += 1
             continue
         }
         if left < size { break }
         let end = at + size - 2
         if crc16(link.bytes[at..end]) != std.bytes.load_u16_le(link.bytes, end) {
-            fault(mut link.rx, .Checksum)
+            fault(mut link.rx, .Checksum, link.last_byte)
             at += 1
             while at < link.used && link.bytes[at] != 0xa5 { at += 1 }
             event = .Some(.Sensor(.Loss))

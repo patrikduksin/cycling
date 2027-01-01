@@ -188,6 +188,7 @@ pub fn App.manage_sensors(mut app: App, mut link: vana.companion.Link, now: u64)
     if app.summary().phase != .Home && link.gnss_status().resume_at_ms.is_some() {
         let _ = link.gnss_resume(now)
     }
+    if app.startup().is_some() { link.gnss_standby(now, app.standby() == .Black) }
     let glance_before = app.menu.glance
     let glance = sheet_glances(link)
     let glance_changed = glance != glance_before

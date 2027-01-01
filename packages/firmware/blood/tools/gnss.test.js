@@ -5,6 +5,28 @@ const sentence = '$GNRMC,120000.00,V,,,,,,,010127,,,N*65'
 const uart = text => 'GPS UART ' + Buffer.from(text).toString('hex')
 const live = uart(sentence + '\r\n')
 
+test('only a dark ride image suspends live GNSS, and wake reopens even after an uncertain close', () => {
+  for (const fail of [false, true]) {
+    const trace = `0 POWER SLEEP
+19500 ${live}
+19990 SHOW
+${fail ? '19990 FAIL GNSS' : ''}
+20020 SHOW
+60000 SHOW
+60010 POWER WAKE
+60020 SHOW
+60030 ${live}
+60040 SHOW`
+    const [lit, dark, quiet, awake, ready] = snapshots(trace, '--ride')
+    expect(lit).toMatchObject({ standby: 'Sheet', gnss: { state: 'Receiving' } })
+    expect(dark).toMatchObject({ standby: 'Black', gnss: { state: fail ? 'CloseUncertain' : 'PauseSubmitted' } })
+    expect(quiet.gnss).toEqual({ state: fail ? 'CloseUncertain' : 'SilenceObserved', at_ms: 20010, resume_at_ms: null })
+    expect(awake).toMatchObject({ standby: 'Awake', gnss: { state: 'ResumeSubmitted' } })
+    expect(ready.gnss).toMatchObject({ state: 'Receiving', at_ms: 60030 })
+    if (!fail) expect(snapshots(trace).every(row => row.gnss.state === 'Receiving')).toBe(true)
+  }
+})
+
 test('the pause deadline survives silence and Wi-Fi work, and the open breaks UART framing', async () => {
   const frames = await replay('gnss')
   expect(frames.map(f => f.gnss.state)).toEqual([

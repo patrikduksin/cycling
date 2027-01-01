@@ -64,13 +64,27 @@ pub fn Link.gnss_rx(mut link: Link, now_ms: u64, valid: bool) {
 
 pub fn Link.gnss_pause(mut link: Link, now_ms: u64, duration_ms: u64) -> GnssRequest {
     if duration_ms < 2000 || duration_ms > 10000 { return .Invalid }
+    queue_pause(mut link, now_ms, .Some(now_ms.saturating_add(duration_ms)))
+}
+
+priv fn queue_pause(mut link: Link, now_ms: u64, deadline: Option<u64>) -> GnssRequest {
     let s = link.stream.status
     if !(link.rx.status.gnss is .Sent) || s.state != .Receiving
         || now_ms < s.at_ms || now_ms - s.at_ms > GNSS_VALID_MS { return .Unavailable }
-    link.stream.status = .{
-        state: .PauseQueued, at_ms: now_ms, resume_at_ms: .Some(now_ms.saturating_add(duration_ms)),
-    }
+    link.stream.status = .{ state: .PauseQueued, at_ms: now_ms, resume_at_ms: deadline }
     .Accepted
+}
+
+/// A standby close has no deadline. The first awake pass must reopen even
+/// after a short write. Timed diagnostic pauses keep their own deadline.
+pub fn Link.gnss_standby(mut link: Link, now: u64, dark: bool) {
+    let s = link.stream.status
+    if s.resume_at_ms.is_some() { return }
+    if dark {
+        let _ = queue_pause(mut link, now, .None)
+    } else if s.state is .PauseQueued | .PauseSubmitted | .SilenceObserved | .CloseUncertain {
+        let _ = link.gnss_resume(now)
+    }
 }
 
 pub fn Link.gnss_resume(mut link: Link, now_ms: u64) -> GnssRequest {

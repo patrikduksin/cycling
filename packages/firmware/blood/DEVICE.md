@@ -225,6 +225,11 @@ from the UART must arrive within 5 s to confirm the reopen. Retry
 `GNSS RESUME` after `OpenUncertain` or `TimedOut`. Neither silence nor a
 successful write measures electrical power.
 
+On a ride image, a dark standby screen pauses a live GNSS stream until
+wake. `GNSS STATUS` shows `resume_at_ms=None` during that pause. Check for
+`SilenceObserved`, send `POWER WAKE` and wait for `Receiving`. Wake also
+requests a reopen after an uncertain close. A timed pause keeps its deadline.
+
 `GPS` reports UART bytes, loss, flags, accepted sentences, replay and motion
 source. UART0 ignores break events at startup and when the receiver reopens.
 Loss still invalidates the live fix on a full event queue or a framing,

@@ -1,5 +1,23 @@
 namespace vana.companion
 
+test "wake in the queuing pass supersedes a standby close and never shortens a diagnostic pause" {
+    let link = running()
+    link.gnss_standby(3001, true)
+    assert link.gnss_status().state == .Waiting
+    link.gnss_rx(3002, true)
+    link.gnss_standby(3003, true)
+    assert link.gnss_status().state == .PauseQueued
+    link.gnss_standby(3004, false)
+    assert transmit(mut link, 3005) == GNSS
+    link.gnss_rx(3006, true)
+    assert link.gnss_pause(3010, 5000) == .Accepted
+    link.gnss_standby(3011, true)
+    assert transmit(mut link, 3012) == GNSS_CLOSE
+    link.gnss_standby(3013, false)
+    assert link.poll(8009).is_none()
+    assert transmit(mut link, 8010) == GNSS
+}
+
 test "pause requires startup and a recent live sentence, and accepts only 2 to 10 seconds" {
     let link = Link.new(0)
     assert !link.gnss_status().active()

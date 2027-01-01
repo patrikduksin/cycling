@@ -2,7 +2,7 @@ use super::{kept, Bike, Json, Phone, RideEntry, B64};
 use crate::sync::{ride_file, ride_name, Listed};
 use base64::Engine;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -209,22 +209,54 @@ fn sync_recent(peer: Peer) -> Phone {
     phone
 }
 
-fn sync_export(peer: Peer, export: &Path) {
-    let usb: Json =
-        serde_json::from_slice(&std::fs::read(export.join("fit.json")).unwrap()).unwrap();
-    let rides = usb["rides"].as_array().unwrap();
-    let mut phone = first_pass(peer);
+fn recent(export: &Path, library: bool) -> Vec<Json> {
+    let read = |file: &str| -> Json {
+        serde_json::from_slice(&std::fs::read(export.join(file)).unwrap()).unwrap()
+    };
+    let mut usb = read("fit.json");
+    let rides = usb["rides"].as_array_mut().unwrap();
+    if library {
+        let manifest = read("manifest.json");
+        let ids = |ride: &Json| ride["ride_id"].as_u64().unwrap();
+        assert!(
+            manifest["rides"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(ids)
+                .eq(rides.iter().map(ids)),
+            "USB manifest and FIT index disagree"
+        );
+    }
+    rides.split_off(rides.len().saturating_sub(32))
+}
+
+fn sync_export(command: &mut Command, radio: bool, card: &Path, internal: Option<&Path>) {
+    let mut bulk = recent(card, internal.is_some());
+    let mut flash = internal.map(|path| recent(path, true)).unwrap_or_default();
+    let count = bulk.len() + flash.len();
+    let mut phone = first_pass(Peer::open(command, radio));
     let manifest = phone.manifest();
-    let count = rides.len().min(32);
     assert_eq!(manifest.rides.len(), count);
     let peer = phone.bike.blood.as_ref().unwrap();
     assert_eq!(peer.listed.len(), count);
     let mut statuses = vec![204, 200];
+    let mut uploads = Vec::new();
     let mut bytes = 0;
-    for (item, expected) in peer.listed.iter().zip(rides.iter().rev()) {
+    for item in &peer.listed {
+        // Each journal contributes its newest 32 in reverse recording order.
+        let (prefix, export, expected) = if item.id.starts_with('i') {
+            (
+                'i',
+                internal.unwrap(),
+                flash.pop().expect("unexpected internal ride"),
+            )
+        } else {
+            ('b', card, bulk.pop().expect("unexpected card ride"))
+        };
         let id = expected["ride_id"].as_u64().unwrap();
         let slot = expected["start_slot"].as_u64().unwrap();
-        assert_eq!(item.id, format!("b{slot}-{id}"));
+        assert_eq!(item.id, format!("{prefix}{slot}-{id}"));
         assert_eq!(u64::from(item.ride), id);
         let name = ride_name(item);
         let dated = expected["dated"].as_bool();
@@ -234,10 +266,12 @@ fn sync_export(peer: Peer, export: &Path) {
             let fit = std::fs::read(export.join(format!("ride-{id}.fit"))).unwrap();
             assert!(
                 phone.files[&ride_file(&name)] == fit,
-                "FIT differs for ride {id}"
+                "FIT differs for {}",
+                item.id
             );
             statuses.push(200);
             bytes += fit.len();
+            uploads.push(format!("domain:one:{name}"));
         } else {
             let why = match expected["fit_error"].as_str() {
                 Some("no samples") => "empty",
@@ -257,25 +291,36 @@ fn sync_export(peer: Peer, export: &Path) {
             statuses.push(422);
         }
     }
-    assert_eq!(peer.statuses, statuses);
-    let uploads = phone.uploads();
+    assert_eq!(phone.uploads(), uploads);
     phone.pass();
     assert_eq!(phone.channels(), 1);
     assert_eq!(phone.uploads(), uploads);
+    assert_eq!(phone.bike.blood.as_ref().unwrap().statuses, statuses);
     println!("{count} recent rides checked against USB, {bytes} FIT bytes");
 }
 
 #[test]
 #[ignore = "packages/firmware/blood/check --export=DIR uses a private USB export"]
 fn sync_exported_card() {
-    let path = std::env::var_os("BLOOD_EXPORT").expect("BLOOD_EXPORT");
+    let internal = std::env::var_os("BLOOD_C606_INTERNAL").map(PathBuf::from);
+    let key = if internal.is_some() {
+        "BLOOD_C606_FIT"
+    } else {
+        "BLOOD_EXPORT"
+    };
+    let path = std::env::var_os(key).expect(key);
     let export = Path::new(&path);
     let mut command = Command::new(std::env::var_os("BLOOD_SIM").expect("BLOOD_SIM"));
     command
         .args(["/dev/null", "--load"])
         .arg(export.join("ride-slots.bin"))
         .args(["--activity", "recent", "--phone"]);
-    sync_export(Peer::open(&mut command, false), export);
+    if internal.is_some() {
+        let image = std::env::var_os("BLOOD_INTERNAL_IMAGE").expect("BLOOD_INTERNAL_IMAGE");
+        assert_eq!(std::fs::metadata(&image).unwrap().len(), 1 << 20);
+        command.arg("--internal").arg(image);
+    }
+    sync_export(&mut command, false, export, internal.as_deref());
 }
 
 #[test]
@@ -316,7 +361,10 @@ fn sync_c606() {
         .current_dir("../../..")
         .args(["dev", "ble-http", "--usb-pair", "--companion"]);
     let card = std::env::var_os("BLOOD_C606_CARD").is_some_and(|s| s == "true");
-    if card {
+    let internal = std::env::var_os("BLOOD_C606_INTERNAL").map(PathBuf::from);
+    if internal.is_some() {
+        command.arg("--library");
+    } else if card {
         command.arg("--card");
         if let Some(id) = std::env::var_os("BLOOD_C606_ACTIVITY").filter(|s| !s.is_empty()) {
             command.arg(id);
@@ -325,13 +373,10 @@ fn sync_c606() {
     if let Some(mtu) = std::env::var_os("BLOOD_C606_MTU") {
         command.arg("--mtu").arg(mtu);
     }
-    if card && std::env::var_os("BLOOD_C606_ACTIVITY").is_some_and(|s| s == "recent") {
-        let export = Path::new(&path);
-        assert!(
-            export.join("fit.json").is_file(),
-            "expected an export with FIT files"
-        );
-        sync_export(Peer::open(&mut command, true), export);
+    if internal.is_some()
+        || (card && std::env::var_os("BLOOD_C606_ACTIVITY").is_some_and(|s| s == "recent"))
+    {
+        sync_export(&mut command, true, Path::new(&path), internal.as_deref());
     } else {
         let fit = std::fs::read(path).unwrap();
         assert_eq!(fit.get(8..12), Some(b".FIT".as_slice()));

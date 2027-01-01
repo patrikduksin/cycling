@@ -14,6 +14,10 @@ priv fn inspecting(app: App) -> bool {
     app.pause == .Inspect && (phase == .Paused || phase == .AutoPaused)
 }
 
+priv fn ride_visible(app: App, phase: vana.ride.Phase) -> bool {
+    phase == .Recording || inspecting(app)
+}
+
 pub fn App.page(app: App) -> Page {
     match app.summary().phase {
         .Home | .Recording => app.page,
@@ -34,7 +38,7 @@ priv fn workout_active(app: App) -> bool {
 priv fn page_input(mut app: App, gesture: Gesture, phase: vana.ride.Phase) -> vana.ride.Action {
     let direction = match gesture {
         .Swipe(direction) => direction,
-        .Button(.Move) if phase == .Home || phase == .Recording || inspecting(app) => Direction.Next,
+        .Button(.Move) if phase == .Home || ride_visible(app, phase) => Direction.Next,
         _ => return ride_action(gesture),
     }
     if phase == .Home {
@@ -70,7 +74,7 @@ priv fn position(pages: [Page], page: Page) -> vana.ui.PagePosition {
 }
 
 priv fn ride_position(app: App, phase: vana.ride.Phase) -> vana.ui.PagePosition {
-    if phase != .Recording && !inspecting(app) { return .{} }
+    if !ride_visible(app, phase) { return .{} }
     if workout_active(app) { position(TRAINING, app.page) } else { position(RIDE, app.page) }
 }
 

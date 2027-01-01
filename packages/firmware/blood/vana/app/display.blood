@@ -35,7 +35,7 @@ priv fn screen_with(app: App, readout: Readout, storage: vana.ui.Storage) -> van
         gps_fix: app.sensors.timed_position(app.last_ms).is_some(),
         battery: battery.percent, battery_news: battery.news,
         alert: app.alert(),
-        radar: if ride.phase == .Recording { app.traffic() } else { .None },
+        radar: if ride_visible(app, ride.phase) { app.traffic() } else { .None },
         notice: app.notice(),
         charge_step: if battery.power_fresh && battery.charging == .Some(true) {
             .Some((app.last_ms / 500 % 4).to_u8())
@@ -50,7 +50,7 @@ priv fn screen_with(app: App, readout: Readout, storage: vana.ui.Storage) -> van
         },
         home_detail: ride.phase == .Home && app.page() == .Detail,
         inspecting: inspecting(app),
-        sign: if ride.phase == .Recording {
+        sign: if ride_visible(app, ride.phase) {
             app.course.announcement(app.last_ms)
         } else { .None },
         pages: ride_position(app, ride.phase),
@@ -104,7 +104,7 @@ pub fn App.render(mut app: App, storage: vana.ui.Storage) needs { Display, vana.
                 .Map => { prepare_map(mut app); .Map },
                 .Workout => {
                     let view = app.training()
-                    let radar = readout.ride.phase == .Recording && app.traffic().is_some()
+                    let radar = ride_visible(app, readout.ride.phase) && app.radar_paired
                     .Workout(view, vana.ui.WorkoutChart.prepare(app.training, view, radar))
                 },
                 .Main | .Detail => .Ride,

@@ -21,7 +21,7 @@ priv fn move_view(app: App) -> MoveView {
 
 @budget(max_heap_allocs: 0)
 priv fn move_press(mut app: App, gesture: Gesture, phase: vana.ride.Phase) -> vana.ride.Action {
-    if gesture != .Button(.Move) || !(phase == .Home || phase == .Recording || inspecting(app)) {
+    if gesture != .Button(.Move) || !(phase == .Home || ride_visible(app, phase)) {
         return page_input(mut app, gesture, phase)
     }
     let before = move_view(app)
@@ -38,11 +38,14 @@ priv fn move_press(mut app: App, gesture: Gesture, phase: vana.ride.Phase) -> va
 @budget(max_heap_allocs: 0)
 priv fn held_move(mut app: App, now: u64) -> Gesture {
     let .Some(press) = app.controls.pressed.take() else { return .Button(.Tick) }
-    if move_view(app) != press.after || app.rest.mode != .Awake || app.sheet_open()
+    let view = move_view(app)
+    let paused = press.hold == .Mark && press.after.phase == .Recording
+        && (view.phase == .Paused || view.phase == .AutoPaused)
+    if (!paused && view != press.after) || app.rest.mode != .Awake || app.sheet_open()
         || app.menu.view.is_some() || app.phone.view.is_some() { return .Button(.Tick) }
     app.controls.activity(now)
-    app.page = press.before.page
-    app.pause = press.before.pause
-    app.choice = press.before.choice
+    if view.page == press.after.page { app.page = press.before.page }
+    if view.pause == press.after.pause { app.pause = press.before.pause }
+    if view.choice == press.after.choice { app.choice = press.before.choice }
     press.hold
 }

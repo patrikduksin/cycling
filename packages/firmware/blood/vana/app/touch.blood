@@ -41,9 +41,8 @@ priv fn touch_surface(app: App, now: u64) -> Surface {
         (.Home, _) if app.choice.is_some() => .Choices,
         (.Home, .Detail) => .HomeDetail,
         (.Recording, .Workout) if !app.training.done() => .Step(app.training.stats().steps_done, app.radar_paired),
-        (.Recording, .Main | .Climb) if vana.ui.banner(app.course.announcement(now)) => .Sign(app.page, app.radar_paired),
-        (.Recording, _) => .Ride(app.page),
-        _ if inspecting(app) => .Ride(app.page),
+        (phase, .Main | .Climb) if ride_visible(app, phase) && vana.ui.banner(app.course.announcement(now)) => .Sign(app.page, app.radar_paired),
+        (phase, _) if ride_visible(app, phase) => .Ride(app.page),
         _ => .Plain,
     }
 }
@@ -171,6 +170,10 @@ priv fn push_contact(mut touch: Touch, now: u64, point: Contact, phase: vana.rid
                 return .Some(.SensorTap(x, y, end_x, end_y))
             }
             if phase == .Done { return .Some(.Button(.Act)) }
+            if surface is .Sign(_, radar) {
+                if !vana.ui.on_sign(x, y, radar) || !vana.ui.on_sign(end_x, end_y, radar) { return .None }
+                return .Some(.Map)
+            }
             if (x < 10 || x >= 230) && phase != .Recording { return .None }
             match surface {
                 .Preview => return .None,
@@ -182,10 +185,6 @@ priv fn push_contact(mut touch: Touch, now: u64, point: Contact, phase: vana.rid
                 .Step(step, radar) if vana.ui.on_remaining(x, y, radar) => {
                     if !vana.ui.on_remaining(end_x, end_y, radar) { return .None }
                     return .Some(.Extend(step))
-                },
-                .Sign(_, radar) if vana.ui.on_sign(x, y, radar) => {
-                    if !vana.ui.on_sign(end_x, end_y, radar) { return .None }
-                    return .Some(.Map)
                 },
                 .Ride(_) if phase != .Recording => return .None,
                 _ => {},

@@ -178,3 +178,29 @@ test('done screen honestly reflects durable, internal, volatile RAM and full sto
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('paused ride signs still open Map without exposing the pause buttons', async () => {
+  const trace = await Bun.file('scenarios/map-course.trace').text()
+  const start = trace.slice(0, trace.indexOf('7050 SHOW'))
+  for (const [phase, pause] of [
+    ['paused', '7010 ACT\n7100 DOWN 180 170\n7160 DOWN 40 170\n7190 UP\n'],
+    ['auto_paused', '7010 AUTO ON\n7020 WHEEL 0\n'],
+  ]) {
+    const resume = '8030 DOWN 180 270\n8040 UP\n'
+    const [sign, map] = snapshots(start + pause + resume + '8050 SHOW\n8100 DOWN 100 60\n8150 UP\n8200 SHOW\n', '--ride')
+    expect(sign).toMatchObject({ phase, page: 'main' })
+    expect(labels(sign)).toContain('50')
+    expect(map).toMatchObject({ phase, page: 'map' })
+    expect(labels(map)).toContain('50')
+  }
+})
+
+test('paused ride pages keep the radar strip and proximity alarm', async () => {
+  const trace = await Bun.file('scenarios/radar.trace').text()
+  for (const [phase, pause] of [['paused', '9900 ACT'], ['auto_paused', '9850 AUTO ON\n9900 WHEEL 0']]) {
+    const inspect = pause + '\n11000 DOWN 180 170\n11060 DOWN 40 170\n11090 UP\n'
+    const row = snapshots('0 OPTION SOUNDS OFF\n' + trace.replace('11200 RX', inspect + '11200 RX'), '--ride')[1]
+    expect(row).toMatchObject({ phase, sound: { pattern: 22, submitted_ms: 11200 } })
+    expect(row.labels.find(hit => hit.text === 'SPD KM/H').x).toBe(38)
+  }
+})

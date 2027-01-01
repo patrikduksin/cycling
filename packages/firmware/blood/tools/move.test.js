@@ -7,8 +7,8 @@ const press = 'RX a50c6ff1041049010000000001803a43'
 const held = 'RX a50c6ff104104901000000000480cfbc'
 const release = 'RX a50c6ff104104901000000000580fe8f'
 
-function move(at) {
-  let trace = `${at} ${press}\n`
+function move(at, during = '') {
+  let trace = `${at} ${press}\n` + during
   for (let i = 1; i <= 18; i++) trace += `${at + i * 100} ${i % 2 ? held : press}\n`
   return trace + `${at + 1900} ${release}\n`
 }
@@ -71,5 +71,17 @@ test('signs open Map and either hold stops directions while keeping the route an
   for (const lost of ['7500 TOUCH LOSS', '7500 DOWN 130 150\n7600 DOWN 100 150']) {
     const row = snapshots(start + `7300 DOWN 100 150\n${lost}\n8400 UP\n8500 SHOW\n`, '--ride').at(-1)
     expect(row).toMatchObject({ page: 'map', navigation: { following: true } })
+  }
+})
+
+test('a pause during a MOVE mark keeps the pause screen and restores the underlying page', () => {
+  const start = '0 AUTO ON\n0 WHEEL 5000\n0 ACT\n200 ACT\n300 DOWN 180 170\n360 DOWN 40 170\n390 UP\n500 ACT\n'
+  for (const [phase, pause] of [['paused', '1050 ACT\n'], ['auto_paused', '1050 WHEEL 0\n']]) {
+    const hold = move(1000, pause)
+    const [marked, inspected] = snapshots(start + hold + '3000 SHOW\n3100 DOWN 180 170\n3160 DOWN 40 170\n3190 UP\n3200 SHOW\n')
+    expect(marked.phase).toBe(phase)
+    expect(labels(marked)).toEqual(expect.arrayContaining(['MARK 1', 'END', 'RESUME']))
+    expect(inspected).toMatchObject({ phase, page: 'main' })
+    expect(labels(inspected)).toContain('SPD KM/H')
   }
 })

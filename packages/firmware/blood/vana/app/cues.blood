@@ -145,7 +145,7 @@ pub fn Cues.observe(mut cues: Cues, mut app: App, mut sound: vana.sound.Player, 
         alert: app.alert(),
     }
     let change = after.change(cues.before)
-    if ride.phase != .Recording {
+    if !(ride.phase is .Recording | .Paused | .AutoPaused) {
         cues.traffic = vana.radar.Warning.new()
     } else if cues.traffic.update(app.radar(), now_ms) is .Some(beep) {
         change = .Some(.Radar(beep))

@@ -1,12 +1,14 @@
 namespace sim
 
+priv enum CardSource { Image(str), Terrain(str) }
+
 priv struct Options {
     trace: str = "-",
     png: Option<str> = .None,
     frames: Option<str> = .None,
     save: Option<str> = .None,
     load: Option<str> = .None,
-    card: Option<str> = .None,
+    card: Option<CardSource> = .None,
     save_card: Option<str> = .None,
     internal: Option<str> = .None,
     save_internal: Option<str> = .None,
@@ -47,7 +49,10 @@ priv fn options() -> Options needs { std.sys.Env } fails { Bad } {
             "--frames" => opts.frames = .Some(path),
             "--save" => opts.save = .Some(path),
             "--load" => opts.load = .Some(path),
-            "--card" => opts.card = .Some(path),
+            "--card" if opts.card is .Some(.Terrain(_)) => fail Bad { reason: "choose --card or --terrain" },
+            "--terrain" if opts.card is .Some(.Image(_)) => fail Bad { reason: "choose --card or --terrain" },
+            "--card" => opts.card = .Some(.Image(path)),
+            "--terrain" => opts.card = .Some(.Terrain(path)),
             "--save-card" => opts.save_card = .Some(path),
             "--internal" => opts.internal = .Some(path),
             "--save-internal" => opts.save_internal = .Some(path),
@@ -62,6 +67,7 @@ priv fn options() -> Options needs { std.sys.Env } fails { Bad } {
         }
         i += 2
     }
+    if opts.card is .Some(.Terrain(_)) && !opts.ride { fail Bad { reason: "--terrain needs --ride" } }
     opts
 }
 
@@ -77,7 +83,7 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
     } else { std.sys.Fs.read_text(opts.trace)? }
     if opts.internal.is_some() && !opts.ride { fail Bad { reason: "--internal needs --ride" } }
     if opts.save_internal.is_some() && opts.internal.is_none() { fail Bad { reason: "--save-internal needs --internal" } }
-    if opts.save_card.is_some() && opts.card.is_none() { fail Bad { reason: "--save-card needs --card" } }
+    if opts.save_card.is_some() && opts.card.is_none() { fail Bad { reason: "--save-card needs --card or --terrain" } }
     if opts.load.is_some() && opts.card.is_some() { fail Bad { reason: "choose --load or --card" } }
     if opts.ride && opts.load.is_some() { fail Bad { reason: "--ride boots with empty RAM. Use --card for a persistent image" } }
     if opts.ride && opts.phone { fail Bad { reason: "use the phone profile for --phone" } }
@@ -109,11 +115,22 @@ priv fn run_images(opts: Options, text: str, capacity: u32, intent: vana.intent.
         if opts.settings is .Some(path) {
             if !Config.load(std.sys.Fs.read(path)?) { fail Bad { reason: "$path: expected 8192 settings bytes" } }
         }
-        if opts.card is .Some(path) {
-            let bytes = match path {
-                "@demo" => fixtures.card(),
-                "@training" => training_card(),
-                _ => std.sys.Fs.read(path)?,
+        if opts.card is .Some(source) {
+            let (path, bytes) = match source {
+                .Image(path) => (path.clone(), match path {
+                    "@demo" => fixtures.card(),
+                    "@training" => training_card(),
+                    _ => std.sys.Fs.read(path)?,
+                }),
+                .Terrain(path) => {
+                    let pack = std.sys.Fs.read_regular_bounded(path, MAX_TERRAIN_BYTES) catch {
+                        std.sys.IoError { kind: .Invalid, .. } => fail Bad {
+                            reason: "$path: --terrain needs a regular file up to $MAX_TERRAIN_BYTES bytes",
+                        },
+                        error => fail error,
+                    }
+                    (path.clone(), terrain_card(pack))
+                },
             }
             if bytes.len() < 1024 || !Image.load(bytes) {
                 fail Bad { reason: "$path: expected complete 512-byte sectors, up to 16 MiB" }
@@ -187,6 +204,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.eprintln("Replay device input with RX <hex>, RX LOSS, or NMEA <sentence>. For buttons use ACT, MOVE, or BACK.")
         std.sys.Stdio.eprintln("--frames DIR creates a new directory with 1.png, 2.png, ... in JSON snapshot order. --png saves just the final frame.")
         std.sys.Stdio.eprintln("Use --card @demo or --card input.img [--save-card output.img]. CARD RECORD arms eMMC. CARD RECOVER closes an interrupted ride.")
+        std.sys.Stdio.eprintln("--ride --terrain PACK adds a regional .terrain file to @demo instead of --card. Use --save-card to keep the image.")
         std.sys.Stdio.eprintln("--ride mounts the card and closes an interrupted ride at each boot. RAM fallback is lost on BOOT.")
         std.sys.Stdio.eprintln("Use --settings input.bin and --save-settings output.bin for the simulated 8 KiB flash. SETTINGS SAVE commits pending edits.")
         std.sys.Stdio.eprintln("--ride --internal @blank|image.bin adds a persistent 1 MiB fallback. --save-internal writes the full image.")

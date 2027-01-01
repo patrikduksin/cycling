@@ -1,0 +1,40 @@
+namespace sim
+
+priv const DEMO_SECTORS: u64 = 100
+priv const PACK_DATA: u64 = 8
+priv const MAX_TERRAIN_BYTES: u64 = 16777216 - (DEMO_SECTORS + PACK_DATA) * 512
+
+priv fn terrain_card(pack: [u8]) -> Vec<u8> {
+    let volume = PACK_DATA + (pack.len() + 511) / 512
+    let sectors = DEMO_SECTORS + volume
+    let image = Vec.filled<u8>(sectors * 512, 0)
+    let _ = std.slice.copy_bytes(mut image[..DEMO_SECTORS * 512], fixtures.card())
+    let digest = std.crypto.sha256(pack)
+    let crc = std.hash.crc32(pack)
+    for i in 0..2 {
+        let table = image.slice_mut(i * 512, (i + 1) * 512)
+        std.bytes.store_u16_le_slice(mut table, 18, 2)
+        std.bytes.store_u64_le_slice(mut table, 32, sectors)
+        let _ = std.slice.copy_bytes(mut table[96..103], b"TERRAIN")
+        std.bytes.store_u64_le_slice(mut table, 112, DEMO_SECTORS)
+        std.bytes.store_u64_le_slice(mut table, 120, volume)
+        let seal = std.hash.crc32(table[..508])
+        std.bytes.store_u32_le_slice(mut table, 508, seal)
+
+        // Rust publishes Writing at generation 1, then Ready at generation 2.
+        let at = (DEMO_SECTORS + i) * 512
+        let header = image.slice_mut(at, at + 512)
+        let _ = std.slice.copy_bytes(mut header[..12], b"CYCLING-PACK")
+        header[16] = 2
+        header[18] = (i + 1).to_u8()
+        std.bytes.store_u64_le_slice(mut header, 24, i + 1)
+        std.bytes.store_u64_le_slice(mut header, 32, pack.len())
+        std.bytes.store_u32_le_slice(mut header, 40, crc)
+        let _ = std.slice.copy_bytes(mut header[48..64], b"CHILE-TERRAIN-V1")
+        let _ = std.slice.copy_bytes(mut header[64..96], digest)
+        let seal = std.hash.crc32(header[..508])
+        std.bytes.store_u32_le_slice(mut header, 508, seal)
+    }
+    let _ = std.slice.copy_bytes(mut image[(DEMO_SECTORS + PACK_DATA) * 512..], pack)
+    image
+}

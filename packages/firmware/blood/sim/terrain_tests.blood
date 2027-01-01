@@ -1,0 +1,18 @@
+namespace sim
+
+test "a regional terrain card keeps the demo journal writable and the exact pack readable" {
+    provide { CardImage } {
+        let bytes = Vec.from_fn<u8>(603) { i => (i % 251).to_u8() }
+        assert Image.load(terrain_card(bytes))
+        assert vana.card.Log.open()?.rides() == 2
+        let assert .Some(pack) = vana.card.TerrainPack.open()?
+        let header = pack.header()
+        assert header.generation == 2 && header.stamp == 0
+        assert header.tag[..] == b"CHILE-TERRAIN-V1"
+        assert header.crc == std.hash.crc32(bytes) && header.digest == std.crypto.sha256(bytes)
+        assert pack.len() == bytes.len()
+        let read: [u8; 603] = [0; 603]
+        pack.read_exact(0, mut read)?
+        assert read[..] == bytes[..]
+    }
+}

@@ -67,8 +67,9 @@ idle USB volume, phone, BLE and Wi-Fi services. Holding physical Back for
 ten seconds restarts even during a transfer. Release, a one-second gap
 between held reports or UART loss breaks the hold.
 
-Use `cargo dev devices --check` for the manifest and `cargo dev screenshot .local/frame.png`
-for submitted pixels. Check orientation and switches physically. Borrowed buffers
+Use `cargo dev devices --check` for the manifest. For submitted pixels, run
+`cargo dev screenshot .local/frame.png --vana MOVE --settle-ms 500`.
+Repeat `--vana` to send events in order. Check orientation and switches physically. Borrowed buffers
 last one call. The adapter copies RGB565 bands to DMA memory and waits before
 reuse. Blood freezes the submitted frame until the next capture request.
 
@@ -142,6 +143,16 @@ At Home, `COURSE LOAD` opens `course.dat` (VCRS v2, up to 2,048 points).
 reload after changing today's file. Check `today` separately. Failed loads
 keep the preview. For RAM previews use `VANA COURSE DEMO` or `VANA WORKOUT VO2`.
 
+## Replace the terrain pack
+
+The same write guards apply to TERRAIN. Check an existing pack with
+`cargo dev files put terrain .local/chile.terrain --verify`. To replace it,
+pass `--tag CHILE-TERRAIN-V1` instead. Use a version 3 map. The volume
+container itself is version 2. A new upload hides the old map before
+overwriting its data. Run the same command with the same file and tag
+to resume. The host checks complete 256-sector runs and sends the remaining
+data in order. Only a complete CRC-checked pack becomes readable.
+
 ## Check GPS, map and climbs
 
 `GPS` reports UART bytes, loss, flags, accepted sentences, replay and motion
@@ -168,13 +179,14 @@ trail works without a pack. Lookahead pauses during volume and phone transfers.
 
 ## Check radios and time
 
-Start Wi-Fi, BLE and phone operations one at a time while awake. Wait for
-status after each request. ANT+ runs through the companion UART.
+Start Wi-Fi and BLE operations one at a time while awake. A connected
+strap can coexist with a station that has an address. Stop both for phone
+sync. ANT+ runs through the companion UART.
 
 | Commands | What to check |
 | --- | --- |
 | `WIFI SCAN`, `WIFI STATUS`, `WIFI CANCEL` | Anonymous scan counts and station state. |
-| `WIFI CONNECT`, `WIFI DISCONNECT` | Connect with saved settings. Wait for an address before time sync. Disconnect before using Bluetooth. |
+| `WIFI CONNECT`, `WIFI DISCONNECT` | Connect with saved settings. Wait for an address before time sync or BLE sensor discovery. |
 | `WIFI JOIN WPA2 <ssid_hex> <password_hex>` | Use temporary UTF-8 credentials with `WPA2` or `WPA3`. Keep even hex values out of shell history and shared logs. |
 | `TIME SYNC`, `TIME STATUS`, `TIME CANCEL` | SNTP uses `time.cloudflare.com` on UDP 123. Check `result=synced`, source, stratum and round trip. Link loss cancels the request. |
 | `TIME`, `TIME SET <unix_seconds>` | Read UTC or set a date in 2026 through 2099. GNSS defers to a successful SNTP sample for six hours. |

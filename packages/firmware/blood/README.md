@@ -90,6 +90,7 @@ last column after the trace path.
 | Power meter zero and companion packets | [zero](scenarios/zero.trace), [companion](scenarios/companion.trace) | Bench |
 | BLE heart rate and speed/cadence reconnect | [sensor](scenarios/sensor.trace) | Bench |
 | Wi-Fi association and network clock replies | [wifi](scenarios/wifi.trace), [time](scenarios/time.trace) | Bench |
+| ANT+ power through Wi-Fi and BLE outages | [coexistence](scenarios/coexistence.trace) | Bench |
 | Wake input and sound | [standby](scenarios/standby.trace), [sounds](scenarios/sounds.trace) | Bench |
 | Lap distance and return to the start | [laps](scenarios/laps.trace), [loop](scenarios/loop.trace) | Bench |
 | Climb detection, alerts and route cues | [climb](scenarios/climb.trace), [alerts](scenarios/alerts.trace), [guidance](scenarios/guidance.trace) | Bench |
@@ -187,7 +188,7 @@ when CPUs 0 through 3 are available.
 
 | Add to `check` | Coverage |
 | --- | --- |
-| `--reference` | Compare Rust and Blood samples, FIT bytes, laps, climbs, terrain, settings, ANT+ cadence wraps and kept files. |
+| `--reference` | Compare samples, FIT, laps, climbs, terrain, settings, ANT+ cadence and kept files. The [Rust volume client](../../dev/src/device/volumes/blood.rs) drives FILES and resumes an interrupted map upload over binary stdio. |
 | `--companion` | Run the Rust phone client against simulated RAM and card journals, including recent rides. Fetches the pinned Exact SDK. |
 | `--export=DIR` | Compare simulated recent rides against a private export with `ride-slots.bin`, `fit.json` and the reference FIT files. |
 | `--stress` | Run `blood test --release --guard`, ASan, UBSan, C adapter tests and [1,000 generated rides](tools/verify-rides.py) against Rust. |

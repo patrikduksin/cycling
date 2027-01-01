@@ -38,7 +38,9 @@ Run checks in the flake dev shell
   model, the UI or the deployed stack. Run Alchemy directly with `bun alchemy`.
 
 - For the Blood experiment, run `packages/firmware/blood/check --reference`.
-  Add `--companion` for phone sync and `--firmware` for both images and stack checks.
+  Add `--companion` for phone sync and `--firmware` for dev and release stack
+  checks on the bench, ride and BLE sensor images. Use `--stress` for guards,
+  sanitizer runs and generated rides.
   Use the [simulator](packages/firmware/blood/README.md) for parallel work.
   Model new protocols with Blood's `verify` package. `cargo ci` runs the host
   check with `--reference` for Blood and comparison changes and full test runs.

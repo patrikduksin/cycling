@@ -85,6 +85,9 @@ fn jobs(tests: &affected::Tests) -> Vec<Job> {
             path.starts_with("packages/firmware/blood/")
                 || path == "packages/dev/simulator/tests/blood.rs"
                 || path.starts_with("packages/dev/simulator/tests/blood/")
+                || path == "packages/dev/src/device/transfer.rs"
+                || path == "packages/dev/src/device/volumes.rs"
+                || path == "packages/dev/src/device/volumes/blood.rs"
                 || path == "packages/firmware/vana/web/src/index.html"
         }),
     };

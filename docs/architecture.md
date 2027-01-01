@@ -37,6 +37,25 @@ Its entry point chooses the application, allocates resources and starts tasks.
 Keep application scheduling and policy with the application or shell that owns
 them; startup should make the assembly visible.
 
+## Native Blood experiment
+
+The [C606 loop](../packages/firmware/blood/c606/main.blood) and
+[simulator](../packages/firmware/blood/sim/machine.blood) bind the same
+Blood services to different devices. Keep ride policy, radio sessions,
+display composition and media formats in `blood/vana`. Blood owns the
+order of each pass. SDK callbacks copy bounded reports into queues. Only
+the main task calls Blood. The C adapter owns the SDK handles and DMA buffers.
+
+A ride keeps its chosen journal until it ends. An interrupted append
+requires recovery before further writes. One USB session owns the volume
+writer and suspends the map reader while sectors can change. Phone sync
+reads a closed journal. The [device guide](../packages/firmware/blood/DEVICE.md)
+lists which builds can write each medium.
+
+Use Blood's `verify` package for bounded protocol models. The
+[host checks](../packages/firmware/blood/check) run them alongside replay
+tests and compare the formats and transitions with the Rust implementation.
+
 ## One web application
 
 The [root stack](../alchemy.run.ts) serves one Effect UI application on cycling.computer.

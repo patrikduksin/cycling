@@ -177,7 +177,7 @@ The [verify skill](../.agents/skills/verify/SKILL.md) says when to run
     `cargo fmt --all --check`.
   - `blood` runs the [host check](../packages/firmware/blood/README.md)
     with `--reference` when every Rust test runs or the diff touches the
-    Blood tree, its Rust comparisons or the phone page. The simulator
+    Blood tree, its Rust comparisons, the volume client or the phone page. The simulator
     comparisons are marked ignored in ordinary Rust runs. This job builds
     the simulator and runs them explicitly. No C606 or cross-build is needed.
   - `trouble-host`, only when every test runs: the vendored BLE host's tests with

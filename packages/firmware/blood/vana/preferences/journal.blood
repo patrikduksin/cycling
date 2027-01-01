@@ -12,6 +12,7 @@ pub service Reader {
 @derive(Copy, Eq)
 priv enum Sector {
     Blank, Torn, Other,
+    Prefix(u32, u32),
     Pending(u32, u32),
     Committed(u32, u32, Status),
 }
@@ -64,15 +65,21 @@ priv fn sector(base: u32, mut b: [u8]) -> Sector needs { Reader } fails { Error 
     let header = magic == MAGIC && format == FORMAT
     if commit != COMMIT {
         if (commit & COMMIT) != COMMIT { return .Other }
-        if header && length == 298 && checksum(b, 322) == seal {
-            if decode(b[24..322]).status != .Current { return .Other }
-            return .Pending(seq, seal)
+        if header && length == 298 {
+            if checksum(b, 322) == seal {
+                if decode(b[24..322]).status != .Current { return .Other }
+                return .Pending(seq, seal)
+            }
+            // A body cut before the app leaves its length and all later bytes erased.
+            // Bind the scan to the actual prefix, since the stored CRC cannot verify it.
+            if commit == 0xffffffff && shell_header(b[24..322]) && erased(b[24 + 201..]) {
+                return .Prefix(seq, std.hash.crc32(b[..322]))
+            }
+            return .Other
         }
-        // A first save cut in page one can only have cleared target bits.
-        if header && seq == 1 { return .Torn }
+        // A partial first header may stay beside a blank sector, but cannot be erased.
         if (magic & MAGIC) != MAGIC || (format & FORMAT) != FORMAT || (seq & 1) == 0
-            || erased(b[0..12]) || !erased(b[256..512]) || !erased_tail(base)? { return .Other }
-        if whole(base, mut b, length, seal)? { return .Other }
+            || !erased(b[12..]) || !erased_tail(base)? { return .Other }
         return .Torn
     }
     if !header || !whole(base, mut b, length, seal)? { return .Other }
@@ -95,7 +102,7 @@ priv fn selected(s: Sector, b: [u8]) -> Settings {
         .Committed(_, _, .Foreign) => .{ status: .Foreign },
         .Committed(_, _, _) => decode(b[24..322]),
         .Blank => .{},
-        .Torn | .Pending(1, _) => .{ status: .Interrupted },
+        .Torn | .Prefix(1, _) | .Pending(1, _) => .{ status: .Interrupted },
         _ => .{ status: .Foreign },
     }
 }

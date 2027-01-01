@@ -34,11 +34,15 @@ priv fn text_field(field: [u8]) -> bool {
     (try std.bytes.validate_utf8(bytes)).is_ok() && std.slice.all(bytes, { b => b != 0 })
 }
 
-priv fn envelope(p: [u8]) -> bool {
-    if p.len() != 298 || p[0..7] != b"cycling" || p[7] != 10 || p[14] != 0 { return false }
+priv fn shell_header(p: [u8]) -> bool {
+    if p[0..7] != b"cycling" || p[7] != 10 || p[14] != 0 { return false }
     let zone = std.bytes.load_i16_le(p, 12)
-    if p[8] < 5 || p[8] > 100 || std.bytes.load_u16_le(p, 9) > 3600
-        || p[11] < 5 || p[11] > 100 || zone < -720 || zone > 840 || zone % 30 != 0 { return false }
+    p[8] >= 5 && p[8] <= 100 && std.bytes.load_u16_le(p, 9) <= 3600
+        && p[11] >= 5 && p[11] <= 100 && zone >= -720 && zone <= 840 && zone % 30 == 0
+}
+
+priv fn envelope(p: [u8]) -> bool {
+    if p.len() != 298 || !shell_header(p) { return false }
     if p[15] == 0 {
         if !zero(p[16..113]) { return false }
     } else if p[15] > 2 || p[16] == 0 || p[49] < 8

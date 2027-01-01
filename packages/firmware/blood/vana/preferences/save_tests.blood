@@ -220,8 +220,59 @@ test "a cut first save stays in place and the blank sector starts at two" {
                 Reader.read(base, mut page)?
                 assert page[0] == 'C' && page[20] != 0x54
                 assert load().day
-                if !partial { assert j.save(.{ sounds: .Some(false) }) == .Saved }
+                // A lone 'C' cannot establish a version for erasure.
+                let expected = if partial { Save.Refused } else { Save.Saved }
+                assert j.save(.{ sounds: .Some(false) }) == expected
             }
+        }
+    }
+}
+
+test "a torn body with unrelated bytes or a stale sequence cannot reach the writer" {
+    for base in [0u32, 4096] {
+        for at in [0u32, 4, 8, 12, 20, 24, 31, 42, 161, 190, 225, 226, 321, 322, 4095] {
+            provide { Nor } {
+                Probe.seed(4096 - base, 1, populated())
+                let j = Journal.new()
+                assert j.open().day
+                Probe.interrupt(3, .Torn)
+                assert save_theme(mut j) == .Uncertain
+                Probe.damage(base + at, 1)
+                let next = Journal.new()
+                assert next.open().day
+                assert save_theme(mut next) == .Refused && Probe.writes() == 3
+            }
+        }
+    }
+}
+
+test "a changed prefix after open blocks reuse even if the display fields still decode" {
+    provide { Nor } {
+        let j = Journal.new()
+        assert j.open().status == .Empty
+        Probe.interrupt(2, .Torn)
+        assert j.save(.{ brightness: .Some(70) }) == .Uncertain
+        let next = Journal.new()
+        assert next.open().status == .Interrupted
+        assert next.save(.{ day: .Some(true) }) == .Saved
+        Probe.damage(32, 1)
+        assert save_theme(mut next) == .Refused && Probe.writes() == 5
+    }
+}
+
+test "a whole foreign body with an erased suffix is not an interrupted save" {
+    for seq in [1u32, 2] {
+        provide { Nor } {
+            let p = populated()
+            std.slice.fill(mut p[138..], 255)
+            Probe.seed(0, seq, p)
+            // Erase the commit but keep the checksum over the entire foreign payload.
+            let word: [u8; 4] = [0x54, 0x4d, 0x4f, 0x43]
+            for i in 0..4 { Probe.damage(20 + i.to_u32(), ~word[i]) }
+            Probe.seed(4096, 3 - seq, populated())
+            let j = Journal.new()
+            assert j.open().day
+            assert save_theme(mut j) == .Refused && Probe.writes() == 0
         }
     }
 }

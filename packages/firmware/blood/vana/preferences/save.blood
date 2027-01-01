@@ -51,10 +51,12 @@ priv fn plan(a: Sector, b: Sector) -> Option<Plan> {
     let replace = if second { a } else { b }
     match (keep, replace) {
         (.Blank, .Blank) => .Some(.{ target: 0, sequence: 1, keep, replace }),
-        (.Torn, .Blank) | (.Pending(1, _), .Blank) => .Some(.{ target, sequence: 2, keep, replace }),
+        (.Torn, .Blank) | (.Prefix(1, _), .Blank) | (.Pending(1, _), .Blank) =>
+            .Some(.{ target, sequence: 2, keep, replace }),
         (.Committed(seq, _, .Current), _) => {
             let after = match replace {
                 .Blank => seq,
+                .Prefix(other, _) if other == seq.wrapping_add(1) || (other == 1 && seq == 2) => seq,
                 .Committed(other, _, .Current) | .Pending(other, _) if newer(seq, other) => seq,
                 // A cut commit may have read whole on a previous boot.
                 // Its successor must still outrank the retained record.
@@ -144,18 +146,30 @@ priv fn matches(base: u32, want: Sector, mut page: [u8]) -> bool needs { Reader 
     erased(page[322..]) && erased_tail(base)?
 }
 
+// Only the display fields can change before the app. The remaining shell
+// bytes must be an exact prefix of the source followed by erased flash.
+priv fn shell_prefix(partial: [u8], source: [u8]) -> bool {
+    let n = std.bytes.common_prefix_len(partial[12..201], source[12..201])
+    erased(partial[12 + n..201])
+}
+
 pub fn Journal.save(mut j: Journal, changes: Changes) -> Save needs { Reader, Writer } {
     if j.state is .Uncertain { return .Uncertain }
     let .Open(a, b) = j.state else { return .Refused }
     let .Some(p) = plan(a, b) else { return .Refused }
     let original: [u8; 512] = [0; 512]
-    let .Ok(target) = try matches(p.target, p.replace, mut original) else { return .ReadError }
+    let page: [u8; 512] = [255; 512]
+    let .Ok(target) = try matches(p.target, p.replace, mut page) else { return .ReadError }
     let .Ok(source) = try matches(4096 - p.target, p.keep, mut original) else { return .ReadError }
     if !target || !source { return .Refused }
-    let page: [u8; 512] = [255; 512]
     if p.keep is .Committed(_, _, _) {
+        if p.replace is .Prefix(_, _) && !shell_prefix(page[24..322], original[24..322]) { return .Refused }
+        std.slice.fill(mut page, 255)
         let _ = std.slice.copy_bytes(mut page[24..322], original[24..322])
-    } else { initialize(mut page[24..322]) }
+    } else {
+        initialize(mut page[24..322])
+        if p.keep is .Prefix(_, _) && !shell_prefix(original[24..322], page[24..322]) { return .Refused }
+    }
     if !patch(mut page[24..322], changes) { return .Invalid }
     // Even an identical payload must supersede a newer, marginal commit.
     if p.keep is .Committed(seq, _, _) && p.sequence == seq.wrapping_add(1)

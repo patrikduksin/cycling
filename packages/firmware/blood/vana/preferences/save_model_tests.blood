@@ -10,7 +10,7 @@ priv struct Trial {
 }
 
 @derive(Copy, Eq)
-priv enum Mutation { None, LoseField, Retry }
+priv enum Mutation { None, LoseField, Retry, BlockRotation }
 
 @derive(Copy)
 priv struct Protocol { mutation: Mutation = .None }
@@ -91,17 +91,26 @@ priv fn survives(source: Option<u32>, cut: Cut, mutation: Mutation) -> bool
         _ => false,
     }
     let page: [u8; 512] = [0; 512]
-    let reboot = load()
+    let next = Journal.new()
+    let reboot = next.open()
     if source is .Some(base) {
         Reader.read(base, mut page)?
         if page != before { return false }
-        if !committed { return reboot == old }
-        Reader.read(target, mut page)?
-        before[24 + 202 + 16 + 11] = 0
-        return page[24..322] == before[24..322] && reboot.status == .Current && !reboot.day
+        if committed {
+            Reader.read(target, mut page)?
+            before[24 + 202 + 16 + 11] = 0
+            if page[24..322] != before[24..322] || reboot.status != .Current || reboot.day { return false }
+        } else if reboot != old { return false }
+    } else if committed {
+        if reboot != (Settings { status: .Current, day: true }) { return false }
+    } else if reboot.status != .Empty && reboot.status != .Interrupted { return false }
+
+    // The second save must be able to reuse a torn first sector.
+    if next.save(.{ brightness: .Some(60) }) != .Saved || load().brightness != 60 { return false }
+    if mutation == .BlockRotation && source.is_none() && cut.fault == .Torn && cut.at == last - 1 {
+        Probe.damage(target + 4095, 1)
     }
-    if committed { return reboot == Settings { status: .Current, day: true } }
-    reboot.status == .Empty || reboot.status == .Interrupted
+    next.save(.{ brightness: .Some(70) }) == .Saved && load().brightness == 70
 }
 
 test "every save interruption on blank or alternating NOR recovers only old or durable data" {
@@ -110,12 +119,13 @@ test "every save interruption on blank or alternating NOR recovers only old or d
     assert graph.space.is_exhausted() && graph.space.states_len() == 67
 }
 
-test "the save model catches a lost lap setting and a retry after an uncertain result" {
-    for mutation in [Mutation.LoseField, .Retry] {
+test "the save model catches a lost lap setting, uncertain retry and blocked rotation" {
+    for mutation in [Mutation.LoseField, .Retry, .BlockRotation] {
         let model = Protocol { mutation }
         let graph = verify.spec<Protocol, Trial, Cut>(model).try_explore(.{ deadlock: false })
         let assert .Violated { witness: .Trace { steps, .. }, .. } = graph.verdict
         assert steps.len() == 1
         assert (steps[0].fault == .Clean) == (mutation == .LoseField)
+        if mutation == .BlockRotation { assert steps[0] == Cut { at: 2, fault: .Torn } }
     }
 }

@@ -130,11 +130,20 @@ test "Cut.Erase and Cut.Body preserve the committed sector across reboot" {
         assert Config.fired()
         let torn = Config.dump()
         assert torn[4096] == 'C' && all_erased(torn[4096 + 162..4096 + 324])
+        assert after_erase.open().status == .ReadError
+        assert after_erase.save(.{ brightness: .Some(55) }) == .Uncertain
+        assert Config.dump() == torn
 
         let after_body = vana.preferences.Journal.new()
         let still_old = after_body.open()
         assert still_old.status == .Current && still_old.day && still_old.brightness == 80
         assert Config.fired()
+        assert after_body.save(.{ brightness: .Some(55) }) == .Saved
+        assert std.bytes.load_u32_le(Config.dump(), 4096 + 8) == 2
+        assert after_body.save(.{ day: .Some(false) }) == .Saved
+        assert std.bytes.load_u32_le(Config.dump(), 8) == 3
+        let latest = vana.preferences.load()
+        assert latest.status == .Current && !latest.day && latest.brightness == 55
     }
 }
 
@@ -213,6 +222,14 @@ test "Cut.Body on blank flash reports Interrupted on reboot and recovers on next
         assert rebooted.save(.{ day: .Some(true) }) == .Saved
         let loaded = vana.preferences.load()
         assert loaded.status == .Current && loaded.day
+        let next = vana.preferences.Journal.new()
+        assert next.open() == loaded
+        assert next.save(.{ brightness: .Some(60) }) == .Saved
+        assert std.bytes.load_u32_le(Config.dump(), 8) == 3
+        assert next.save(.{ brightness: .Some(70) }) == .Saved
+        assert std.bytes.load_u32_le(Config.dump(), 4096 + 8) == 4
+        let latest = vana.preferences.load()
+        assert latest.status == .Current && latest.day && latest.brightness == 70
     }
 }
 

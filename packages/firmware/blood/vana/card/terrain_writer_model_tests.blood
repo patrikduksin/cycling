@@ -1,0 +1,194 @@
+namespace vana.card
+
+@derive(Copy, Eq, Hash)
+priv enum StreamPhase { Old, Writing(Option<u64>), Ready, Superseded }
+
+@derive(Eq, Hash)
+priv struct StreamState {
+    priv phase: StreamPhase,
+    priv headers: [[u8; 512]; 2],
+    priv data: [[u8; 512]; 2],
+}
+
+priv fn snapshot_pack(phase: StreamPhase) -> StreamState needs { PackDiskCtl } {
+    let start = WRITER_START + PACK_DATA
+    StreamState {
+        phase,
+        headers: [PackDiskCtl.raw_read(WRITER_START), PackDiskCtl.raw_read(WRITER_START + 1)],
+        data: [PackDiskCtl.raw_read(start), PackDiskCtl.raw_read(start + 1)],
+    }
+}
+
+priv fn restore_pack(s: StreamState) -> PackDiskState {
+    let disk = pack_disk()
+    for i in 0..2 {
+        disk.sectors[WRITER_START.to_u64() + i] = s.headers[i]
+        disk.sectors[(WRITER_START + PACK_DATA).to_u64() + i] = s.data[i]
+    }
+    disk
+}
+
+@derive(Copy, Eq, Show)
+priv enum StreamAction {
+    Begin, CutBeginTorn, BeginLostAck,
+    WriteNext, CutWriteTorn, WriteLostAck,
+    Commit, CutCommitTorn, CommitLostAck,
+    RebootResumeVerify, StaleAttempt,
+}
+
+@derive(Copy)
+priv struct StreamModel { priv mutate_skip_begin: bool = false }
+
+priv fn resume_prefix(data: [u8], limit: u64) -> TerrainWriter needs { Blocks } {
+    let assert .Ok(w) = try TerrainWriter.resume()
+    for i in 0..limit {
+        let assert .Ok(v) = try w.verify(i, 1, run_crc(data, i, 1))
+        if !v.advanced { break }
+        assert w.cursor() == i + 1
+    }
+    w
+}
+
+priv fn stream_step(phase: StreamPhase, action: StreamAction) -> StreamPhase
+    needs { Blocks, Write, PackDiskCtl } {
+    let data = make_payload(820, 53)
+    let spec = spec_for(data, b"MOD-B", 2)
+    if phase == .Old {
+        if action == .WriteNext {
+            // Mutant overwrites the first sector while the old Ready header is current.
+            PackDiskCtl.raw_write(WRITER_START + PACK_DATA, padded_run(data, 0, 1))
+            return .Old
+        }
+        if action == .CutBeginTorn {
+            PackDiskCtl.interrupt(0, .Torn)
+            let assert .Err(.Io) = try TerrainWriter.begin(spec)
+            return .Old
+        }
+        let assert .Ok(w) = try TerrainWriter.begin(spec)
+        assert w.header().generation == 3
+        return if action == .BeginLostAck { .Writing(.None) } else { .Writing(.Some(0)) }
+    }
+    if action == .RebootResumeVerify {
+        let w = resume_prefix(data, 2)
+        return .Writing(.Some(w.cursor()))
+    }
+    let assert .Writing(.Some(at)) = phase
+    let w = resume_prefix(data, at)
+    assert w.cursor() == at
+    if action == .StaleAttempt {
+        let assert .Ok(_) = try TerrainWriter.begin(spec)
+        let before = PackDiskCtl.writes()
+        if at < 2 {
+            let assert .Err(.Stale) = try w.write_chunk(at, padded_run(data, at, 1))
+        } else {
+            let assert .Err(.Stale) = try w.commit()
+        }
+        assert !w.is_open() && PackDiskCtl.writes() == before
+        return .Superseded
+    }
+    if at < 2 {
+        let chunk = padded_run(data, at, 1)
+        if action == .CutWriteTorn {
+            PackDiskCtl.interrupt(0, .Torn)
+            let assert .Err(.Io) = try w.write_chunk(at, chunk)
+            assert !w.is_open()
+            return .Writing(.None)
+        }
+        let assert .Ok(_) = try w.write_chunk(at, chunk)
+        assert w.cursor() == at + 1
+        return if action == .WriteLostAck { .Writing(.None) } else { .Writing(.Some(at + 1)) }
+    }
+    if action == .CutCommitTorn {
+        PackDiskCtl.interrupt(0, .Torn)
+        let assert .Err(.Io) = try w.commit()
+        assert !w.is_open()
+        return .Writing(.None)
+    }
+    if action == .CommitLostAck {
+        PackDiskCtl.interrupt(0, .LostReply)
+        let assert .Err(.Io) = try w.commit()
+        assert !w.is_open()
+        return .Ready
+    }
+    let assert .Ok(ready) = try w.commit()
+    assert ready.generation == 4 && ready.state == .Ready
+    .Ready
+}
+
+impl verify.Named<StreamAction> for StreamModel {
+    fn action_name(_m: Self, a: StreamAction) -> str { "$a" }
+}
+
+impl verify.Model<StreamState, StreamAction> for StreamModel {
+    fn init(_m: Self, mut out: Vec<StreamState>) {
+        let old = make_payload(700, 41)
+        provide { PackMem(pack_disk()) } {
+            let _ = install_pack(old, spec_for(old, b"MOD-A", 1))
+            out.push(snapshot_pack(.Old))
+        }
+    }
+
+    fn actions(m: Self, s: StreamState, mut out: Vec<StreamAction>) {
+        match s.phase {
+            .Old => {
+                out.push(.Begin)
+                out.push(.CutBeginTorn)
+                out.push(.BeginLostAck)
+                if m.mutate_skip_begin { out.push(.WriteNext) }
+            },
+            .Writing(cursor) => {
+                out.push(.RebootResumeVerify)
+                let .Some(at) = cursor else { return }
+                out.push(.StaleAttempt)
+                if at < 2 {
+                    out.push(.WriteNext)
+                    out.push(.CutWriteTorn)
+                    out.push(.WriteLostAck)
+                } else {
+                    out.push(.Commit)
+                    out.push(.CutCommitTorn)
+                    out.push(.CommitLostAck)
+                }
+            },
+            .Ready | .Superseded => {},
+        }
+    }
+
+    fn step(_m: Self, s: StreamState, action: StreamAction) -> Option<StreamState> {
+        provide { PackMem(restore_pack(s)) } {
+            .Some(snapshot_pack(stream_step(s.phase, action)))
+        }
+    }
+
+    fn check(_m: Self, s: StreamState, mut broken: Vec<verify.FailureId>) {
+        provide { PackMem(restore_pack(s)) } {
+            let opened = try TerrainPack.open()
+            let status = try TerrainPack.status()
+            let valid = match s.phase {
+                .Old | .Ready => {
+                    let old = s.phase == .Old
+                    let expected = if old { make_payload(700, 41) } else { make_payload(820, 53) }
+                    opened is .Ok(.Some(pack)) && pack.header().generation == (if old { 2 } else { 4 })
+                        && read_whole_pack(pack) == expected
+                },
+                .Writing(_) | .Superseded => {
+                    let generation: u64 = if s.phase == .Superseded { 4 } else { 3 }
+                    opened is .Ok(.None) && status is .Ok(info) && info.header is .Some(h)
+                        && h.state == .Writing && h.generation == generation
+                },
+            }
+            if !valid { broken.push(verify.FailureId.invariant("terrain", .Custom("unsafe replacement"))) }
+        }
+    }
+}
+
+test "production streaming writer model proves crash-safe replacement and mutant violates it" {
+    let graph = verify.spec<StreamModel, StreamState, StreamAction>(StreamModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 20
+
+    let mutant = StreamModel { mutate_skip_begin: true }
+    let bad = verify.spec<StreamModel, StreamState, StreamAction>(mutant).try_explore(.{})
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = bad.verdict
+    assert id.op == "terrain" && steps.len() == 1 && steps[0] == .WriteNext
+}

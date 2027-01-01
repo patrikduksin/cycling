@@ -70,52 +70,97 @@ priv fn check_chains(mut j: StoreJob, k: u32) fails { Error } {
     }
 }
 
-priv fn allocate_trace(mut j: StoreJob, start: u32) fails { Error } {
-    if start == 0 {
-        if j.highest == 999999 { fail .Range }
-        if j.free is .Some(slot) {
-            j.slot = slot
+priv fn trace_name(sequence: u32, boot: u32) -> [u8; 40] {
+    let name = "traces/"
+    std.text.push_u64_pad_start(mut name, sequence.to_u64(), 6, std.text.Char('0'))
+    name.push("-")
+    std.text.push_hex_u64(mut name, boot.to_u64(), 8)
+    name.push(".trace")
+    let out: [u8; 40] = [0; 40]
+    let _ = std.slice.copy_bytes(mut out, name)
+    out
+}
+
+priv fn allocate_trace(mut j: StoreJob, start: u32, commit: Commit) fails { Error } {
+    if start == 0 && j.evict.is_none() {
+        if commit is .Link(_) {
+            if j.scan.generation == std.u64.MAX { fail .Range }
+            j.chunks.clear()
         } else {
-            let .Some(old) = j.oldest else { fail .Range }
-            j.slot = old.slot
+            if j.mode is .Resume(_) {
+                let assert .Resume(reader) = std.mem.replace(mut j.mode, .Session)
+                return reopen_trace(mut j, reader.view_of()[0])?
+            }
+            if j.highest == 999999 { fail .Range }
+            if j.free is .Some(slot) {
+                j.slot = slot
+            } else {
+                let .Some(old) = j.oldest else { fail .Range }
+                j.slot = old.slot
+            }
+            j.name = trace_name(j.highest + 1, j.boot)
         }
-        let name = "traces/"
-        std.text.push_u64_pad_start(mut name, j.highest.to_u64() + 1, 6, std.text.Char('0'))
-        name.push("-")
-        std.text.push_hex_u64(mut name, j.boot.to_u64(), 8)
-        name.push(".trace")
-        let _ = std.slice.copy_bytes(mut j.name, name)
     }
     let limit = std.num.min(start + 128, j.scan.chunks)
     for i in start.to_u64()..limit.to_u64() {
         let chunk = (j.cursor + i.to_u32()) % j.scan.chunks
         let at = DIRECTORY.to_u64() * 512 + chunk.to_u64() * 4
-        if std.bytes.load_u32_le(j.body, at) != 0 { continue }
+        let owner = std.bytes.load_u16_le(j.body, at) & 127
+        if owner != 0 && j.evict != .Some(owner.to_u64() - 1) { continue }
         j.chunks.push(chunk.to_u16())
         if j.chunks.len().to_u32() * j.scan.chunk_sectors >= j.records {
             j.cursor = (chunk + 1) % j.scan.chunks
-            j.phase = .Tail(j.records)
+            j.phase = .Tail(if j.mode is .Capture(_) { j.records } else { 0 }, commit)
             return
         }
     }
-    // Never use the victim's chunks before the replacement is visible.
-    if limit == j.scan.chunks { fail .Range }
-    j.phase = .Allocate(limit)
+    if limit < j.scan.chunks { j.phase = .Allocate(limit, commit); return }
+    // A frozen manual capture must fit in free space. A live session may
+    // reclaim an old trace, but must unlink it before touching its data.
+    if j.mode is .Capture(_) || j.evict.is_some() { fail .Range }
+    if commit is .Link(_) {
+        j.oldest = .None
+        for slot in 0..STORE_CAPACITY.to_u64() {
+            if slot == j.slot { continue }
+            let at = slot * 64
+            if store_entry(j.body[at..at + 64])? is .Some(entry) { inspect_trace(mut j, slot, entry) }
+        }
+    }
+    let .Some(old) = j.oldest else { fail .Range }
+    j.evict = .Some(old.slot)
+    j.phase = .Allocate(0, commit)
 }
 
-priv fn edit_store_body(mut j: StoreJob, k: u32) {
+priv fn edit_store_body(mut j: StoreJob, k: u32, commit: Commit) {
     let start = k.to_u64() * 512
     let b = j.body.items.slice_mut(start, start + 512)
-    if k.to_u64() == j.slot / 8 {
-        let at = (j.slot % 8) * 64
-        let _ = std.slice.copy_bytes(mut b[at..at + 40], j.name)
-        std.bytes.store_u32_le_slice(mut b, at + 40, j.file)
+    let remove: Option<u64> = if commit is .Publish { .Some(j.slot) } else { j.evict }
+    if remove is .Some(slot) {
+        if k.to_u64() == slot / 8 {
+            let at = (slot % 8) * 64
+            std.slice.fill(mut b[at..at + 64], 0)
+            if commit is .Publish {
+                let _ = std.slice.copy_bytes(mut b[at..at + 40], j.name)
+                std.bytes.store_u32_le_slice(mut b, at + 40, j.file)
+            }
+        }
+        if k >= DIRECTORY {
+            for i in 0..128 {
+                if std.bytes.load_u16_le(b, i * 4) & 127 == slot.to_u16() + 1 {
+                    std.bytes.store_u32_le_slice(mut b, i * 4, 0)
+                }
+            }
+        }
     }
-    if k >= DIRECTORY {
+    if k >= DIRECTORY && !(commit is .Reserve) {
         let owner = j.slot.to_u16() + 1
-        for i in 0..128 {
-            if std.bytes.load_u16_le(b, i * 4) & 127 == owner {
-                std.bytes.store_u32_le_slice(mut b, i * 4, 0)
+        let position: u32 = 0
+        if commit is .Link(last) {
+            position = last.position + 1
+            if last.used < j.scan.chunk_sectors && last.chunk / 128 == k - DIRECTORY {
+                let at = (last.chunk % 128).to_u64() * 4
+                std.bytes.store_u16_le_slice(mut b, at, owner | (last.used.to_u16() << 7))
+                std.bytes.store_u16_le_slice(mut b, at + 2, last.position.to_u16() | 0x8000)
             }
         }
         for pos in 0..j.chunks.len() {
@@ -123,7 +168,7 @@ priv fn edit_store_body(mut j: StoreJob, k: u32) {
             if chunk / 128 != k - DIRECTORY { continue }
             let at = (chunk % 128).to_u64() * 4
             std.bytes.store_u16_le_slice(mut b, at, owner)
-            std.bytes.store_u16_le_slice(mut b, at + 2, pos.to_u16())
+            std.bytes.store_u16_le_slice(mut b, at + 2, position.to_u16() + pos.to_u16())
         }
     }
     j.scan.crcs[k.to_u64()] = std.hash.crc32(b)

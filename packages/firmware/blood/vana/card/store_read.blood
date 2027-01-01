@@ -59,6 +59,13 @@ pub fn StoreReader.open(s: StoreScan, name: [u8], first: u32, cached: Option<Sto
 
 pub fn StoreReader.next_record(r: StoreReader) -> u32 { r.record }
 
+priv fn store_record(b: [u8], store: u64, file: u32, record: u32) -> bool {
+    let n = std.bytes.load_u16_le(b, 20).to_u64()
+    b[..4] == b"CSRD" && std.bytes.load_u64_le(b, 4) == store
+        && std.bytes.load_u32_le(b, 12) == file && std.bytes.load_u32_le(b, 16) == record
+        && n > 0 && n <= STORE_PAYLOAD.to_u64() && sealed(b)
+}
+
 /// At most one sector per step, including directory and chunk table lookups.
 pub fn StoreReader.step(mut r: StoreReader, s: StoreScan, mut out: [u8])
     -> StoreNext needs { Blocks } fails { Error } {
@@ -124,9 +131,7 @@ pub fn StoreReader.step(mut r: StoreReader, s: StoreScan, mut out: [u8])
             }
             Blocks.read(chunk.sector + (chunk.probe - chunk.first), mut b)?
             let n = std.bytes.load_u16_le(b, 20).to_u64()
-            let valid = b[..4] == b"CSRD" && std.bytes.load_u64_le(b, 4) == r.store
-                && std.bytes.load_u32_le(b, 12) == file.id && std.bytes.load_u32_le(b, 16) == chunk.probe
-                && n > 0 && n <= STORE_PAYLOAD.to_u64() && sealed(b)
+            let valid = store_record(b, r.store, file.id, chunk.probe)
             if valid && chunk.probe == r.record {
                 if n > out.len() { fail .Range }
                 let _ = std.slice.copy_bytes(mut out, b[22..22 + n])

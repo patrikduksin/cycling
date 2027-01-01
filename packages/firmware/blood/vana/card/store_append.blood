@@ -1,0 +1,104 @@
+namespace vana.card
+
+/// A session keeps one chunk cursor and a bounded copy of STORE metadata.
+/// Give it exclusive write access until it ends, including during resume.
+pub struct StoreAppend {
+    priv state: AppendState,
+    priv name: [u8; 40] = [0; 40],
+}
+
+priv enum AppendState { Start(u32, StoreMode), Active(Box<StoreJob>), Closed }
+
+@derive(Copy)
+priv struct LastChunk { priv chunk: u32, priv position: u32, priv used: u32 }
+
+pub fn StoreAppend.start(boot: u32) -> StoreAppend { .{ state: .Start(boot, .Session) } }
+
+/// The caller checks the v10 header and blocks. STORE checks that the reader
+/// still points at the end of the latest session for this boot.
+pub fn StoreAppend.resume(boot: u32, reader: StoreReader) -> StoreAppend fails { Error } {
+    let .Read(_, chunk) = reader.phase else { fail .Range }
+    if !chunk.last || reader.record == 0 || reader.record > chunk.end { fail .Range }
+    .{ state: .Start(boot, .Resume(Box.new(reader.clone()))) }
+}
+
+/// Zero padded, available after the first durable record.
+pub fn StoreAppend.name(w: StoreAppend) -> [u8; 40] { w.name }
+
+/// Pass the complete trace header first, then one record per call. Repeat
+/// the same bytes until true. A failed write, even a lost reply, closes it.
+pub fn StoreAppend.step(mut w: StoreAppend, bytes: [u8]) -> bool needs { Blocks, Write } fails { Error } {
+    let state = std.mem.replace(mut w.state, .Closed)
+    if bytes.len() == 0 || bytes.len() > STORE_PAYLOAD.to_u64() { fail .Range }
+    match move state {
+        .Closed => fail .Range,
+        .Start(boot, mode) => w.state = .Active(open_store_job(boot, move mode, bytes.len())?),
+        .Active(job) => {
+            let j = job.view_of_mut()
+            let done = advance_store(mut j[0], bytes)? == .Saved
+            if done { w.name = j[0].name }
+            w.state = .Active(move job)
+            return done
+        },
+    }
+    false
+}
+
+priv fn append_record(mut j: StoreJob, record: u32, bytes: [u8]) -> StoreProgress
+    needs { Blocks, Write } fails { Error } {
+    let width = j.scan.chunk_sectors
+    let chunk = j.chunks[0].to_u32()
+    let index = record % width
+    write_store_record(j, j.scan.data + chunk * width + index, record, bytes)?
+    advance_record(mut j, record)
+    .Saved
+}
+
+priv fn advance_record(mut j: StoreJob, record: u32) {
+    let width = j.scan.chunk_sectors
+    if record % width + 1 == width {
+        let chunk = j.chunks[0].to_u32()
+        j.phase = .Allocate(0, .Link(.{ chunk, position: record / width, used: width }))
+    } else { j.phase = .Append(record + 1) }
+}
+
+priv fn reopen_trace(mut j: StoreJob, r: StoreReader) fails { Error } {
+    let .Read(file, chunk) = r.phase else { fail .Range }
+    if j.highest == 0 || r.name != trace_name(j.highest, j.boot)
+        || r.store != j.scan.id || r.generation != j.scan.generation || r.data != j.scan.data
+        || r.width != j.scan.chunk_sectors || r.chunks != j.scan.chunks { fail .Corrupt }
+    let at = file.slot * 64
+    let .Some(entry) = store_entry(j.body[at..at + 64])? else { fail .Corrupt }
+    if entry.name != r.name || entry.id != file.id || j.scan.owned[file.slot] == 0 { fail .Corrupt }
+    let position = j.scan.owned[file.slot].to_u32() - 1
+    if position * r.width != chunk.first || r.record < chunk.first { fail .Corrupt }
+    if chunk.sector < r.data { fail .Corrupt }
+    let physical = (chunk.sector - r.data) / r.width
+    if physical >= j.scan.chunks { fail .Corrupt }
+    let offset = DIRECTORY.to_u64() * 512 + physical.to_u64() * 4
+    let .Some(link) = store_link(j.scan, physical, j.body[offset..offset + 4])? else { fail .Corrupt }
+    if link.slot != file.slot || link.position != position { fail .Corrupt }
+    j.slot = file.slot
+    j.file = file.id
+    j.name = r.name
+    j.phase = .VerifyTail(.{ chunk: physical, position, used: r.record - chunk.first }, 0)
+}
+
+// Never fill the rest of a reopened partial chunk. A lost sector can hide
+// later records, so verify the cursor and mark the old chunk partial in the
+// same commit that links the next one.
+priv fn verify_store_tail(mut j: StoreJob, last: LastChunk, index: u32) needs { Blocks } fails { Error } {
+    let b: [u8; 512] = [0; 512]
+    let width = j.scan.chunk_sectors
+    let stop = std.num.min(index + 4, width)
+    for i in index.to_u64()..stop.to_u64() {
+        Blocks.read(j.scan.data + last.chunk * width + i.to_u32(), mut b)?
+        let valid = store_record(b, j.scan.id, j.file, last.position * width + i.to_u32())
+        if valid != (i < last.used.to_u64()) { fail .Corrupt }
+    }
+    if stop < width { j.phase = .VerifyTail(last, stop) }
+    else if last.used == 0 {
+        j.chunks.push(last.chunk.to_u16())
+        j.phase = .Append(last.position * width)
+    } else { j.phase = .Allocate(0, .Link(last)) }
+}

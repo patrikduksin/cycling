@@ -1,0 +1,84 @@
+namespace vana.card
+
+@derive(Copy, Eq, Hash)
+priv enum AppendStage { Writing(bool, u32), End, Unsafe }
+
+@derive(Copy)
+priv struct AppendCuts { priv assume_rollback: bool = false }
+
+// Replay to each sector boundary, including the link that publishes an
+// empty next chunk. The remounted reader must see only whole records.
+priv fn append_cut(m: AppendCuts, tight: bool, after: u32, cut: Cut) -> AppendStage
+    needs { Blocks, Write, PackDiskCtl } fails { Error } {
+    let keep = PackDiskCtl.raw_read(if tight { TEST_DATA + 3 } else { TEST_DATA + 6 })
+    let bytes = make_payload(535, 11)
+    let w = StoreAppend.start(0x1af)
+    let from: u64 = 0
+    PackDiskCtl.interrupt(after, cut)
+    for end in [35u64, 521, 535] {
+        for _ in 0..100 {
+            let result = try w.step(bytes[from..end])
+            let writes = PackDiskCtl.writes()
+            if writes <= after {
+                if result? { from = end; break }
+                continue
+            }
+            if writes != after + 1 || result.is_ok() != (cut == .Clean) { return .Unsafe }
+            if result.is_err() && ((try w.step(b"retry")).is_ok() || PackDiskCtl.writes() != writes) {
+                return .Unsafe
+            }
+            if PackDiskCtl.raw_read(if tight { TEST_DATA + 3 } else { TEST_DATA + 6 }) != keep { return .Unsafe }
+            let saved = trace_contents(NEW_TRACE)?
+            let visible = if saved is .Some(data) {
+                if data.view_of() != bytes[..from] && data.view_of() != bytes[..end] { return .Unsafe }
+                data.len()
+            } else { 0 }
+            let uncertain = !m.assume_rollback && (cut == .LostReply || cut == .BadReadback)
+            if visible != from && visible != end { return .Unsafe }
+            if !uncertain && (visible == end) != (result is .Ok(true)) { return .Unsafe }
+            if !tight && trace_contents(OLD_TRACE)?.is_some() != (visible == 0) { return .Unsafe }
+            if cut != .Clean || visible == (if tight { 521 } else { 535 }) { return .End }
+            return .Writing(tight, writes)
+        }
+    }
+    .Unsafe
+}
+
+impl verify.Named<Cut> for AppendCuts {
+    fn action_name(_m: Self, cut: Cut) -> str { "$cut" }
+}
+
+impl verify.Model<AppendStage, Cut> for AppendCuts {
+    fn init(_m: Self, mut out: Vec<AppendStage>) {
+        for tight in [false, true] { out.push(.Writing(tight, 0)) }
+    }
+
+    fn actions(_m: Self, stage: AppendStage, mut out: Vec<Cut>) {
+        if stage is .Writing(_, _) {
+            for cut in [Cut.Clean, .Cancel, .Torn, .LostReply, .BadReadback] { out.push(cut) }
+        }
+    }
+
+    fn step(m: Self, stage: AppendStage, cut: Cut) -> Option<AppendStage> {
+        let .Writing(tight, after) = stage else { return .None }
+        let disk = if tight { tight_store() } else { trace_disk(true) }
+        provide { PackMem(move disk) } {
+            .Some(append_cut(m, tight, after, cut) ?? .Unsafe)
+        }
+    }
+
+    fn check(_m: Self, stage: AppendStage, mut broken: Vec<verify.FailureId>) {
+        if stage == .Unsafe {
+            broken.push(verify.FailureId.invariant("APPEND", .Custom("changed committed prefix")))
+        }
+    }
+}
+
+test "STORE append publication survives cuts at every write and a lost reply can still commit" {
+    let graph = verify.spec<AppendCuts, AppendStage, Cut>(AppendCuts {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 31
+    let broken = verify.spec<AppendCuts, AppendStage, Cut>(AppendCuts { assume_rollback: true }).try_explore(.{})
+    let assert .Violated { id, witness: .Trace { steps, .. }, .. } = broken.verdict
+    assert id.op == "APPEND" && steps[steps.len() - 1] == .LostReply
+}

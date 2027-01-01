@@ -24,8 +24,8 @@ pub struct GnssStatus {
 pub fn GnssStatus.active(s: GnssStatus) -> bool {
     match s.state {
         .Waiting | .Receiving | .OpenUncertain | .TimedOut => false,
-        .PauseQueued | .PauseSubmitted | .SilenceObserved | .CloseUncertain
-        | .ResumeQueued | .ResumeSubmitted => true,
+        .SilenceObserved | .CloseUncertain => s.resume_at_ms.is_some(),
+        .PauseQueued | .PauseSubmitted | .ResumeQueued | .ResumeSubmitted => true,
     }
 }
 

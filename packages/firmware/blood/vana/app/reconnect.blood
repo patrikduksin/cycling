@@ -49,7 +49,7 @@ pub fn PhoneSync.due(link: PhoneSync, app: App, now: u64) -> bool {
 
 priv fn automatic(app: App) -> bool {
     app.phone.enabled && app.intent() == .Clear && app.error().is_none() && offerable(app, true)
-        && app.power_prompt().is_none() && app.sensor_view().is_none()
+        && app.sensor_view().is_none()
 }
 
 @inline(never)

@@ -73,6 +73,12 @@ priv fn gnss_agrees(s: GnssTrace, model: GnssModel) -> bool {
         else if i == 4 { .TimedOut }
         else { .ResumeSubmitted }
         if link.gnss_status().state != expected { return false }
+        let busy = match expected {
+            .PauseSubmitted | .ResumeSubmitted => true,
+            .CloseUncertain | .SilenceObserved => !model.standby,
+            _ => false,
+        }
+        if link.gnss_status().active() != busy { return false }
     }
     true
 }

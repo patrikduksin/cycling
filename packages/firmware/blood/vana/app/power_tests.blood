@@ -1,5 +1,15 @@
 namespace vana.app
 
+test "confirming power off cannot briefly reopen automatic phone sync before settings settle" {
+    let app = App.empty()
+    app.enable_phone()
+    assert offerable(app, true)
+    let _ = app.input(500, .Button(.Back))
+    assert !offerable(app, true)
+    let _ = app.input(900, .Button(.Act))
+    assert app.rest.mode == .Requested && !offerable(app, true)
+}
+
 test "power commands are distinct from watts" {
     assert event("POWER SLEEP") == .Some(.Standby(.Sleep))
     assert event("POWER WAKE") == .Some(.Standby(.Wake))

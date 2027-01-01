@@ -82,7 +82,7 @@ pub fn PhoneSync.active(link: PhoneSync) -> bool { link.sync.active() }
 pub fn PhoneSync.paired(link: PhoneSync) -> bool { link.known.is_some() }
 
 priv fn offerable(app: App, card: bool) -> bool {
-    if app.standby() != .Awake { return false }
+    if app.rest.mode != .Awake { return false }
     let phase = app.summary().phase
     if card { phase == .Home || phase == .Done } else { phase == .Done && !app.on_card() && !app.on_internal() }
 }

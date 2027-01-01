@@ -24,3 +24,21 @@ test "a saved quarter-hour zone and a temporary override change Home without shi
     assert second.hour == 3 && second.minute == 59
     assert app.utc(1000) == .Some(1798772400000)
 }
+
+test "fresh network time wins over a fix, while a later fix replaces host time or a stale anchor" {
+    let app = App.empty()
+    let epoch = 1798761600000
+    set_clock(mut app, 0, epoch)
+    set_clock(mut app, 100, epoch + 10, .Gnss)
+    assert app.time_source() == .Some(.Gnss)
+    set_clock(mut app, 200, epoch + 1110, .Gnss)
+    assert app.utc(200) == .Some(epoch + 110)
+    set_clock(mut app, 201, epoch + 1112, .Gnss)
+    assert app.utc(201) == .Some(epoch + 1112)
+    set_clock(mut app, 300, epoch + 300, .Sntp)
+    let stale = 300 + 6 * 60 * 60 * 1000
+    set_clock(mut app, stale - 1, epoch, .Gnss)
+    assert app.time_source() == .Some(.Sntp) && app.utc(stale) == .Some(epoch + stale)
+    set_clock(mut app, stale, epoch, .Gnss)
+    assert app.time_source() == .Some(.Gnss) && app.utc(stale) == .Some(epoch)
+}

@@ -83,6 +83,35 @@ test('rider alerts use saved bands, fresh samples, hold time and priority', asyn
   }
 })
 
+test('network time discards an old reply, handles era 1 and cancels on Wi-Fi loss', async () => {
+  const rows = await replay('time')
+  expect(rows.slice(0, 3).map(row => row.utc_ms)).toEqual([null, null, null])
+  expect(rows[2].network_time.phase).toBe('Waiting')
+  expect(rows[3]).toMatchObject({
+    utc_ms: 2208988800145, time_source: 'Sntp',
+    network_time: { phase: 'Idle', result: 'Synced', stratum: 2, rtt_ms: 70 },
+  })
+  expect(rows[4].network_time.result).toBe('Cancelled')
+  expect(rows[5].network_time.result).toEqual({ Failed: { 0: 'RateLimited' } })
+  expect(rows.at(-1)).toMatchObject({ utc_ms: 2208988801865, wifi: { link: 'Idle' } })
+})
+
+test('a clock request respects server refusals across reconnects and manual changes cancel it', () => {
+  const ready = '0 WIFI JOIN WPA3 6775657374 73796e746865746963\n30 AIR JOINED\n60 AIR ADDRESS\n'
+  const start = ready + '400 TIME SYNC\n'
+  const lost = '500 AIR LOST\n1600 AIR JOINED\n1700 AIR ADDRESS\n'
+  for (const refusal of ['DENY', 'RATE']) {
+    const result = fromStdin(start + `440 AIR TIME ${refusal}\n` + lost + '2200 TIME SYNC\n')
+    expect(result.exitCode).toBe(2)
+    expect(result.stderr.toString()).toContain('BUSY')
+  }
+  const manual = fromStdin(start + '450 TIME SET 1798761600\n550 SHOW\n')
+  expect(manual.exitCode).toBe(0)
+  expect(JSON.parse(manual.stdout.toString())).toMatchObject({
+    network_time: { phase: 'Idle', result: 'Cancelled' }, utc_ms: 1798761600100, time_source: 'Set',
+  })
+})
+
 test('wireless replay exercises the production clients and never prints credentials', async () => {
   const wifi = await replay('wifi')
   expect(wifi.map(r => r.wifi.link)).toEqual([

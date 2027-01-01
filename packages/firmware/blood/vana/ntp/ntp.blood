@@ -28,17 +28,17 @@ pub service Udp {
     fn close()
 }
 
-@derive(Copy, Eq, Hash, Show)
+@derive(Copy, Eq, Hash, Show, std.Json)
 pub enum ParseError {
     Length, Source, Version, Mode, Origin, RateLimited, Denied, Stratum, Leap, Timestamp,
 }
 
-@derive(Copy, Eq, Hash, Show)
+@derive(Copy, Eq, Hash, Show, std.Json)
 pub enum Failure {
     Send, Receive, Timeout, RateLimited, Denied, Invalid(ParseError),
 }
 
-@derive(Copy, Eq, Hash, Show)
+@derive(Copy, Eq, Hash, Show, std.Json)
 pub enum Phase { Idle, Sending, Waiting }
 
 @derive(Copy, Eq, Show)

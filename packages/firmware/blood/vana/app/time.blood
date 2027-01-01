@@ -1,5 +1,37 @@
 namespace vana.app
 
+@derive(Copy, Eq, Show, std.Json)
+pub enum ClockSource { Set, Gnss, Sntp }
+
+@derive(Copy)
+priv struct Anchor {
+    at: u64,
+    utc: u64,
+    source: ClockSource,
+}
+
+pub fn App.utc(app: App, now: u64) -> Option<u64> {
+    let anchor = app.clock?
+    .Some(anchor.utc.saturating_add(now.saturating_sub(anchor.at)))
+}
+
+pub fn App.time_source(app: App) -> Option<ClockSource> { .Some(app.clock?.source) }
+
+priv fn set_clock(mut app: App, now: u64, utc: u64, source: ClockSource = .Set) {
+    if source == .Gnss && app.clock is .Some(held) {
+        if now < held.at { return }
+        let age = now - held.at
+        if age < 6 * 60 * 60 * 1000 {
+            if held.source == .Sntp { return }
+            let current = held.utc.saturating_add(age)
+            let difference = std.num.max(utc, current) - std.num.min(utc, current)
+            if held.source == .Gnss && difference <= 1000 { return }
+        }
+    }
+    app.ride.sync_clock(now, utc)
+    app.clock = .Some(Anchor { at: now, utc, source })
+}
+
 pub fn App.time_command(mut app: App, now: u64, text: str) -> vana.console.Reply {
     if text == "TIME" {
         let .Some(ms) = app.utc(now) else { return .{ data: "source=none" } }

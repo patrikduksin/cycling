@@ -55,7 +55,8 @@ pub struct App {
     priv pressure: Option<(u64, vana.sensors.Pressure)> = .None,
     priv ambient: Option<(u64, u16)> = .None,
     priv elevation: Elevation = Elevation {},
-    priv clock: Option<(u64, u64)> = .None,
+    priv clock: Option<Anchor> = .None,
+    priv network_time: NetworkTime = .{},
     priv zone: vana.clock.Zone = .Chile,
     priv automatic: bool = false,
     priv auto_lap: vana.ride.AutoLap = .Every(5),
@@ -144,22 +145,15 @@ pub fn App.power(app: App) -> Option<u16> {
     app.power.at(app.last_ms)
 }
 
-priv fn set_clock(mut app: App, now: u64, utc: u64) {
-    app.ride.sync_clock(now, utc)
-    app.clock = .Some((now, utc))
-}
-
 pub fn App.nmea(mut app: App, now: u64, bytes: [u8]) {
+    let previous = app.sensors.utc()
     app.sensors.feed(now, bytes)
-    if app.clock.is_none() && app.sensors.utc() is .Some((at, utc)) { set_clock(mut app, at, utc) }
+    let received = app.sensors.utc()
+    if previous != received && received is .Some((at, utc)) { set_clock(mut app, at, utc, .Gnss) }
 }
 
 pub fn App.gps_loss(mut app: App) { app.sensors.gps_loss() }
 pub fn App.sentences(app: App) -> u64 { app.sensors.sentences() }
-pub fn App.utc(app: App, now: u64) -> Option<u64> {
-    let (at, utc) = app.clock?
-    .Some(utc.saturating_add(now.saturating_sub(at)))
-}
 
 pub fn App.input(mut app: App, now: u64, event: Event) -> vana.ride.Action {
     ride_action(app.dispatch(now, event))

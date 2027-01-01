@@ -1,0 +1,69 @@
+namespace sim
+
+priv service TimePeer {
+    fn reply(command: str) -> bool
+}
+
+@derive(Copy)
+priv enum Reply { Empty, At(u64), Stale, Rate, Denied }
+
+// Keep the peer on the wire side of the Udp effect. The app must decode
+// even a synthetic time through the same era and originate checks.
+priv layer TimeLab: vana.ntp.Udp, TimePeer {
+    let origin: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    let pending: std.cell.Cell<Reply> = std.cell.Cell.new(Reply.Empty)
+
+    fn reply(command: str) -> bool {
+        let value = std.text.strip_prefix(command, "AIR TIME ") ?? return false
+        if origin.get() == 0 || !(pending.get() is .Empty) { return false }
+        let event: Reply = match value {
+            "STALE" => .Stale, "RATE" => .Rate, "DENY" => .Denied,
+            _ => {
+                let ms = std.num.parse_u64(value) ?? return false
+                if !vana.clock.plausible_utc(ms) { return false }
+                .At(ms)
+            },
+        }
+        pending.set(event)
+        true
+    }
+
+    fn send(packet: [u8]) -> vana.ntp.Send {
+        if packet.len() != 48 || packet[0] != 0x23 { return .Failed }
+        origin.set(std.bytes.load_u64_be(packet, 40))
+        .Sent
+    }
+
+    fn receive(mut out: [u8]) -> vana.ntp.Receive {
+        let reply = pending.get()
+        if reply is .Empty { return .Empty }
+        pending.set(.Empty)
+        if out.len() < 48 { return .Failed }
+        std.slice.fill(mut out, 0)
+        out[0] = 0x24
+        out[1] = 2
+        std.bytes.store_u64_be_slice(mut out, 24, origin.get())
+        match reply {
+            .Empty => return .Empty,
+            .At(ms) => {
+                let seconds = (ms / 1000 + 2208988800) & 0xffffffff
+                let fraction = ((ms % 1000 << 32) + 999) / 1000
+                let time = (seconds << 32) | fraction
+                std.bytes.store_u64_be_slice(mut out, 32, time)
+                std.bytes.store_u64_be_slice(mut out, 40, time)
+            },
+            .Stale => out[31] ^= 1,
+            .Rate | .Denied => {
+                out[1] = 0
+                let code = if reply is .Rate { "RATE" } else { "DENY" }
+                for i in 0..4 { out[12 + i] = code.byte(i) }
+            },
+        }
+        .Datagram(48, true)
+    }
+
+    fn close() {
+        origin.set(0)
+        pending.set(.Empty)
+    }
+}

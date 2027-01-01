@@ -47,9 +47,10 @@ priv fn pump(mut m: Machine, mut app: vana.app.App, now: u64) -> bool {
 }
 
 priv fn radios(mut m: Machine, mut app: vana.app.App, now: u64, injected: bool)
-    needs { vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ble.Central, vana.app.Storage }
+    needs { vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ble.Central, vana.ntp.Udp, vana.app.Storage }
     fails { vana.app.MediaError } {
     m.wifi.poll(now)
+    app.poll_time(now, m.wifi.status().link == .Address)
     if m.ble.poll(now) is .Some(update) {
         let input: vana.app.Event = match update {
             .Link(up) => .BleLink(up),
@@ -60,7 +61,8 @@ priv fn radios(mut m: Machine, mut app: vana.app.App, now: u64, injected: bool)
 }
 
 priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, line: u64) -> bool
-    needs { vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.preferences.Reader, vana.preferences.Writer, Peer, AccessPoint }
+    needs { vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.preferences.Reader, vana.preferences.Writer,
+            Peer, AccessPoint, vana.ntp.Udp, TimePeer }
     fails { Bad } {
     let reply: vana.console.Reply = match command {
         "SETTINGS SAVE" => {
@@ -74,6 +76,12 @@ priv fn devices(mut m: Machine, mut app: vana.app.App, command: str, now: u64, l
             if !Peer.input(command) { fail Bad { reason: "line $line: invalid sensor event" } }
             return true
         },
+        _ if command.starts_with("AIR TIME ") => {
+            if !TimePeer.reply(command) { fail Bad { reason: "line $line: invalid or unsolicited time reply" } }
+            return true
+        },
+        _ if command == "TIME" || command.starts_with("TIME ") =>
+            app.network_clock(now, command, m.wifi.status().link == .Address, 7),
         _ if command.starts_with("AIR ") => {
             if !AccessPoint.input(command) { fail Bad { reason: "line $line: invalid network event" } }
             return true

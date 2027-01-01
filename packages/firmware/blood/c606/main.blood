@@ -91,7 +91,7 @@ priv fn draw(mut device: Device, now: u64)
 
 @export("vana_run")
 pub fn run(back: u8, next: u8, act: u8) -> u32 {
-    provide { Board, Ble, Phone, Wifi, Sdmmc } {
+    provide { Board, Ble, Phone, Wifi, Datagram, Sdmmc } {
         let block = Board.largest()
         let frame = vana.ui.WIDTH * vana.ui.HEIGHT * 2
         let capture = block >= frame + 1024
@@ -100,11 +100,11 @@ pub fn run(back: u8, next: u8, act: u8) -> u32 {
     }
 }
 
-priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap) -> u32 needs { Board, Ble, Phone, Wifi, Sdmmc } {
+priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap) -> u32 needs { Board, Ble, Phone, Wifi, Datagram, Sdmmc } {
     let packets: u32 = if slots == 0 { 0 } else { 16 }
     provide { vana.app.Ram(slots), vana.app.Drives, Panel, vana.panel.Driver, vana.app.Snapshot(capture),
               Configuration, TouchPort, Card, vana.card.Emmc, Observer, Central, NimBLE, vana.phone.Buffered(packets),
-              WifiStation, vana.ui.Text.Silent } {
+              WifiStation, TimeServer, vana.ui.Text.Silent } {
         let panel = vana.panel.Control.start()
         let touch = open_touch()
         let ports = Board.open_ports()
@@ -141,6 +141,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
                 }
             }
             device.wifi.poll(now)
+            device.app.poll_time(now, device.wifi.status().link == .Address)
             if !receive(mut device, now) {
                 device.lines = vana.console.Lines.new()
                 device.transfer.reset()

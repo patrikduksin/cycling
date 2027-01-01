@@ -31,6 +31,9 @@ priv struct Snapshot {
     settings_source: vana.preferences.Status,
     save: Option<vana.preferences.Save>,
     wifi: vana.wifi.Connection,
+    network_time: vana.app.TimeStatus,
+    time_source: Option<vana.app.ClockSource>,
+    utc_ms: Option<u64>,
     ble_sensor: str,
     ant_auto: bool,
     sound: vana.sound.Snapshot,
@@ -80,6 +83,7 @@ priv fn show(app: vana.app.App, m: Machine, now: u64, quiet: bool) -> Capture
         standby: app.standby(), sheet: app.sheet_open(), options: app.options(), settings_source: m.source, save: m.saved,
         sensors: sensor_panel(app),
         wifi: m.wifi.status(), ble_sensor: m.ble.sensor_state(), sound: m.link.sound.snapshot(),
+        network_time: app.time_status(), time_source: app.time_source(), utc_ms: app.utc(now),
         alert: app.alert(), ant_auto: m.link.ride_sensors_enabled(),
         course_m: course.progress_m, course_total_m: course.total_m,
         workout_step: workout.position, workout_steps: workout.steps,
@@ -122,7 +126,7 @@ priv fn settle(mut m: Machine, mut app: vana.app.App, now: u64)
 }
 
 priv fn ticks(mut app: vana.app.App, mut m: Machine, mut now: u64, through: u64, injected: bool)
-    needs { vana.app.Storage, vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ble.Central,
+    needs { vana.app.Storage, vana.wifi.Radio, vana.wifi.Access, vana.ble.Radio, vana.ble.Central, vana.ntp.Udp,
             vana.preferences.Reader, vana.preferences.Writer } fails { vana.app.MediaError } {
     while through - now >= 10 {
         now += 10
@@ -160,13 +164,13 @@ priv fn replay_image(mut app: vana.app.App, text: str, quiet: bool, configured: 
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write,
             Config, vana.preferences.Reader, vana.preferences.Writer }
     fails { Bad, std.sys.IoError, image.Error, vana.app.PanelError, vana.app.MediaError } {
-    provide { WifiLab, SensorLab } { run_trace(mut app, text, quiet, configured)? }
+    provide { WifiLab, SensorLab, TimeLab } { run_trace(mut app, text, quiet, configured)? }
 }
 
 priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: bool) -> Capture
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe, Media, vana.app.Slots, vana.app.Storage, vana.card.Blocks, vana.card.Write,
             Config, vana.preferences.Reader, vana.preferences.Writer, Peer, AccessPoint, vana.ble.Radio, vana.ble.Central,
-            vana.wifi.Radio, vana.wifi.Access }
+            vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, TimePeer }
     fails { Bad, std.sys.IoError, image.Error, vana.app.PanelError, vana.app.MediaError } {
     let injected = false
     let now: u64 = 0
@@ -213,6 +217,7 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
             }
         }
         if restart {
+            vana.ntp.Udp.close()
             if injected && !Media.fired() {
                 fail Bad { reason: "line $number: unused write fault before BOOT" }
             }

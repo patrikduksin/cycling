@@ -168,13 +168,16 @@ priv fn setting(mut device: Device, now: u64, text: str) -> vana.console.Reply
 }
 
 priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
-    needs { Board, Phone, vana.phone.Peripheral, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.preferences.Reader, vana.preferences.Writer } {
+    needs { Board, Phone, vana.phone.Peripheral, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
     match text {
         "INFO" => .{ data: info() },
         "FITTED" => fitted(touch_ready(device.touch)),
         "SENSORS" => device.app.sensor_command(now),
         "BATTERY" => device.app.battery_command(now),
-        _ if text == "TIME" || std.text.starts_with(text, "TIME ") => device.app.time_command(now, text),
+        _ if text == "TIME" || std.text.starts_with(text, "TIME ") => {
+            let nonce = if text == "TIME SYNC" { Board.random() } else { 0 }
+            device.app.network_clock(now, text, device.wifi.status().link == .Address, nonce)
+        },
         "STATUS" => .{
             data: "${status()} panel=${device.panel} frames=${device.frames} frame_us=${device.frame_us} max_us=${device.worst_us} touch=${touch_ready(device.touch)} touch_errors=${device.touch.invalid} usb_errors=${device.usb_errors} storage_errors=${device.storage_errors} last_fault=${device.storage_fault}",
         },
@@ -238,7 +241,7 @@ priv fn drain(mut transfer: vana.transfer.Session) -> bool needs { Board } {
 
 @inline(never)
 priv fn receive(mut device: Device, now: u64) -> bool
-    needs { Board, Phone, vana.phone.Peripheral, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.preferences.Reader, vana.preferences.Writer } {
+    needs { Board, Phone, vana.phone.Peripheral, vana.app.Slots, vana.app.Storage, vana.harness.Frame, vana.card.Blocks, vana.card.Write, vana.card.Access, vana.ble.Radio, vana.wifi.Radio, vana.wifi.Access, vana.ntp.Udp, vana.preferences.Reader, vana.preferences.Writer } {
     device.transfer.expire(now)
     if device.transfer.pending().len() > 0 { return drain(mut device.transfer) }
     let bytes: [u8; 384] = [0; 384]

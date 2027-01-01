@@ -19,7 +19,8 @@
 #error "The phone bench requires a single Secure Connections link and channel"
 #endif
 
-enum { PSM = 0x0081, FRAME = 256, RX = 16 };
+// Four incoming credits on the S3. Blood still consumes 256-byte pieces.
+enum { PSM = 0x0081, FRAME = 256, RX = 16, RX_MTU = 4 * 245 };
 static const uint8_t name[] = "Bike Computer";
 static uint32_t revision;
 static atomic_uint ack;
@@ -274,11 +275,16 @@ static int arm(struct ble_l2cap_chan *chan)
 
 static void receive(struct os_mbuf *rx)
 {
-    frame_t frame = {.length = OS_MBUF_PKTLEN(rx)};
-    bool ok = frame.length && frame.length <= FRAME && verified(connection) &&
-              !os_mbuf_copydata(rx, 0, frame.length, frame.bytes);
+    size_t size = OS_MBUF_PKTLEN(rx);
+    bool ok = size && size <= RX_MTU && verified(connection);
+    for (size_t pos = 0; ok && pos < size; pos += FRAME) {
+        size_t left = size - pos;
+        frame_t frame = {.length = left < FRAME ? left : FRAME};
+        ok = !os_mbuf_copydata(rx, pos, frame.length, frame.bytes) &&
+             xQueueSend(incoming, &frame, 0) == pdTRUE;
+    }
     os_mbuf_free_chain(rx);
-    if (!ok || xQueueSend(incoming, &frame, 0) != pdTRUE || arm(channel)) phone_reset();
+    if (!ok || arm(channel)) phone_reset();
 }
 
 static int coc(struct ble_l2cap_event *event, void *arg)
@@ -303,6 +309,11 @@ static int coc(struct ble_l2cap_event *event, void *arg)
             phone_reset();
             break;
         }
+        const struct ble_gap_upd_params busy = {
+            .itvl_min = 12, .itvl_max = 12, .supervision_timeout = 600, .max_ce_len = 24,
+        };
+        (void)ble_gap_update_params(event->connect.conn_handle, &busy);
+        (void)ble_gap_set_prefered_le_phy(event->connect.conn_handle, 2, 2, 0);
         channel = event->connect.chan;
         stalled = false;
         advance(VERIFIED, OPENED);
@@ -403,7 +414,7 @@ int phone_configure(void)
     ble_svc_gatt_init();
     return ble_svc_gap_device_name_set((const char *)name) ||
            ble_gatts_count_cfg(services) || ble_gatts_add_svcs(services) ||
-           ble_l2cap_create_server(PSM, FRAME, coc, NULL);
+           ble_l2cap_create_server(PSM, RX_MTU, coc, NULL);
 }
 
 int32_t board_phone_start(uint32_t value, uint64_t pair_by, uint64_t close_at, uint8_t *peer, size_t capacity)

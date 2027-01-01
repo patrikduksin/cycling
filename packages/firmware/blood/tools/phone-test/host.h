@@ -69,7 +69,7 @@ enum {
     BLE_SM_IOACT_NONE = 0, BLE_SM_IOACT_INPUT = 2, BLE_SM_IOACT_NUMCMP = 4,
 };
 
-struct os_mbuf { uint16_t size; uint8_t bytes[256]; };
+struct os_mbuf { uint16_t size; uint8_t bytes[980]; };
 #define OS_MBUF_PKTLEN(m) ((m)->size)
 static int allocated, pressure;
 static int os_msys_count(void) { return CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT; }
@@ -306,7 +306,7 @@ static uint8_t sent[128 * 256];
 
 static int ble_l2cap_create_server(int psm, int mtu, coc_callback *callback, void *arg)
 {
-    assert(!on_coc && psm == 0x81 && mtu == 256 && !arg);
+    assert(!on_coc && psm == 0x81 && mtu == 980 && !arg);
     on_coc = callback;
     return 0;
 }
@@ -337,4 +337,21 @@ static int ble_l2cap_send(struct ble_l2cap_chan *chan, struct os_mbuf *m)
     if (tx_rc == BLE_HS_ESTALLED) held = m;
     else os_mbuf_free_chain(m);
     return tx_rc;
+}
+
+struct ble_gap_upd_params {
+    uint16_t itvl_min, itvl_max, latency, supervision_timeout, min_ce_len, max_ce_len;
+};
+
+static int ble_gap_update_params(uint16_t handle, const struct ble_gap_upd_params *busy)
+{
+    assert(handle == LINK && busy->itvl_min == 12 && busy->itvl_max == 12);
+    assert(!busy->latency && busy->supervision_timeout == 600);
+    assert(!busy->min_ce_len && busy->max_ce_len == 24);
+    return BLE_HS_EBUSY;
+}
+static int ble_gap_set_prefered_le_phy(uint16_t handle, uint8_t tx, uint8_t rx, uint16_t options)
+{
+    assert(handle == LINK && tx == 2 && rx == 2 && !options);
+    return BLE_HS_EBUSY;
 }

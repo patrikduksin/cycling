@@ -345,6 +345,27 @@ static void send_failure(int error)
     assert(poll_app() == -1 && terminated && !sent_size);
 }
 
+static void rx_large(void)
+{
+    stream();
+    uint8_t bytes[980];
+    for (size_t i = 0; i < sizeof(bytes); i++) bytes[i] = i / 3;
+    struct os_mbuf *m = armed;
+    armed = NULL;
+    os_mbuf_append(m, bytes, sizeof(bytes));
+    on_coc(&(struct ble_l2cap_event){
+        .type = BLE_L2CAP_EVENT_COC_DATA_RECEIVED,
+        .receive = {.conn_handle = LINK, .chan = &link_channel, .sdu_rx = m},
+    }, NULL);
+    assert(armed);
+    for (size_t i = 0; i < sizeof(bytes); i += sizeof(out)) {
+        size_t n = sizeof(bytes) - i;
+        if (n > sizeof(out)) n = sizeof(out);
+        assert(poll_app() == (int)n && !memcmp(out, bytes + i, n));
+    }
+    assert(!poll_app());
+}
+
 static void rx_overflow(void)
 {
     stream();
@@ -736,6 +757,7 @@ int main(void)
     RUN(send_failure(BLE_HS_EBUSY));
     RUN(send_failure(BLE_HS_EBADDATA));
     RUN(send_failure(BLE_HS_ENOMEM));
+    RUN(rx_large());
     RUN(rx_overflow());
     RUN(empty_rx());
     RUN(insecure_rx());

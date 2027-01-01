@@ -28,6 +28,8 @@ const PAIR: Duration = Duration::from_secs(40);
 const LEAVE: Duration = Duration::from_secs(5);
 const REMINDER: Duration = Duration::from_secs(45);
 const PHONE_FRAME: usize = 256;
+// A 251-byte data packet also carries the L2CAP header and SDU length.
+const PHONE_PIECE: usize = 251 - 4 - 2;
 const MAX_BODY: usize = 4 * 1024 * 1024;
 const HTTP_MTU: u16 = 512;
 const METHODS: &[&str] = &["GET", "HEAD", "PUT", "POST", "DELETE", "OPTIONS"];
@@ -758,7 +760,7 @@ async fn http(
         return Ok(ExitCode::SUCCESS);
     }
     let http = Http {
-        piece: number(&mut args, "piece", PHONE_FRAME)?.max(1),
+        piece: number(&mut args, "piece", PHONE_PIECE)?.max(1),
         mtu: number(&mut args, "mtu", HTTP_MTU)?,
         reply: Duration::try_from_secs_f64(number(&mut args, "timeout", 20.0f64)?)
             .map_err(|_| "invalid --timeout")?
@@ -933,6 +935,8 @@ mod tests {
         assert_eq!(http.request_piece(Some(0)), 48);
         assert_eq!(http.request_piece(Some(23)), 23);
         assert_eq!(http.request_piece(Some(512)), PHONE_FRAME);
+        http.piece = PHONE_PIECE;
+        assert_eq!(http.request_piece(Some(256)), 245);
         http.piece = 17;
         assert_eq!(http.request_piece(Some(512)), 17);
     }

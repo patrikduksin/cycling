@@ -1,0 +1,123 @@
+namespace vana.course
+
+/// The displayed leg can change before we join or after we stop following.
+/// Index the next vertex in riding order. Rust stores the same line end first.
+@derive(Copy)
+priv struct RouteLeg {
+    priv next: Option<u64> = .None,
+    priv last: Option<(u64, Point)> = .None,
+    priv place: Placement = .{ east: 0.0, north: 0.0, scale: 1.0 },
+    priv counted_from: Point = .{},
+    priv against: u8 = 0,
+    priv far: u8 = 0,
+}
+
+@derive(Copy, Eq)
+priv enum LegMotion { Stopped, Short, Moving }
+
+priv fn RouteLeg.motion(mut leg: RouteLeg, fix: Observation) -> Option<LegMotion> {
+    let last = leg.last
+    if last is .Some(p) && p.0 == fix.at && same(p.1, fix.point) { return .None }
+    leg.last = .Some((fix.at, fix.point))
+    if last.is_none() { leg.counted_from = fix.point }
+    if fix.speed is .Some(speed) && speed >= MATCH_MOVING_FROM_MM_S
+        && distance(leg.counted_from, fix.point) < MATCH_MOVING_M { return .Some(.Short) }
+    leg.counted_from = fix.point
+    let moving = if fix.speed is .Some(speed) { speed >= MATCH_MOVING_FROM_MM_S }
+        else { last is .Some(p) && distance(p.1, fix.point) >= MATCH_MOVING_M }
+    .Some(if moving { .Moving } else { .Stopped })
+}
+
+priv fn RouteLeg.hold(mut leg: RouteLeg, next: u64) {
+    leg.next = .Some(next)
+    leg.against = 0
+    leg.far = 0
+}
+
+priv fn nearest_leg(line: [Vertex], place: Placement, here: Point, heading: Option<u16>) -> (u64, f32) {
+    let (sin, cos) = if heading is .Some(h) {
+        ((h % 4096).to_f32() / 4096.0 * std.f32.TAU).sin_cos()
+    } else { (0.0f32, 0.0f32) }
+    let best = (1u64, std.f32.INFINITY)
+    let aligned = false
+    for end in 1..line.len() {
+        let a = placed(place, line[end - 1].at)
+        let b = placed(place, line[end].at)
+        let (off, slack) = match_box_gap(here, a, b)
+        let forward = (b.x - a.x) * sin + (b.y - a.y) * cos > 0.0
+        if off > best.1 + slack && (aligned || !forward || off > MATCH_ON_M + slack) { continue }
+        // Project from the finish side, including Rust's tie break at crossings.
+        let gap = match_off_segment(here, b, a)
+        let ours = forward && gap <= MATCH_ON_M
+        if (ours && !aligned) || (ours == aligned && gap <= best.1) {
+            aligned = ours
+            best = (end, gap)
+        }
+    }
+    best
+}
+
+priv fn observe_leg(mut d: Directions, line: [Vertex], fix: Observation) {
+    let place = d.leg.place
+    let reading = fix
+    reading.point = placed(place, fix.point)
+    let motion = d.leg.motion(reading)
+    if d.matcher.phase is .Following(f) {
+        let end = if d.nav.place is .Off(off) {
+            next_vertex(line, off.junction.along_mm.to_f32() / 1000.0)
+        } else { f.segment }
+        d.leg.hold(end)
+        return
+    }
+    let .Some(moved) = motion else { return }
+    let .Some(held) = d.leg.next else {
+        d.leg.hold(nearest_leg(line, place, reading.point, fix.heading).0)
+        return
+    }
+    if moved == .Short { return }
+    if moved == .Stopped || fix.heading.is_none() {
+        d.leg.hold(held)
+        return
+    }
+    let assert .Some(heading) = fix.heading
+    let a = placed(place, line[held - 1].at)
+    let b = placed(place, line[held].at)
+    let diff = match_heading_diff(heading, match_bearing(a, b))
+    let against = diff >= MATCH_DEG135_LO && diff < MATCH_DEG135_HI
+    let gap = match_off_segment(reading.point, b, a)
+    let (best, nearest) = nearest_leg(line, place, reading.point, fix.heading)
+    let far = held != best && (gap > MATCH_ON_M || gap - nearest > 10.0)
+    d.leg.against = if against { d.leg.against + 1 } else { 0 }
+    d.leg.far = if far { d.leg.far + 1 } else { 0 }
+    if d.leg.against >= MATCH_TURN_AROUND_FIXES || d.leg.far >= 2 { d.leg.hold(best) }
+}
+
+priv fn next_vertex(line: [Vertex], along: f32) -> u64 {
+    std.num.clamp(std.slice.partition_point(line) { v => v.along <= along }, 1, line.len() - 1)
+}
+
+@derive(Copy)
+pub struct RouteStart {
+    pub point: (f32, f32),
+    pub next: u64,
+    pub remaining: f32,
+    pub joining: bool,
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Course.route_start(course: Course, place: Placement, pose: vana.ride.Pose) -> Option<RouteStart> {
+    if !course.loaded() { return .None }
+    let d = course.directions.view()
+    let line = course.line.view_of()
+    let next = d.leg.next ?? 1
+    let at = placed(place, course.matched.at)
+    let remaining = (course.total_m() - course.matched.along).max(0.0)
+    if !matcher_following(d.matcher) {
+        let here = Point { x: pose.east, y: pose.north }
+        if d.leg.next.is_none() { next = nearest_leg(line, place, here, pose.heading).0 }
+        let end = placed(place, line[next].at)
+        at = match_project(here, end, placed(place, line[next - 1].at)).0
+        remaining = course.total_m() - line[next].along + distance(at, end)
+    }
+    .Some(.{ point: (at.x, at.y), next, joining: matcher_joining(d.matcher), remaining })
+}

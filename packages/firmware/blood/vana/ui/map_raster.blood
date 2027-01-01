@@ -2,112 +2,222 @@ namespace vana.ui
 
 priv const MAP_TOP: u32 = 22
 priv const MAP_BOTTOM: u32 = 290
+priv const MAP_GROUND: u16 = rgb565(0x10, 0x10, 0x12)
+priv const MAP_CASING: u16 = rgb565(0x04, 0x26, 0x4c)
 
 @derive(Copy, Eq)
-pub enum MapInk { Minor, Major, Course, Trail, Direction }
+priv enum MapInk { Minor, Major, Course, Trail }
 
-/// One byte per ground pixel. Higher indexes win at intersections, so tile
-/// order cannot bury a major road or cut across the course.
+/// Four bits per road pixel, two per class. Keep the bounded lines in
+/// screen space so each ink can be blended once over the layer below it.
 pub struct MapFrame {
-    priv raster: Vec<u8>,
+    priv roads: Vec<u8>,
+    priv trail: Vec<Stroke>,
+    priv route: Vec<Stroke>,
+    priv marks: Vec<Stroke>,
+    priv shaft: Vec<Stroke>,
+    priv head: Option<[(f32, f32); 3]> = .None,
+    priv chevrons: Vec<Stroke>,
+    priv junction: Option<(f32, f32)> = .None,
 }
 
 pub fn MapFrame.new() -> MapFrame {
-    .{ raster: Vec.filled<u8>(((MAP_BOTTOM - MAP_TOP) * WIDTH).to_u64(), 0) }
+    .{ roads: Vec.filled<u8>(((MAP_BOTTOM - MAP_TOP) * WIDTH / 2).to_u64(), 0),
+       trail: Vec.with_capacity<Stroke>(255), route: Vec.with_capacity<Stroke>(160),
+       marks: Vec.with_capacity<Stroke>(16), shaft: Vec.with_capacity<Stroke>(24),
+       chevrons: Vec.with_capacity<Stroke>(6) }
 }
 
 @budget(max_heap_allocs: 0)
 pub fn MapFrame.clear(mut frame: MapFrame) {
-    std.slice.fill(mut frame.raster.view_of_mut(), 0)
+    std.slice.fill(mut frame.roads.view_of_mut(), 0)
+    frame.trail.clear()
+    frame.route.clear()
+    frame.marks.clear()
+    frame.shaft.clear()
+    frame.head = .None
+    frame.chevrons.clear()
+    frame.junction = .None
 }
 
-priv const MINOR: u8 = 2
-priv const MAJOR: u8 = 4
-priv const TRAIL: u8 = 6
-priv const CASING: u8 = 8
-priv const COURSE: u8 = 10
+priv fn visible(a: (f32, f32), b: (f32, f32), pad: f32) -> bool {
+    a.0.max(b.0) >= -pad && a.0.min(b.0) <= WIDTH.to_f32() + pad
+        && a.1.max(b.1) >= MAP_TOP.to_f32() - pad && a.1.min(b.1) <= MAP_BOTTOM.to_f32() + pad
+}
 
-/// Both endpoints have already been clipped to the panel, in absolute pixels.
-@budget(max_heap_allocs: 0)
-pub fn MapFrame.line(mut frame: MapFrame, a: (i16, i16), b: (i16, i16), ink: MapInk) {
-    let (radius, color): (i32, u8) = match ink {
-        .Minor => (1, MINOR),
-        .Major => (3, MAJOR),
-        .Trail => (2, TRAIL),
-        .Course => (9, CASING),
-        .Direction => (1, 12),
+priv fn map_line(mut frame: MapFrame, a: (f32, f32), b: (f32, f32), ink: MapInk) {
+    match ink {
+        .Minor | .Major => draw_street(mut frame, a, b, ink == .Major),
+        .Trail => {
+            if frame.trail.len() < 255 && visible(a, b, 3.5) { frame.trail.push(map_stroke(a, b)) }
+        },
+        .Course => {
+            if frame.route.len() < 160 && visible(a, b, 10.0) { frame.route.push(map_stroke(a, b)) }
+        },
     }
-    let ((x, y), (ex, ey)) = if a.1 <= b.1 { (a, b) } else { (b, a) }
-    let x0 = x.to_i32()
-    let y0 = y.to_i32()
-    let dx = ex.to_i32() - x0
-    let dy = ey.to_i32() - y0
-    let length2 = dx * dx + dy * dy
-    let pad = radius + 1
-    let top = std.num.max(MAP_TOP.to_i32(), y0 - radius)
-    let bottom = std.num.min(MAP_BOTTOM.to_i32(), ey.to_i32() + pad)
-    for row in top..bottom {
-        let ry = row - y0
-        let first = if dy == 0 { x0 } else { x0 + dx * std.num.max(0, ry - pad) / dy }
-        let last = if dy == 0 { ex.to_i32() } else { x0 + dx * std.num.min(dy, ry + pad) / dy }
-        let left = std.num.max(0, std.num.min(first, last) - radius)
-        let right = std.num.min(WIDTH.to_i32(), std.num.max(first, last) + pad)
-        let base = (row.to_u32() - MAP_TOP) * WIDTH
-        for col in left..right {
-            let rx = col - x0
-            let along = rx * dx + ry * dy
-            let (d2, scale): (i32, i32) = if along <= 0 {
-                (rx * rx + ry * ry, 1)
-            } else if along >= length2 {
-                let u = rx - dx
-                let v = ry - dy
-                (u * u + v * v, 1)
-            } else {
-                let cross = rx * dy - ry * dx
-                (cross * cross, length2)
-            }
-            if d2 >= pad * pad * scale { continue }
-            let index = if color == CASING && d2 < 49 * scale {
-                if d2 <= 36 * scale { COURSE } else { COURSE - 1 }
-            } else if d2 <= radius * radius * scale { color } else { color - 1 }
-            let at = (base + col.to_u32()).to_u64()
-            if frame.raster[at] < index { frame.raster[at] = index }
+}
+
+// Match the multiply-only root used for subpixel coverage in map/raster.rs.
+priv fn map_root(x: f32) -> f32 {
+    if x <= 0.0 { return 0.0 }
+    let r = std.f32.from_bits(0x5f3759df - (x.to_bits() >> 1))
+    for _ in 0..3 { r *= 1.5 - 0.5 * x * r * r }
+    x * r
+}
+
+@derive(Copy)
+priv struct Slab { priv centre: f32, priv slope: f32, priv half: f32 }
+
+priv fn slab(k: (f32, f32), c: (f32, f32), half: f32) -> Slab {
+    if k.0.abs() < 0.0001 { return .{ centre: 0.0, slope: 0.0, half: std.f32.INFINITY } }
+    let per = 1.0 / k.0
+    let ratio = k.1 * per
+    .{ centre: c.0 + ratio * c.1, slope: -ratio, half: half * per.abs() }
+}
+
+/// Intersect two perpendicular strips to give streets square ends.
+priv fn draw_street(mut frame: MapFrame, a: (f32, f32), b: (f32, f32), major: bool) {
+    let half = if major { 4.5f32 } else { 2.5f32 }
+    if !visible(a, b, half + 1.0) { return }
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+    let length = map_root(dx * dx + dy * dy)
+    let (ux, uy) = if length > 0.001 {
+        let inv = 1.0 / length
+        (dx * inv, dy * inv)
+    } else { (1.0f32, 0.0f32) }
+    let centre = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
+    let along = length / 2.0 + half
+    let reach = uy.abs() * along + ux.abs() * half
+    let p = slab((-uy, ux), centre, half)
+    let q = slab((ux, uy), centre, along)
+    let first = (centre.1 - reach - 0.5).max(MAP_TOP.to_f32()).ceil().to_u32_sat()
+    let last = (centre.1 + reach - 0.5).min((MAP_BOTTOM - 1).to_f32()).to_u32_sat()
+    let shift = if major { 2u32 } else { 0u32 }
+    for y in first..=last {
+        let row = y.to_f32() + 0.5
+        let pc = p.centre + p.slope * row
+        let qc = q.centre + q.slope * row
+        let left = (pc - p.half).max(qc - q.half).max(0.0)
+        let right = (pc + p.half).min(qc + q.half).min(WIDTH.to_f32())
+        if left >= right { continue }
+        for x in left.to_u32()..right.ceil().to_u32() {
+            let share = right.min(x.to_f32() + 1.0) - left.max(x.to_f32())
+            let steps = (share * 3.0 + 0.5).to_u8()
+            let index = (((y - MAP_TOP) * WIDTH + x) / 2).to_u64()
+            let bit = (shift + (x % 2) * 4).to_u8()
+            let old = frame.roads[index]
+            if steps > ((old >> bit) & 3) { frame.roads[index] = (old & (255u8 ^ (3u8 << bit))) | (steps << bit) }
         }
     }
 }
 
-pub fn MapFrame.direction(mut frame: MapFrame, c: Projection, at: (f32, f32), tangent: (f32, f32)) {
-    let .Some((x, y)) = c.point(at) else { return }
-    let (rx, ry) = c.rider()
-    if (rx - x) * (rx - x) + (ry - y) * (ry - y) < 400 { return }
-    let dx = tangent.0 * c.cos - tangent.1 * c.sin
-    let dy = -(tangent.0 * c.sin + tangent.1 * c.cos)
-    let tip = ((x.to_f32() + 1.75 * dx).round().to_i16(), (y.to_f32() + 1.75 * dy).round().to_i16())
-    for side in [-3.5f32, 3.5] {
-        let a = (x.to_f32() - 1.75 * dx - side * dy).round().to_i16()
-        let b = (y.to_f32() - 1.75 * dy + side * dx).round().to_i16()
-        frame.line((a, b), tip, .Direction)
+@derive(Copy)
+priv struct Stroke {
+    priv a: (f32, f32),
+    priv b: (f32, f32),
+    priv per_squared: f32,
+}
+
+priv fn map_stroke(a: (f32, f32), b: (f32, f32)) -> Stroke {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+    let squared = dx * dx + dy * dy
+    .{ a, b, per_squared: if squared > 0.0 { 1.0 / squared } else { 0.0 } }
+}
+
+priv struct Coverage {
+    priv cells: [u8; 240] = [0; 240],
+    priv first: u32 = WIDTH,
+    priv end: u32 = 0,
+}
+
+priv fn Coverage.stroke(mut c: Coverage, s: Stroke, half: f32, y: f32) {
+    let (a, b) = (s.a, s.b)
+    let reach = half + 0.5
+    if y < a.1.min(b.1) - reach || y > a.1.max(b.1) + reach { return }
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+    let (u, v) = if dy != 0.0 {
+        (a.0 + ((y - reach - a.1) / dy).clamp(0.0, 1.0) * dx,
+         a.0 + ((y + reach - a.1) / dy).clamp(0.0, 1.0) * dx)
+    } else { (a.0, b.0) }
+    let left = (u.min(v) - reach).to_u32_sat()
+    let right = (u.max(v) + reach).ceil().min(WIDTH.to_f32()).to_u32_sat()
+    if left >= right { return }
+    c.first = min_u32(c.first, left)
+    c.end = max_u32(c.end, right)
+    for x in left..right {
+        let i = x.to_u64()
+        if c.cells[i] == 15 { continue }
+        let px = x.to_f32() + 0.5
+        let t = (((px - a.0) * dx + (y - a.1) * dy) * s.per_squared).clamp(0.0, 1.0)
+        let (qx, qy) = (a.0 + t * dx - px, a.1 + t * dy - y)
+        let near = qx * qx + qy * qy
+        if near >= reach * reach { continue }
+        let cover = if near <= (half - 0.5) * (half - 0.5) { 15u8 }
+            else { ((reach - map_root(near)).clamp(0.0, 1.0) * 15.0 + 0.5).to_u8() }
+        c.cells[i] = std.num.max(c.cells[i], cover)
     }
+}
+
+priv fn Coverage.triangle(mut c: Coverage, head: [(f32, f32); 3], outline: f32, y: f32) {
+    let left = WIDTH.to_f32()
+    let right = 0.0f32
+    for i in 0u64..3 {
+        let a = head[i]
+        let b = head[(i + 1) % 3]
+        c.stroke(map_stroke(a, b), outline, y)
+        if a.1 == b.1 || y < a.1.min(b.1) || y > a.1.max(b.1) { continue }
+        let x = a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0)
+        left = left.min(x)
+        right = right.max(x)
+    }
+    let first = (left - 0.5).ceil().to_u32_sat()
+    let end = (right + 0.5).min(WIDTH.to_f32()).to_u32_sat()
+    if first >= end { return }
+    c.first = min_u32(c.first, first)
+    c.end = max_u32(c.end, end)
+    for x in first..end { c.cells[x.to_u64()] = 15 }
+}
+
+priv fn Coverage.paint(mut c: Coverage, row: f32, mut pixels: [u16], strokes: [Stroke],
+                       half: f32, ink: u16, head: Option<[(f32, f32); 3]> = .None, outline: f32 = 0.0) {
+    if strokes.is_empty() { return }
+    for s in strokes { c.stroke(s, half, row) }
+    if head is .Some(triangle) { c.triangle(triangle, outline, row) }
+    for x in c.first..c.end {
+        let i = x.to_u64()
+        pixels[i] = mix565(ink, pixels[i], c.cells[i])
+        c.cells[i] = 0
+    }
+    c.first = WIDTH
+    c.end = 0
 }
 
 priv fn paint_ground(frame: MapFrame, left: u32, light: bool, theme: Theme,
                      band: Band, mut pixels: [u16]) {
-    let ground = map_ink(rgb565(0x10, 0x10, 0x12), light)
+    let ground = map_ink(MAP_GROUND, light)
     let minor = map_ink(rgb565(0x2a, 0x2a, 0x2d), light)
     let major = map_ink(rgb565(0x44, 0x44, 0x48), light)
     let trail = map_ink(rgb565(0x1f, 0x4a, 0x78), light)
-    let casing = map_ink(rgb565(0x04, 0x26, 0x4c), light)
-    let palette: [u16; 13] = [
-        ground, mix565(minor, ground, 8), minor, mix565(major, ground, 8), major,
-        mix565(trail, ground, 8), trail, mix565(casing, ground, 8), casing,
-        mix565(theme.focus, casing, 8), theme.focus, mix565(casing, theme.focus, 8), casing,
-    ]
-    for row in band.y..band_end(band) {
-        let src = (row - MAP_TOP) * WIDTH
-        let dst = (row - band.y) * WIDTH
+    let casing = map_ink(MAP_CASING, light)
+    let palette: [u16; 16] = [0; 16]
+    for i in 0u8..16 {
+        palette[i.to_u64()] = mix565(major, mix565(minor, ground, (i & 3) * 5), (i >> 2) * 5)
+    }
+    let cover = Coverage {}
+    for y in band.y..band_end(band) {
+        let src = (y - MAP_TOP) * WIDTH
+        let dst = ((y - band.y) * WIDTH).to_u64()
         for x in left..WIDTH {
-            let index = frame.raster[(src + x).to_u64()]
-            pixels[(dst + x).to_u64()] = palette[index.to_u64()]
+            let byte = frame.roads[((src + x) / 2).to_u64()]
+            pixels[dst + x.to_u64()] = palette[((byte >> (4 * (x % 2)).to_u8()) & 15).to_u64()]
         }
+        let py = y.to_f32() + 0.5
+        cover.paint(py, mut pixels[dst..], frame.trail, 2.5, trail)
+        cover.paint(py, mut pixels[dst..], frame.route, 9.0, casing)
+        cover.paint(py, mut pixels[dst..], frame.route, 6.0, theme.focus)
+        cover.paint(py, mut pixels[dst..], frame.marks, 1.0, casing)
+        cover.paint(py, mut pixels[dst..], frame.shaft, 4.25, casing, frame.head, 1.75)
+        cover.paint(py, mut pixels[dst..], frame.shaft, 2.5, theme.on_tone, frame.head, 0.5)
+        cover.paint(py, mut pixels[dst..], frame.chevrons, 1.75, theme.warn)
     }
 }

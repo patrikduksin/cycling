@@ -18,9 +18,13 @@ pub fn Course.place(course: Course, origin: (i32, i32), east_per_e7: f32) -> Pla
     Placement { east: dx.to_f32() * east_per_e7, north: dy.to_f32() * M_PER_E7, scale }
 }
 
+priv fn placed(place: Placement, p: Point) -> Point {
+    .{ x: place.east + p.x * place.scale, y: place.north + p.y }
+}
+
 @budget(max_heap_allocs: 0)
 pub fn Course.vertex(course: Course, place: Placement, index: u64) -> Option<(f32, f32)> {
     if index >= course.line.len() { return .None }
-    let p = course.line[index].at
-    .Some((place.east + p.x * place.scale, place.north + p.y))
+    let p = placed(place, course.line[index].at)
+    .Some((p.x, p.y))
 }

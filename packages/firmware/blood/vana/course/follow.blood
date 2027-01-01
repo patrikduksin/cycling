@@ -80,6 +80,7 @@ priv fn reset_guidance(mut d: Directions) {
     d.event = .None
     d.nav = .{}
     reset_matcher(mut d.matcher)
+    d.leg = .{}
     if d.dropped {
         d.source = .Scan
         d.turns.list.clear()
@@ -147,10 +148,17 @@ pub fn Course.observe(mut course: Course, now: u64, fix: Option<Reading>,
     find_turns(mut course, 1000)
     let sample: Option<Observation> = .None
     if fix is .Some(f) && f.taken_ms <= now {
+        if course.directions.view().leg.last.is_none() {
+            let origin = (f.position.lat_e7, f.position.lon_e7)
+            let place = course.place(origin, east_scale(f.position))
+            let d = course.directions.view_of_mut()
+            d[0].leg.place = place
+        }
         sample = .Some(.{ at: f.taken_ms, point: project(course, f.position), heading: f.heading, speed: f.speed_mm_s })
     }
     let d = course.directions.view_of_mut()
     let found = follow_fix(mut d[0], course.line, now, sample, paused, mode == .Preview)
+    if sample is .Some(f) { observe_leg(mut d[0], course.line, f) }
     course.last_ms = now
     if d[0].nav.lost { course.here = .None }
     let .Some(m) = found else { return }

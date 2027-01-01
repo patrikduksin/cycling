@@ -8,6 +8,7 @@ priv struct ViewKey {
     priv live: bool,
     priv following: bool,
     priv loaded: bool,
+    priv route: (u64, u32, u32),
 }
 
 priv fn has_trail(app: App) -> bool {
@@ -20,7 +21,8 @@ priv fn visible_map(app: App) -> Option<(ViewKey, vana.ride.Pose)> {
     let pose = nav.view().last?
     let left = if app.radar_paired { vana.ui.RADAR_WIDTH } else { 0u32 }
     .Some((.{ revision: nav.view().revision, heading: pose.heading, left,
-        following: app.course.following(), loaded: app.course.loaded(), live: app.ride.pose().is_some() }, pose))
+        route: app.course.map_key(), following: app.course.following(),
+        loaded: app.course.loaded(), live: app.ride.pose().is_some() }, pose))
 }
 
 priv fn request_streets(mut map: Lookahead, app: App) {
@@ -39,65 +41,20 @@ priv fn request_streets(mut map: Lookahead, app: App) {
     map.streets.request(mut map.engine, pose.origin, pose.east_per_e7, camera.corners(), camera.town())
 }
 
-priv fn segment(mut frame: vana.ui.MapFrame, camera: vana.ui.Projection,
-                a: (f32, f32), b: (f32, f32), ink: vana.ui.MapInk) {
-    if camera.clip(a, b) is .Some(line) { frame.line(line.a, line.b, ink) }
-}
-
-priv fn route_layer(mut frame: vana.ui.MapFrame, camera: vana.ui.Projection,
-                    course: vana.course.Course, place: vana.course.Placement, start: vana.course.RouteStart,
-                    pose: vana.ride.Pose) {
-    let prev = start.point
-    let dx = pose.east - prev.0
-    let dy = pose.north - prev.1
-    let reach = 1.5 * camera.ahead_m().to_f32() + (dx * dx + dy * dy).sqrt()
-    let pitch = camera.mark_pitch_m()
-    let mark = start.remaining - (start.remaining / pitch).to_u32_sat().to_f32() * pitch
-    let walked = 0.0f32
-    let i = start.next
-    while course.vertex(place, i) is .Some(p) {
-        let x = p.0 - prev.0
-        let y = p.1 - prev.1
-        let len = (x * x + y * y).sqrt()
-        if len > 0.0 {
-            let span = len.min(reach - walked)
-            let end = (prev.0 + x * span / len, prev.1 + y * span / len)
-            segment(mut frame, camera, prev, end, .Course)
-            if start.joining {
-                while mark <= walked + span {
-                    let t = (mark - walked) / len
-                    let at = (prev.0 + t * x, prev.1 + t * y)
-                    frame.direction(camera, at, (x / len, y / len))
-                    mark += pitch
-                }
-            }
-            walked += len
-            if walked >= reach { break }
-        }
-        prev = p
-        i += 1
-    }
-}
-
 priv fn draw_ground(mut nav: Navigation, app: App, pose: vana.ride.Pose,
-                    camera: vana.ui.Projection, place: vana.course.Placement, route: Option<vana.course.RouteStart>) {
+                    camera: vana.ui.Projection, place: vana.course.Placement, route: Option<vana.course.RouteStart>,
+                    marker: Option<vana.course.MapMarker>) {
     nav.frame.clear()
     if app.terrain.road is .Some(road) {
         for s in road.view().streets.segments(.Some(pose.origin)) {
-            segment(mut nav.frame, camera, s.a, s.b, if s.major { .Major } else { .Minor })
+            nav.frame.street(camera, s.a, s.b, s.major)
         }
     }
     if route is .Some(start) {
-        route_layer(mut nav.frame, camera, app.course, place, start, pose)
-        return
+        nav.frame.course(camera, app.course, place, start, marker)
+    } else {
+        nav.frame.ridden(camera, nav.trail.crumbs())
     }
-    let prev: (f32, f32) = (0.0, 0.0)
-    for crumb in nav.trail.crumbs() {
-        let p = (crumb.east, crumb.north)
-        segment(mut nav.frame, camera, prev, p, .Trail)
-        prev = p
-    }
-    segment(mut nav.frame, camera, prev, (pose.east, pose.north), .Trail)
 }
 
 @budget(max_heap_allocs: 0)
@@ -113,10 +70,11 @@ priv fn prepare_map(mut app: App) {
         let has_track = track[0].trail.crumbs().len() >= 2
         if track[0].drawn != .Some(stamp) {
             let route = app.course.route_start(place, pose)
-            draw_ground(mut track[0], app, pose, camera, place, route)
+            let marker: Option<vana.course.MapMarker> = if key.live { app.course.map_marker(place) } else { .None }
+            draw_ground(mut track[0], app, pose, camera, place, route, marker)
             if route is .Some(start) {
                 has_track = true
-                if !start.joining { left_m = .Some(start.remaining.round().to_u32_sat()) }
+                if key.following { left_m = .Some(start.remaining.round().to_u32_sat()) }
             }
             track[0].drawn = .Some(stamp)
         } else if track[0].view is .Some(previous) {
@@ -126,7 +84,6 @@ priv fn prepare_map(mut app: App) {
         track[0].view = .Some(.{
             rider: camera.rider(), bar: camera.scale_bar(), live: key.live, left_m,
             has_track,
-            marker: if key.live { camera.marker(app.course, place) } else { .None },
         })
     } else { track[0].view = .None }
     app.navigation = .Some(move boxed)

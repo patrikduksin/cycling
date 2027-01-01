@@ -3,7 +3,6 @@ namespace vana.ui
 @derive(Copy)
 pub struct MapView {
     pub live: bool = true,
-    pub marker: MapMarker = .None,
     pub rider: (i32, i32),
     pub has_track: bool = true,
     pub left_m: Option<u32> = .None,
@@ -122,7 +121,7 @@ pub fn paint_map(screen: Screen, frame: MapFrame, view: Option<MapView>,
             let ground = Band { y: top, rows: bottom - top }
             let offset = ((top - y) * WIDTH).to_u64()
             paint_ground(frame, left, screen.light, theme, ground, mut pixels[offset..])
-            map_markers(map, theme, ground, mut pixels[offset..])
+            map_markers(frame, map, theme, screen.light, ground, mut pixels[offset..])
             if !map.has_track {
                 draw_text_raw(band, mut pixels, .BodyCaption, left, map.rider.1.to_u32() - 49, WIDTH - left + 1,
                               .Center, theme.sub, "DRAWS AS YOU RIDE")
@@ -158,10 +157,17 @@ pub fn paint_map(screen: Screen, frame: MapFrame, view: Option<MapView>,
     }
 }
 
-priv fn map_markers(map: MapView, theme: Theme, band: Band, mut pixels: [u16]) {
-    map_course(map, theme, band, mut pixels)
+priv fn map_markers(frame: MapFrame, map: MapView, theme: Theme, light: bool, band: Band, mut pixels: [u16]) {
+    if frame.junction is .Some(at) && visible(at, at, 13.0) {
+        let x = (4.0 * at.0).round().to_i32()
+        let y = (4.0 * at.1).round().to_i32()
+        fill_disc(band, mut pixels, x, y, 48, map_ink(MAP_GROUND, light))
+        fill_disc(band, mut pixels, x, y, 40, theme.warn)
+        fill_disc(band, mut pixels, x, y, 22, theme.on_fill)
+        fill_disc(band, mut pixels, x, y, 14, theme.on_tone)
+    }
     let (x, y) = map.rider
-    let ink = if !map.live { theme.sub } else if map.marker is .Junction { .. } { theme.warn } else { theme.focus }
+    let ink = if !map.live { theme.sub } else if frame.junction.is_some() { theme.warn } else { theme.focus }
     fill_disc(band, mut pixels, 4 * x, 4 * y, 58, theme.on_fill)
     fill_disc(band, mut pixels, 4 * x, 4 * y, 50, theme.on_tone)
     paint_glyphs(band, mut pixels, .Symbol, (x - 10).to_u32(), (y - 10).to_u32(), ink, "v")

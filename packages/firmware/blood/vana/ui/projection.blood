@@ -64,16 +64,17 @@ pub fn Projection.scale_bar(c: Projection) -> (u32, u32) {
     ((50.0 * c.scale).round().to_u32(), 50)
 }
 
-priv fn Projection.screen(c: Projection, p: (f32, f32)) -> (f32, f32) {
+priv fn projected(c: Projection, p: (f32, f32)) -> (f32, f32) {
     let east = p.0 - c.pose.east
     let north = p.1 - c.pose.north
     let (x, y) = c.rider()
-    ((x.to_f32() + (east * c.cos - north * c.sin) * c.scale).round(),
-     (y.to_f32() - (east * c.sin + north * c.cos) * c.scale).round())
+    (x.to_f32() + (east * c.cos - north * c.sin) * c.scale,
+      y.to_f32() - (east * c.sin + north * c.cos) * c.scale)
 }
 
 pub fn Projection.point(c: Projection, p: (f32, f32)) -> Option<(i32, i32)> {
-    let (x, y) = c.screen(p)
+    let at = projected(c, p)
+    let (x, y) = (at.0.round(), at.1.round())
     if x >= c.left.to_f32() && x < 240.0 && y >= MAP_TOP.to_f32() && y < MAP_BOTTOM.to_f32() {
         return .Some((x.to_i32(), y.to_i32()))
     }
@@ -112,8 +113,8 @@ priv fn across(a: (f32, f32), b: (f32, f32), lo: f32, hi: f32) -> (f32, f32) {
 }
 
 pub fn Projection.clip(c: Projection, a: (f32, f32), b: (f32, f32)) -> Option<Segment> {
-    let p = c.screen(a)
-    let q = c.screen(b)
+    let p = projected(c, a)
+    let q = projected(c, b)
     let left = c.left.to_f32()
     if (p.0 < left && q.0 < left) || (p.0 > 239.0 && q.0 > 239.0) { return .None }
     let u = across(p, q, left, 239.0)

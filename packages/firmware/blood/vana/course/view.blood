@@ -53,53 +53,6 @@ priv fn scaled_chord_error(a: Dot, b: Dot, p: Dot) -> i64 {
     cross * cross
 }
 
-/// First visible leg, in the same frame as Course.vertex. Following uses
-/// the held match (the missed junction off course), never a nearer leg
-/// on the way back. Before joining, prefer nearby legs going our way.
-@derive(Copy)
-pub struct RouteStart {
-    pub point: (f32, f32),
-    pub next: u64,
-    pub remaining: f32,
-    pub joining: bool,
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Course.route_start(course: Course, place: Placement, pose: vana.ride.Pose) -> Option<RouteStart> {
-    if !course.loaded() { return .None }
-    let matcher = course.directions.view().matcher
-    let joining = matcher_joining(matcher)
-    let v = course.matched
-    let next: u64 = 1
-    if joining {
-        let here = Point { x: (pose.east - place.east) / place.scale.max(0.000001), y: pose.north - place.north }
-        let best = std.f32.MAX
-        let aligned = false
-        for end in 1..course.line.len() {
-            let at = match_nearest_on(course.line, here, end)
-            let ours = at.off <= 25.0 && pose.heading.is_some()
-                && !match_is_against(pose.heading, course.line[end - 1].at, course.line[end].at)
-            if (ours && !aligned) || (ours == aligned && at.off <= best) {
-                aligned = ours
-                best = at.off
-                next = end
-                v = at.point
-            }
-        }
-    } else {
-        if !matcher_following(matcher) { return .None }
-        let high = course.line.len()
-        while next < high {
-            let mid = (next + high) / 2
-            if course.line[mid].along <= v.along { next = mid + 1 } else { high = mid }
-        }
-    }
-    .Some(.{
-        point: (place.east + v.at.x * place.scale, place.north + v.at.y), next, joining,
-        remaining: (course.line[course.line.len() - 1].along - v.along).max(0.0),
-    })
-}
-
 pub fn Course.view(course: Course) -> View {
     if !course.loaded() { return View {} }
     let finish = course.line[course.line.len() - 1]

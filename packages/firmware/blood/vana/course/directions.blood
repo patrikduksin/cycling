@@ -16,6 +16,7 @@ priv struct Directions {
     priv scan: TurnScan = .{},
     priv turns: Turns = .{},
     priv matcher: Matcher = .{},
+    priv leg: RouteLeg = .{},
     priv nav: Navigator = .{},
     priv event: Option<NavEvent> = .None,
     priv dropped: bool = false,

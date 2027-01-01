@@ -1,93 +1,137 @@
 namespace vana.ui
 
-@derive(Copy)
-pub enum MapMarker {
-    None,
-    Turn { stem: Segment, tip: (i16, i16) },
-    Junction { towards: (i16, i16), visible: bool },
+priv const ORIGIN: (f32, f32) = (0.0, 0.0)
+
+priv fn separation(a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+    (dx * dx + dy * dy).sqrt()
 }
 
-pub fn Projection.marker(c: Projection, course: vana.course.Course, place: vana.course.Placement) -> MapMarker {
-    let arm_mm = (12_000.0 / c.scale).to_u32()
-    let .Some(marker) = course.map_marker(place, arm_mm) else { return .None }
-    match marker {
-        .Turn { before, at, after } => {
-            if c.point(at).is_none() { return .None }
-            let .Some(stem) = c.clip(before, at) else { return .None }
-            let .Some(head) = c.clip(at, after) else { return .None }
-            .Turn { stem, tip: head.b }
-        },
-        .Junction(at) => {
-            let .Some(line) = c.clip((c.pose.east, c.pose.north), at) else { return .None }
-            .Junction { towards: line.b, visible: c.point(at).is_some() }
-        },
-    }
+priv fn Projection.puck(c: Projection) -> (f32, f32) {
+    let (x, y) = c.rider()
+    (x.to_f32(), y.to_f32())
 }
 
-priv fn wings(band: Band, mut pixels: [u16], tip: (i32, i32), dx: f32, dy: f32,
-              size: f32, radius: i32, ink: u16) {
-    for side in [-1.0f32, 1.0] {
-        let x = tip.0 - (size * (dx + dy * side)).round().to_i32()
-        let y = tip.1 - (size * (dy - dx * side)).round().to_i32()
-        stroke(band, mut pixels, x, y, tip.0, tip.1, radius, ink)
+pub fn MapFrame.street(mut frame: MapFrame, c: Projection, a: (f32, f32), b: (f32, f32), major: bool) {
+    draw_street(mut frame, projected(c, a), projected(c, b), major)
+}
+
+/// Merge up to sixteen projected segments while each intermediate point
+/// remains within 0.35 pixels of the chord.
+priv struct Run {
+    priv anchor: (f32, f32),
+    priv passed: [(f32, f32); 16] = [ORIGIN; 16],
+    priv count: u64 = 0,
+    priv ink: MapInk,
+}
+
+priv fn Run.straight(run: Run, p: (f32, f32)) -> bool {
+    if run.count == run.passed.len() { return false }
+    let a = run.anchor
+    let (dx, dy) = (p.0 - a.0, p.1 - a.1)
+    let squared = dx * dx + dy * dy
+    let per = if squared > 0.0 { 1.0 / squared } else { 0.0f32 }
+    for (x, y) in run.passed[..run.count] {
+        let t = (((x - a.0) * dx + (y - a.1) * dy) * per).clamp(0.0, 1.0)
+        let (qx, qy) = (a.0 + t * dx - x, a.1 + t * dy - y)
+        if qx * qx + qy * qy > 0.35 * 0.35 { return false }
     }
+    true
+}
+
+priv fn Run.flush(mut run: Run, mut frame: MapFrame) {
+    if run.count == 0 { return }
+    let end = run.passed[run.count - 1]
+    map_line(mut frame, run.anchor, end, run.ink)
+    run.anchor = end
+    run.count = 0
+}
+
+priv fn Run.add(mut run: Run, mut frame: MapFrame, p: (f32, f32)) {
+    if !run.straight(p) { run.flush(mut frame) }
+    run.passed[run.count] = p
+    run.count += 1
+}
+
+pub fn MapFrame.ridden(mut frame: MapFrame, c: Projection, crumbs: [vana.ride.Crumb]) {
+    let run = Run { anchor: c.puck(), ink: .Trail }
+    for i in 0..crumbs.len() {
+        let crumb = crumbs[crumbs.len() - 1 - i]
+        run.add(mut frame, projected(c, (crumb.east, crumb.north)))
+        if frame.trail.len() == 255 { return }
+    }
+    run.flush(mut frame)
 }
 
 @budget(max_heap_allocs: 0)
-priv fn map_course(map: MapView, theme: Theme, band: Band, mut pixels: [u16]) {
-    match map.marker {
+pub fn MapFrame.course(mut frame: MapFrame, c: Projection, course: vana.course.Course,
+                       place: vana.course.Placement, start: vana.course.RouteStart,
+                       marker: Option<vana.course.MapMarker>) {
+    let extra = if marker is .Some(.Junction(at)) { separation((c.pose.east, c.pose.north), at) } else { 0.0f32 }
+    let stop = start.remaining - (1.5 * c.ahead_m().to_f32() + extra)
+    let run = Run { anchor: projected(c, start.point), ink: .Course }
+    let path = start
+    while course.advance(place, mut path, stop) {
+        run.add(mut frame, projected(c, path.point))
+        if frame.route.len() == 160 { break }
+    }
+    run.flush(mut frame)
+    if start.joining { frame.directions(c, course, place, start.remaining, stop) }
+    match marker {
+        .Some(.Turn { at, remaining }) => turn_arrow(mut frame, c, course, place, start, projected(c, at), remaining),
+        .Some(.Junction(at)) => return_to_junction(mut frame, c, projected(c, at)),
         .None => {},
-        .Turn { stem, tip } => {
-            let (x, y) = (stem.b.0.to_i32(), stem.b.1.to_i32())
-            let (tx, ty) = (tip.0.to_i32(), tip.1.to_i32())
-            let sy = stem.a.1.to_i32()
-            if std.num.min(sy, std.num.min(y, ty)) - 16 >= band_end(band).to_i32()
-                || std.num.max(sy, std.num.max(y, ty)) + 16 < band.y.to_i32() { return }
-            let dx = (tx - x).to_f32()
-            let dy = (ty - y).to_f32()
-            let length = (dx * dx + dy * dy).sqrt()
-            if length < 1.0 { return }
-            for (r, ink) in [(4i32, theme.on_fill), (2, theme.on_tone)] {
-                stroke(band, mut pixels, stem.a.0.to_i32(), sy, x, y, r, ink)
-                stroke(band, mut pixels, x, y, tx, ty, r, ink)
-                wings(band, mut pixels, (tx, ty), dx / length, dy / length, 8.0, r, ink)
-            }
-        },
-        .Junction { towards, visible } => {
-            let (x, y) = (towards.0.to_i32(), towards.1.to_i32())
-            let (rx, ry) = map.rider
-            if std.num.min(ry, y) - 13 >= band_end(band).to_i32()
-                || std.num.max(ry, y) + 13 < band.y.to_i32() { return }
-            if visible {
-                fill_disc(band, mut pixels, 4 * x, 4 * y, 48, theme.bg)
-                fill_disc(band, mut pixels, 4 * x, 4 * y, 40, theme.warn)
-                fill_disc(band, mut pixels, 4 * x, 4 * y, 22, theme.on_fill)
-                fill_disc(band, mut pixels, 4 * x, 4 * y, 14, theme.on_tone)
-            }
-            let dx = (x - rx).to_f32()
-            let dy = (y - ry).to_f32()
-            let length = (dx * dx + dy * dy).sqrt()
-            let along = (length / 2.0 - 15.0).max(25.0)
-            let end = length - if visible { 14.0 } else { 2.0 }
-            for _ in 0..3 {
-                if along > end { break }
-                let tip = (rx + (along * dx / length).round().to_i32(),
-                           ry + (along * dy / length).round().to_i32())
-                wings(band, mut pixels, tip, dx / length, dy / length, 5.0, 2, theme.warn)
-                along += 15.0
-            }
-        },
     }
 }
 
-priv fn stroke(band: Band, mut pixels: [u16], x: i32, y: i32, ex: i32, ey: i32, r: i32, ink: u16) {
-    if std.num.max(y, ey) + r < band.y.to_i32()
-        || std.num.min(y, ey) - r >= band_end(band).to_i32() { return }
-    let dx = ex - x
-    let dy = ey - y
-    let n = std.num.max(dx.abs(), dy.abs())
-    if n == 0 { return }
-    for i in 0..=n {
-        fill_disc(band, mut pixels, 4 * x + 4 * dx * i / n, 4 * y + 4 * dy * i / n, 4 * r, ink)
+priv fn wings(mut strokes: Vec<Stroke>, tip: (f32, f32), ux: f32, uy: f32, depth: f32, half: f32) {
+    for side in [-1.0f32, 1.0] {
+        let wing = (tip.0 - ux * depth - uy * half * side, tip.1 - uy * depth + ux * half * side)
+        strokes.push(map_stroke(wing, tip))
+    }
+}
+
+priv fn MapFrame.directions(mut frame: MapFrame, c: Projection, course: vana.course.Course,
+                            place: vana.course.Placement, remaining: f32, stop: f32) {
+    let pitch = c.mark_pitch_m()
+    let nudge = 1.0 / c.scale
+    let first = (stop.max(remaining - 320.0 / c.scale) / pitch).ceil().to_u32_sat()
+    let last = (remaining.min(course.total_m() - nudge) / pitch).to_u32_sat()
+    for k in first..=last {
+        let metres = k.to_f32() * pitch
+        let tip = projected(c, course.from_end(place, metres))
+        if separation(tip, c.puck()) <= 18.0 || !visible(tip, tip, 3.5) { continue }
+        let behind = projected(c, course.from_end(place, metres + nudge))
+        let length = separation(behind, tip)
+        if length <= 0.0 { continue }
+        let ux = (tip.0 - behind.0) / length
+        let uy = (tip.1 - behind.1) / length
+        wings(mut frame.marks, (tip.0 + ux * 1.75, tip.1 + uy * 1.75), ux, uy, 3.5, 3.5)
+        if frame.marks.len() == 16 { break }
+    }
+}
+
+priv fn leaves(from: f32, to: f32, low: f32, high: f32) -> f32 {
+    if to > from { return (high - from) / (to - from) }
+    if to < from { return (low - from) / (to - from) }
+    std.f32.INFINITY
+}
+
+priv fn return_to_junction(mut frame: MapFrame, c: Projection, at: (f32, f32)) {
+    frame.junction = .Some(at)
+    let rider = c.puck()
+    let t = leaves(rider.0, at.0, c.left.to_f32(), WIDTH.to_f32())
+        .min(leaves(rider.1, at.1, MAP_TOP.to_f32(), MAP_BOTTOM.to_f32())).min(1.0)
+    let towards = (rider.0 + t * (at.0 - rider.0), rider.1 + t * (at.1 - rider.1))
+    let length = separation(rider, towards)
+    if length < 1.0 { return }
+    let ux = (towards.0 - rider.0) / length
+    let uy = (towards.1 - rider.1) / length
+    let nearest = (length / 2.0 - 15.0).max(14.5 + 1.75 + 6.0)
+    let furthest = length - 1.75 - if visible(at, at, 13.0) { 12.0 } else { 0.0 }
+    for k in 0u32..3 {
+        let along = nearest + k.to_f32() * 15.0
+        if along > furthest { break }
+        wings(mut frame.chevrons, (rider.0 + ux * along, rider.1 + uy * along), ux, uy, 6.0, 5.0)
     }
 }

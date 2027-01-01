@@ -98,3 +98,18 @@ test "a live GPS fix reaches this pass and only an empty ring ends the discard a
         assert rx.loss == 3 && app.sentences() == 1
     }
 }
+
+test "a quiet panel does not cancel a 260 ms USB tap and real input takes over" {
+    let point = vana.app.Contact.Down { x: 172, y: 270 }
+    let input = TouchInput { mode: .Ready }
+    assert live_touch(mut input, 0, .Idle) == .Some(.Idle)
+    inject_touch(mut input, 0, point)
+    assert live_touch(mut input, 260, .Idle).is_none()
+    inject_touch(mut input, 270, .Up)
+    assert live_touch(mut input, 280, .Idle) == .Some(.Idle)
+    inject_touch(mut input, 300, point)
+    assert live_touch(mut input, 400, point) == .Some(.Invalid)
+    assert live_touch(mut input, 430, point) == .Some(point)
+    inject_touch(mut input, 500, point)
+    assert live_touch(mut input, 1500, .Idle) == .Some(.Idle)
+}

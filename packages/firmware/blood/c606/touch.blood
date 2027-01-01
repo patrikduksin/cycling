@@ -24,6 +24,22 @@ priv struct TouchInput {
     errors: u32 = 0,
     invalid: u32 = 0,
     last: [u8; 7] = [0; 7],
+    replay_until: u64 = 0,
+}
+
+priv fn inject_touch(mut t: TouchInput, now: u64, point: vana.app.Contact) {
+    t.replay_until = if point is .Down { .. } { now.saturating_add(1000) } else { 0 }
+}
+
+// A quiet touch controller reports Idle every 30 ms, including between USB
+// events. Real contact or a bus fault interrupts the simulated gesture.
+priv fn live_touch(mut t: TouchInput, now: u64, point: vana.app.Contact) -> Option<vana.app.Contact> {
+    if now < t.replay_until {
+        if point == .Idle { return .None }
+        t.replay_until = 0
+        return .Some(.Invalid)
+    }
+    .Some(point)
 }
 
 priv fn open_touch() -> TouchInput needs { TouchBus } {
@@ -61,7 +77,7 @@ priv fn poll_touch(mut t: TouchInput, now: u64) -> Option<vana.app.Contact> need
         vana.app.Contact.Invalid
     }
     if contact == .Invalid { t.invalid = t.invalid.saturating_add(1) }
-    .Some(contact)
+    live_touch(mut t, now, contact)
 }
 
 priv fn read_touch() -> Option<[u8; 7]> needs { TouchBus } {

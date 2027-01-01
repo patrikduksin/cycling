@@ -235,6 +235,7 @@ priv fn vana_command(mut device: Device, now: u64, payload: str) -> vana.console
     let .Some(event) = input else {
         return .{ status: "INVALID", data: "unknown event" }
     }
+    if event is .Contact(point) { inject_touch(mut device.touch, now, point) }
     drive(mut device, now, event)
     device.next_frame = 0
     let status = if device.app.error().is_some() { "ERROR" } else { "OK" }

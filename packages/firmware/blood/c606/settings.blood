@@ -41,7 +41,12 @@ priv fn power_command(mut device: Device, now: u64, text: str) -> vana.console.R
     } else if text == "POWER WAKE" {
         drive(mut device, now, .Standby(.Wake))
     }
-    .{ data: "standby=${device.app.standby()} dimmed=${device.app.dimmed()} brightness=${device.app.brightness()} idle_ms=${device.app.inactive_ms(now)}" }
+    let prompt = match device.app.power_prompt() {
+        .None => "none",
+        .Some(.Confirm) => "confirm",
+        .Some(.Warning(_)) => "warning",
+    }
+    .{ data: "standby=${device.app.standby()} prompt=$prompt dimmed=${device.app.dimmed()} brightness=${device.app.brightness()} idle_ms=${device.app.inactive_ms(now)}" }
 }
 
 priv fn wifi_command(mut device: Device, now: u64, text: str) -> vana.console.Reply

@@ -58,8 +58,9 @@ a session. Close the session before running another device operation.
 | `COMPANION` | Ports, power, GNSS startup, retries and UART loss. |
 | `BATTERY`, `SENSORS` | Level, millivolts, charging, discharge estimate, pressure, temperature, altitude, ambient light and freshness. |
 | `ACTIVITY`, `VANA ACT`, `VANA MOVE`, `VANA BACK` | Wake or send a button press. The first press or contact after dimming only wakes the screen. |
+| `VANA DOWN x y`, `VANA UP` | Send a tap or drag in display pixels. During a gesture, USB owns the contact for at most one second after each DOWN. A physical touch or bus fault cancels it. |
 | `SOUND LIST`, `SOUND PLAY 10`, `SOUND STATUS`, `SOUND STOP` | Check the pattern, submission and elapsed time. Listen on the bike to verify sound. |
-| `POWER SLEEP`, `POWER STATUS`, `POWER WAKE` | At Home, show standby for 20 seconds, then turn off the backlight. USB stays available. A button or touch wakes the bike. Dimming works even when touch is offline. |
+| `POWER SLEEP`, `POWER STATUS`, `POWER WAKE` | At Home, show standby for 20 seconds, then turn off the backlight. Status includes the pending prompt, either `none`, `confirm` or `warning`. USB stays available. A button or touch wakes the bike. |
 | `RESTART` | Reboot after the reply. Export RAM rides first. Reboot loses uncommitted samples. |
 
 At Home, press BACK and choose **Sleep** or press ACT within eight seconds.

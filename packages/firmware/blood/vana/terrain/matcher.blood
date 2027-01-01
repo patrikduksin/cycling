@@ -1,0 +1,271 @@
+/// Match one GPS fix across all ready tiles. Only finish commits a fix,
+/// so a cache miss can discard the search without advancing hysteresis.
+namespace vana.terrain
+
+priv const RADIUS_M: f32 = 40.0
+priv const DISTANCE_M: f32 = 15.0
+priv const HEADING_DEG: f32 = 35.0
+priv const WRONG_WAY: f32 = 4.0
+priv const SAME_BONUS: f32 = 1.0
+priv const JOINED_BONUS: f32 = 0.5
+priv const SWITCH: f32 = 1.0
+priv const PAST_NODE: f32 = 2.0
+priv const REVERSE_DEG: f32 = 135.0
+priv const HELD_DEG: f32 = 60.0
+priv const LOST_FIXES: u8 = 3
+
+@derive(Copy)
+pub struct Matched {
+    pub tile: TileId,
+    pub edge: u16,
+    /// Projection from point segment towards segment + 1.
+    pub segment: u16,
+    pub fraction: f32,
+    /// From node to end node, unknown until a heading is available.
+    pub forward: Option<bool>,
+    pub offset_m: f32,
+    pub z_dm: i32,
+    pub class: u8,
+    pub flags: u8,
+    pub confidence: u8,
+    /// Metres along this edge since entry or the last reversal.
+    pub ridden_m: f32,
+}
+
+pub struct Matcher {
+    priv current: Option<Matched> = .None,
+    priv challenger: Option<(TileId, u16)> = .None,
+    priv misses: u8 = 0,
+    priv run_from_m: f32 = 0.0,
+}
+
+@derive(Copy)
+priv struct Nearest {
+    priv segment: u64,
+    priv fraction: f32,
+    priv distance: f32,
+    priv east: f32,
+    priv north: f32,
+    priv z_dm: i32,
+}
+
+@derive(Copy)
+priv struct Candidate {
+    priv found: Matched,
+    priv cost: f32,
+    priv joined: bool,
+    priv at_node: bool,
+    priv along_m: f32,
+}
+
+pub struct Search { priv best: [Option<Candidate>; 8] = [.None; 8] }
+
+pub fn Matcher.new() -> Matcher { .{} }
+pub fn Matcher.current(m: Matcher) -> Option<Matched> { m.current }
+pub fn Matcher.reset(mut m: Matcher) { m = .{} }
+pub fn Search.new() -> Search { .{} }
+
+/// Own tile first, then the row, column and diagonal neighbours in reach.
+pub fn nearby(h: Header, fix: Point) -> [Option<TileKey>; 4] {
+    let keys: [Option<TileKey>; 4] = [.None; 4]
+    let .Some(key) = h.key(fix.lat, fix.lon) else { return keys }
+    let .Some(origin) = h.origin(key) else { return keys }
+    let reach = (RADIUS_M / (LAT_UM * 0.000001)).to_i32()
+    let row = neighbour(fix.lat - origin.0, h.tile.to_i32(), reach)
+    // Longitude degrees are half as wide at 60 degrees south.
+    let col = neighbour(fix.lon - origin.1, h.tile.to_i32(), reach * 2)
+    let n: u64 = 0
+    for delta in [(0i64, 0i64), (row, 0i64), (0i64, col), (row, col)] {
+        let k = h.checked(key.row.to_i64() + delta.0, key.col.to_i64() + delta.1)
+        if k.is_none() || std.slice.find_index(keys[..n], { prior => prior == k }) is .Some(_) { continue }
+        keys[n] = k
+        n += 1
+    }
+    keys
+}
+
+priv fn neighbour(offset: i32, tile: i32, reach: i32) -> i64 {
+    if offset < reach { -1 } else if tile - offset < reach { 1 } else { 0 }
+}
+
+priv fn nearest(h: Header, tile: Tile, bytes: [u8], edge: Edge, fix: Point) -> Option<Nearest> {
+    let first = edge_point(h, tile, bytes, edge, 0) ?? return .None
+    let a = first.0.metres_from(fix, tile.lon_um)
+    let za = first.1
+    let best: Option<Nearest> = .None
+    for i in 1..edge.points() {
+        let point = edge_point(h, tile, bytes, edge, i) ?? return .None
+        let b = point.0.metres_from(fix, tile.lon_um)
+        // Reject segments wholly outside one side of the search square.
+        if !(a.0 > RADIUS_M && b.0 > RADIUS_M || a.0 < -RADIUS_M && b.0 < -RADIUS_M
+            || a.1 > RADIUS_M && b.1 > RADIUS_M || a.1 < -RADIUS_M && b.1 < -RADIUS_M) {
+            let (t, d) = project((0.0, 0.0), a, b)
+            if d <= RADIUS_M && !(best is .Some(old) && old.distance <= d) {
+                best = .Some(.{
+                    segment: i - 1, fraction: t, distance: d, east: b.0 - a.0, north: b.1 - a.1,
+                    z_dm: za + ((point.1 - za).to_f32() * t).to_i32(),
+                })
+            }
+        }
+        a = b
+        za = point.1
+    }
+    best
+}
+
+/// A heading measured across a hairpin can cut the bend by 90 degrees.
+priv fn direction(heading: f32, near: Nearest, held: Option<bool>, oneway: bool) -> (bool, f32) {
+    let ahead = turn(heading, bearing(near.east, near.north)).abs()
+    let back = 180.0 - ahead
+    let keep_forward = match held {
+        .Some(true) => ahead <= REVERSE_DEG,
+        .Some(false) => back > REVERSE_DEG,
+        .None => ahead <= back,
+    }
+    let forward = oneway || keep_forward
+    let error = if forward { ahead } else { back }
+    if held is .Some(_) { error = error.min(HELD_DEG) }
+    let penalty = if oneway && ahead > 90.0 { WRONG_WAY } else { 0.0 }
+    let scaled = error / HEADING_DEG
+    (forward, scaled * scaled + penalty)
+}
+
+/// Pass the same fix and compass heading for every tile in this search.
+pub fn Search.consider(mut search: Search, matcher: Matcher, h: Header, tile: Tile,
+                       bytes: [u8], fix: Point, heading: Option<f32>) {
+    for number in 0..tile.id.edges.to_u64() {
+        let edge = tile.edge(bytes, number.to_u16()) ?? return
+        let .Some(near) = nearest(h, tile, bytes, edge, fix) else { continue }
+        let along_m = near.fraction * length(near.east, near.north)
+        let first = edge_point(h, tile, bytes, edge, 0) ?? return
+        let a = first.0
+        for i in 1..near.segment + 1 {
+            let b = edge_point(h, tile, bytes, edge, i) ?? return
+            let (east, north) = b.0.metres_from(a, tile.lon_um)
+            along_m += length(east, north)
+            a = b.0
+        }
+        let same = false
+        let joined = false
+        let held: Option<bool> = .None
+        if matcher.current is .Some(current) && current.tile == tile.id {
+            if current.edge == number.to_u16() {
+                same = true
+                held = current.forward
+            } else if tile.edge(bytes, current.edge) is .Some(was) {
+                joined = was.from == edge.from || was.from == edge.to
+                    || was.to == edge.from || was.to == edge.to
+            }
+        }
+        let scaled = near.distance / DISTANCE_M
+        let cost = scaled * scaled
+        let forward: Option<bool> = .None
+        if heading is .Some(degrees) {
+            let (fwd, extra) = direction(degrees, near, held, edge.has(ONEWAY))
+            forward = .Some(fwd)
+            cost += extra
+        }
+        if same { cost -= SAME_BONUS } else if joined { cost -= JOINED_BONUS }
+        let found = Matched {
+            tile: tile.id, edge: number.to_u16(), segment: near.segment.to_u16(),
+            fraction: near.fraction, forward, offset_m: near.distance, z_dm: near.z_dm,
+            class: edge.class, flags: edge.flags, confidence: 0, ridden_m: 0.0,
+        }
+        let at_node = (near.segment == 0 && near.fraction <= 0.0)
+            || (near.segment + 2 == edge.points() && near.fraction >= 1.0)
+        search.insert(.{ found, cost, joined, at_node, along_m })
+    }
+}
+
+/// Keep the first minimum on ties, replacing the last maximum when full.
+priv fn Search.insert(mut search: Search, candidate: Candidate) {
+    let worst: u64 = 0
+    let cost = std.f32.NEG_INFINITY
+    for i in 0..search.best.len() {
+        let .Some(c) = search.best[i] else {
+            search.best[i] = .Some(candidate)
+            return
+        }
+        if c.cost >= cost {
+            worst = i
+            cost = c.cost
+        }
+    }
+    if candidate.cost < cost { search.best[worst] = .Some(candidate) }
+}
+
+priv fn Matched.same_edge(a: Matched, b: Matched) -> bool {
+    a.tile == b.tile && a.edge == b.edge
+}
+
+priv fn Matcher.choose(mut m: Matcher, search: Search) -> Option<Candidate> {
+    let top: Option<Candidate> = .None
+    let kept: Option<Candidate> = .None
+    let onward: Option<Candidate> = .None
+    for slot in search.best {
+        let .Some(c) = slot else { break }
+        if !(top is .Some(t) && t.cost <= c.cost) { top = .Some(c) }
+        if m.current is .Some(prev) && prev.same_edge(c.found) { kept = .Some(c) }
+        if c.joined && !c.at_node && !(onward is .Some(o) && o.cost <= c.cost) { onward = .Some(c) }
+    }
+    let chosen = top ?? return .None
+    if kept is .Some(old) {
+        let challenger = m.challenger
+        m.challenger = .None
+        if !chosen.joined {
+            let key = (chosen.found.tile, chosen.found.edge)
+            if chosen.cost + SWITCH >= old.cost {
+                chosen = old
+            } else if challenger != .Some(key) {
+                // A parallel road must win twice in succession.
+                m.challenger = .Some(key)
+                chosen = old
+            }
+        }
+    }
+    // Past a junction, prefer a bend beside the rider over the end node.
+    if chosen.at_node && onward is .Some(on) && on.cost <= chosen.cost + PAST_NODE {
+        m.challenger = .None
+        chosen = on
+    }
+    .Some(chosen)
+}
+
+pub fn Matcher.finish(mut m: Matcher, search: Search) -> Option<Matched> {
+    let .Some(chosen) = m.choose(search) else {
+        m.misses = m.misses.saturating_add(1)
+        m.challenger = .None
+        if m.misses >= LOST_FIXES { m.current = .None }
+        return m.current
+    }
+    m.misses = 0
+    let found = chosen.found
+    // Other arms ending at the junction and the edge just left do not
+    // compete with the road beside the rider.
+    let runner_up = std.f32.INFINITY
+    for slot in search.best {
+        let .Some(c) = slot else { break }
+        if c.at_node || c.found.same_edge(found) { continue }
+        if chosen.joined && m.current is .Some(prev) && prev.same_edge(c.found) { continue }
+        runner_up = runner_up.min(c.cost)
+    }
+    let near = (1.0 - found.offset_m / RADIUS_M).clamp(0.0, 1.0)
+    let clear = ((runner_up - chosen.cost) / 2.0).clamp(0.3, 1.0)
+    let steady = if found.forward.is_none() { 0.7f32 } else { 1.0 }
+    found.confidence = (near * clear * steady * 100.0).to_u8()
+
+    let same_run = false
+    if m.current is .Some(prev) && prev.same_edge(found) {
+        if found.forward.is_none() { found.forward = prev.forward }
+        same_run = prev.forward.is_none() || prev.forward == found.forward
+    }
+    if !same_run { m.run_from_m = chosen.along_m }
+    let ridden = match found.forward {
+        .Some(true) => chosen.along_m - m.run_from_m,
+        .Some(false) => m.run_from_m - chosen.along_m,
+        .None => 0.0,
+    }
+    found.ridden_m = ridden.max(0.0)
+    m.current = .Some(found)
+    m.current
+}

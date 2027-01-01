@@ -1,0 +1,111 @@
+namespace vana.terrain
+
+/// Northbound edges 0 and 1 meet at (3000, 3000), where 3 goes east.
+/// Edge 2 runs parallel 30 m east without joining any of them.
+priv const JUNCTION: [u8; 160] = [
+    86, 84, 1, 0, 1, 0, 2, 0, 6, 0, 4, 0, 0, 0, 0, 0,
+    160, 134, 1, 0, 0, 0, 0, 0, 18, 89, 13, 219, 0, 0, 0, 0,
+    184, 11, 232, 3, 196, 9, 0, 0, 228, 12, 232, 3, 196, 9, 1, 0,
+    184, 11, 184, 11, 140, 10, 2, 0, 136, 19, 184, 11, 140, 10, 5, 0,
+    184, 11, 136, 19, 84, 11, 6, 0, 228, 12, 136, 19, 196, 9, 7, 0,
+    0, 0, 4, 0, 1, 0, 2, 0, 6, 0, 7, 0, 3, 0, 5, 0,
+    0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0,
+    2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0,
+    1, 0, 5, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0,
+    2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0,
+]
+
+priv fn position(h: Header, x: u16, y: u16) -> Point {
+    let assert .Some(p) = Point.of(h, KEY, Node { x, y, z: 0 })
+    p
+}
+
+@budget(max_heap_allocs: 0)
+priv fn locate(mut m: Matcher, x: u16, y: u16, heading: Option<f32>) -> Matched {
+    let assert .Ok(h) = try Header.parse(sector())
+    let assert .Ok(tile) = try Tile.parse(JUNCTION, KEY, h.tile)
+    let fix = position(h, x, y)
+    assert nearby(h, fix)[0] == .Some(KEY)
+    let search = Search.new()
+    search.consider(m, h, tile, JUNCTION, fix, heading)
+    let assert .Some(found) = m.finish(search)
+    found
+}
+
+test "terrain bearings wrap north and projections stop at the segment ends" {
+    assert bearing(0.0, 1.0) == 0.0
+    assert bearing(1.0, 0.0) == 90.0 && bearing(-1.0, 0.0) == 270.0
+    assert turn(350.0, 10.0) == 20.0 && turn(10.0, 350.0) == -20.0
+    assert turn(180.0, 0.0) == 180.0
+    let a: (f32, f32) = (0.0, 0.0)
+    let b: (f32, f32) = (10.0, 0.0)
+    assert project((5.0, 3.0), a, b) == (0.5, 3.0)
+    assert project((-4.0, 3.0), a, b) == (0.0, 5.0)
+    assert project((14.0, 3.0), a, b) == (1.0, 5.0)
+    assert project((4.0, 3.0), a, a) == (0.0, 5.0)
+}
+
+test "terrain visits each nearby tile once and skips neighbours outside the pack" {
+    let assert .Ok(h) = try Header.parse(sector())
+    let own = h.checked(1, 2)
+    assert nearby(h, position(h, 0, 0)) == [own, h.checked(0, 2), h.checked(1, 1), h.checked(0, 1)]
+    assert nearby(h, position(h, 717, 359)) == [own, h.checked(1, 1), .None, .None]
+    assert nearby(h, position(h, 718, 358)) == [own, h.checked(0, 2), .None, .None]
+    assert nearby(h, position(h, 15624, 15624)) == [own, .None, .None, .None]
+    assert nearby(h, position(h, 15625, 0)) == [.None; 4]
+}
+
+test "terrain only switches after two consecutive wins and loses a road on the third miss" {
+    let m = Matcher.new()
+    let start = locate(mut m, 3000, 2000, .None)
+    assert start.edge == 0 && start.forward.is_none() && start.confidence == 70
+    assert start.fraction == 0.5 && start.z_dm == 200 && start.ridden_m == 0.0
+    let held = locate(mut m, 3300, 2100, .Some(0.0))
+    assert held.edge == 0 && held.offset_m == 30.0 && held.confidence == 7
+    assert m.finish(Search.new()) is .Some(_)
+    assert locate(mut m, 3300, 2200, .Some(0.0)).edge == 0
+    let changed = locate(mut m, 3300, 2300, .Some(0.0))
+    assert changed.edge == 2 && changed.ridden_m == 0.0
+    for _ in 0..2 {
+        let assert .Some(still) = m.finish(Search.new())
+        assert still.edge == 2
+    }
+    assert m.finish(Search.new()) is .None && m.current() is .None
+}
+
+test "terrain continues past an end node and follows a joined turn immediately" {
+    let m = Matcher.new()
+    assert locate(mut m, 3000, 2950, .Some(0.0)).edge == 0
+    let next = locate(mut m, 3000, 3010, .Some(0.0))
+    assert next.edge == 1 && next.confidence == 100 && next.ridden_m == 0.0
+    let right = locate(mut m, 3100, 3000, .Some(90.0))
+    assert right.edge == 3 && right.forward == .Some(true) && right.confidence == 100
+}
+
+test "terrain holds direction through a hairpin and restarts ridden distance on reversal" {
+    let m = Matcher.new()
+    assert locate(mut m, 3000, 1500, .None).ridden_m == 0.0
+    let north = locate(mut m, 3000, 1600, .Some(0.0))
+    assert north.forward == .Some(true) && (north.ridden_m - 11.1195).abs() < 0.001
+    assert locate(mut m, 3000, 1700, .Some(135.0)).forward == .Some(true)
+    let south = locate(mut m, 3000, 1800, .Some(136.0))
+    assert south.forward == .Some(false) && south.ridden_m == 0.0
+    let back = locate(mut m, 3000, 1600, .None)
+    assert back.forward == .Some(false) && (back.ridden_m - 22.239).abs() < 0.001
+    assert back.confidence == 70
+    m.reset()
+    assert m.current() is .None
+}
+
+test "terrain keeps the legal direction on a one-way and projects beyond its interior vertex" {
+    let assert .Ok(h) = try Header.parse(sector())
+    let assert .Ok(tile) = try Tile.parse(ROAD, KEY, h.tile)
+    let m = Matcher.new()
+    let search = Search.new()
+    search.consider(m, h, tile, ROAD, position(h, 15625, 15), .Some(270.0))
+    assert m.current() is .None
+    let assert .Some(found) = m.finish(search)
+    assert found.tile == tile.id && found.segment == 1 && found.fraction == 1.0
+    assert found.forward == .Some(true) && found.z_dm == 2000
+    assert found.class == SECONDARY && found.flags == (ONEWAY | UNPAVED)
+}

@@ -97,14 +97,19 @@ priv fn verify_file(dir: FileHeader, file: FileEntry) needs { Blocks } fails { F
     if crc != file.crc { fail .Mismatch }
 }
 
+/// Publish the new file and retire an unchanged input in the same directory.
 /// A lost header acknowledgement can still mean success. Remount to find out.
-pub fn FileWriter.commit(move w: FileWriter, crc: u32) -> FileEntry needs { Blocks, Write } fails { FileError } {
+pub fn FileWriter.commit(move w: FileWriter, crc: u32, consume: Option<FileVersion> = .None)
+    -> FileEntry needs { Blocks, Write } fails { FileError } {
     if w.stopped { fail .Stale }
     if w.written != w.entry.length { fail .Range }
     if w.entry.crc != crc { fail .Mismatch }
     if writable_directory()? != w.dir { fail .Stale }
     verify_file(w.dir, w.entry)?
     let entries = load_entries(w.dir)?
+    if consume is .Some(input) {
+        entries.retain { file => version(w.dir.id, file) != input }
+    }
     commit_slot(w.dir, entries, w.entry.slot, .Some(w.entry))?
     w.entry
 }

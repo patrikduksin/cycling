@@ -82,8 +82,15 @@ pub fn App.load_course(mut app: App, bytes: [u8]) -> bool {
 
 pub fn App.load_workout(mut app: App, bytes: [u8]) fails { vana.workout.DecodeError } {
     app.training.load_bytes(bytes)?
+    app.today = .None
     app.choice = .None
     app.page = .Workout
+}
+
+priv fn clear_workout(mut app: App) {
+    app.training.clear()
+    app.today = .None
+    app.choice = .None
 }
 
 pub fn App.route(app: App) -> vana.course.View { app.course.view() }
@@ -112,7 +119,15 @@ priv fn settle_pages(mut app: App, before: vana.ride.Phase, mark: Option<vana.ri
         },
         _ => {},
     }
-    if before == .Done && app.summary().phase == .Home { app.page = .Main }
+    if before == .Done && app.summary().phase == .Home {
+        app.page = .Main
+        if app.choice == .Some(.JustRide) || (app.today.is_some() && app.history is .Some(.Failed(_))) {
+            app.choice = .Some(.Today)
+        } else if app.today.is_some() {
+            clear_workout(mut app)
+        }
+        return
+    }
     let .Some(focus) = app.choice else {
         if mark == .Some(.Start) && app.training.loaded() && app.page != .Course { app.page = .Workout }
         return
@@ -125,15 +140,6 @@ priv fn settle_pages(mut app: App, before: vana.ride.Phase, mark: Option<vana.ri
         }
         app.choice = .Some(choice)
         if app.page != .Course { app.page = if choice == .Today { .Workout } else { .Main } }
-    }
-    if before == .Done && app.summary().phase == .Home {
-        app.page = .Main
-        if focus == .Today {
-            app.training.clear()
-            app.choice = .None
-        } else {
-            app.choice = .Some(.Today)
-        }
     }
 }
 

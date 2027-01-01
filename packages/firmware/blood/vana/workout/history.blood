@@ -149,7 +149,8 @@ priv fn displaced(path: [u8]) -> Option<vana.card.FileEntry> needs { vana.card.B
 }
 
 @inline(never)
-pub fn Record.save(r: Record) needs { vana.card.Blocks, vana.card.Write } fails { HistoryError } {
+pub fn Record.save(r: Record, today: Option<vana.card.FileVersion> = .None)
+    needs { vana.card.Blocks, vana.card.Write } fails { HistoryError } {
     let path = history_path(r.journal, r.ride_id)?
     let bytes = r.encode()?
     if displaced(path)? is .Some(entry) {
@@ -161,5 +162,5 @@ pub fn Record.save(r: Record) needs { vana.card.Blocks, vana.card.Write } fails 
     }
     let writer = vana.card.file_begin(path, bytes.len().to_u32()) catch { e => fail .Files(e) }
     writer.write(bytes) catch { e => fail .Files(e) }
-    let _ = vana.card.FileWriter.commit(move writer, std.hash.crc32(bytes)) catch { e => fail .Files(e) }
+    let _ = vana.card.FileWriter.commit(move writer, std.hash.crc32(bytes), today) catch { e => fail .Files(e) }
 }

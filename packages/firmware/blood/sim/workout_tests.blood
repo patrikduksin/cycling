@@ -1,0 +1,82 @@
+namespace sim
+
+@derive(Copy, Eq)
+priv enum PlanChange { Reload, Reschedule, Preset, Preview }
+
+test "a saved workout consumes its loaded file but never another offer or a fresh upload of the same bytes" {
+    for change in [PlanChange.Reload, .Reschedule, .Preset, .Preview] {
+        provide { CardImage, vana.app.Ram(16), vana.app.Drives } {
+            assert Image.load(training_card())
+            let app = vana.app.App.empty()
+            app.prepare_ride(true)?
+            let limit = vana.workout.ENCODED_MAX.to_u32()
+            let assert .Some(bytes) = vana.card.read_kept("workouts/today.vw", limit)?
+            match change {
+                .Reload => app.load_kept(.Workout)?,
+                .Reschedule => { assert vana.phone.put_workout(bytes).0 == 200 },
+                .Preset => { let _ = app.pass(0, .Workout(.Some(.Vo2Max)))? },
+                .Preview => app.load_workout(bytes)?,
+            }
+            for key in [vana.ride.Action.Act, .Act, .Move, .Act, .Act] {
+                let _ = app.pass(100, .Button(key))?
+            }
+            assert app.summary().phase == .Home && app.workout_save() == .Some(.Saved(3))
+            assert vana.workout.Record.load('b', 3)?.is_some()
+            let after = vana.card.read_kept("workouts/today.vw", limit)?
+            if change == .Reload {
+                assert after.is_none() && app.training().status == .Empty
+            } else {
+                assert after == .Some(bytes)
+            }
+        }
+    }
+}
+
+test "a pending erase allows a Today preview but the RAM ride cannot change the card" {
+    provide { CardImage, vana.app.Ram(16), vana.app.Drives } {
+        let before = training_card()
+        assert Image.load(before)
+        let app = vana.app.App.empty(vana.companion.C606_SWITCHES, .Pending(0x20))
+        app.prepare_ride(true)?
+        assert app.screen(.Ready).today.is_some()
+        for key in [vana.ride.Action.Act, .Act, .Move, .Act] { let _ = app.pass(100, .Button(key))? }
+        assert app.summary().phase == .Done && app.workout_save().is_none()
+        assert Image.dump() == before
+    }
+}
+
+priv layer RefuseWrite(files_only: bool): vana.card.Write needs { vana.card.Write } {
+    fn write(sector: u32, bytes: [u8]) fails { vana.card.Error } {
+        if !files_only || sector >= 100 { fail .Io }
+        vana.card.Write.write(sector, bytes)?
+    }
+}
+
+test "a failed terminal or history write leaves Today for another ride" {
+    for files_only in [false, true] {
+        provide { CardImage, vana.app.Ram(16) } {
+            assert Image.load(training_card())
+            let app = vana.app.App.empty()
+            app.prepare_ride(true)?
+            provide { vana.app.Drives } {
+                for key in [vana.ride.Action.Act, .Act, .Move] { let _ = app.pass(100, .Button(key))? }
+            }
+            provide { RefuseWrite(files_only), vana.app.Drives } {
+                let result = try app.pass(200, .Button(.Act))
+                if files_only {
+                    let assert .Ok(.Some(.Finish)) = result
+                    assert app.workout_save() == .Some(.Failed(.Files(.Io)))
+                    let _ = app.pass(300, .Button(.Act))?
+                    assert app.screen(.Ready).today.is_some()
+                } else {
+                    assert result.is_err() && app.workout_save().is_none()
+                }
+            }
+            let boot = vana.app.App.empty()
+            boot.prepare_ride(true)?
+            assert boot.rides() == 3 && boot.screen(.Ready).today.is_some()
+            assert boot.startup() is .Some(report) && report.recovered.is_some() == !files_only
+            assert vana.workout.Record.load('b', 3)?.is_none()
+        }
+    }
+}

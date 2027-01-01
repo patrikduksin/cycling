@@ -31,6 +31,20 @@ pub struct FileEntry {
     priv start: u32,
 }
 
+@derive(Copy, Eq)
+pub struct FileVersion {
+    priv id: u64,
+    priv name: [u8; 40],
+    priv revision: u32,
+    priv length: u32,
+    priv crc: u32,
+    priv start: u32,
+}
+
+priv fn version(id: u64, file: FileEntry) -> FileVersion {
+    .{ id, name: file.name, revision: file.revision, length: file.length, crc: file.crc, start: file.start }
+}
+
 pub struct FileDirectory {
     pub id: u64,
     pub generation: u64,
@@ -130,18 +144,18 @@ priv fn named(file: FileEntry, name: [u8]) -> bool {
     file.name[..name.len()] == name && zero(file.name[name.len()..])
 }
 
-priv fn lookup(name: [u8]) -> (u32, FileEntry) needs { Blocks } fails { FileError } {
+priv fn lookup(name: [u8]) -> (u32, u64, FileEntry) needs { Blocks } fails { FileError } {
     if !valid_name(name) { fail .Name }
     let dir = file_header(.Read)?
     let entries = load_entries(dir)?
     for file in entries {
-        if named(file, name) { return (dir.files.start + FILE_DATA + file.start, file) }
+        if named(file, name) { return (dir.files.start + FILE_DATA + file.start, dir.id, file) }
     }
     fail .NotFound
 }
 
 pub fn file_stat(name: [u8]) -> FileEntry needs { Blocks } fails { FileError } {
-    let (_, file) = lookup(name)?
+    let (_, _, file) = lookup(name)?
     file
 }
 
@@ -158,7 +172,7 @@ priv fn read_extent(first: u32, offset: u64, mut out: [u8]) needs { Blocks } fai
 
 /// Read up to EOF. The second result is the CRC of the entire file.
 pub fn file_read(name: [u8], offset: u64, mut out: [u8]) -> (u64, u32) needs { Blocks } fails { FileError } {
-    let (first, file) = lookup(name)?
+    let (first, _, file) = lookup(name)?
     if offset > file.length.to_u64() { fail .Range }
     let n = std.num.min(out.len(), file.length.to_u64() - offset)
     read_extent(first, offset, mut out[..n]) catch { _ => fail .Io }
@@ -167,8 +181,13 @@ pub fn file_read(name: [u8], offset: u64, mut out: [u8]) -> (u64, u32) needs { B
 
 /// Two table reads, two headers, sixteen directory sectors, then ceil(length / 512).
 pub fn read_kept(name: str, limit: u32) -> Option<Vec<u8>> needs { Blocks } fails { Error } {
+    let .Some((bytes, _)) = read_versioned(name, limit)? else { return .None }
+    .Some(move bytes)
+}
+
+pub fn read_versioned(name: str, limit: u32) -> Option<(Vec<u8>, FileVersion)> needs { Blocks } fails { Error } {
     if name.len() > 40 { fail .Range }
-    let (first, file) = lookup(std.bytes.of_str(name)) catch {
+    let (first, id, file) = lookup(std.bytes.of_str(name)) catch {
         FileError.NotFound => return .None,
         FileError.Name | FileError.Range => fail .Range,
         FileError.NoVolume | FileError.Foreign => fail .Foreign,
@@ -180,5 +199,5 @@ pub fn read_kept(name: str, limit: u32) -> Option<Vec<u8>> needs { Blocks } fail
     let bytes = Vec.filled<u8>(length, 0)
     read_extent(first, 0, mut bytes.items.slice_mut(0, length))?
     if std.hash.crc32(bytes) != file.crc { fail .Corrupt }
-    .Some(move bytes)
+    .Some((move bytes, version(id, file)))
 }

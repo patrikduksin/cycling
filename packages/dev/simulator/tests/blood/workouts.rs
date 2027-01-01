@@ -75,12 +75,63 @@ fn saved_workouts_survive_a_return_to_rust() {
     assert_eq!((kept.summary.steps_done, kept.summary.steps), (1, 3));
     assert!(!kept.summary.finished);
     assert!(history::load(&mut media, b'i', 3).unwrap().is_none());
+    assert_eq!(today::read(&mut media).unwrap(), None);
+    let (_, rebooted, _) = ride(Some(&media), "0 SHOW\n");
+    assert_eq!(rebooted["startup"]["files"]["workout"], "Missing");
+    assert_eq!(rebooted["workout_steps"], 0);
 
-    let (_, plain, _) = ride(
+    let (mut media, plain, _) = ride(
         None,
         "0 MOVE\n20 ACT\n100 ACT\n110 MOVE\n120 ACT\n130 SHOW\n",
     );
+    assert_eq!(plain["phase"], "done");
     assert_eq!(plain["workout_save"], Value::Null);
+    assert!(history::load(&mut media, b'b', 3).unwrap().is_none());
+    let planned = today::read(&mut media).unwrap().unwrap();
+    assert_eq!(planned.name.as_str(), "TEST SET");
+
+    let (mut media, recovered, _) = ride(None, "0 ACT\n1010 TICK\n1100 BOOT\n1200 SHOW\n");
+    assert_eq!(recovered["startup"]["recovered"], 3);
+    assert!(history::load(&mut media, b'b', 3).unwrap().is_none());
+    assert_eq!(today::read(&mut media).unwrap(), Some(planned));
+}
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
+fn refused_history_keeps_today_and_the_finished_ride() {
+    use firmware_services::{files, volume};
+
+    let mut card = files_card();
+    today::store(&mut card, &codec::encode(&FTP_RAMP)).unwrap();
+    let mut sector = [0; 512];
+    let mut store = volume::open(&mut card, &volume::FILES, &mut sector).unwrap();
+    files::write(
+        &mut store,
+        &history::file(b'i', 1),
+        b"VWKO\x03",
+        &mut sector,
+    )
+    .unwrap();
+    let (mut media, done, rides) = ride(
+        Some(&card),
+        "0 ACT\n1010 ACT\n1100 MOVE\n1200 ACT\n1300 SHOW\n",
+    );
+    assert_eq!(done["phase"], "done");
+    assert_eq!(done["workout_save"], json!({"Failed":{"0":"Foreign"}}));
+    assert!(
+        done["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|label| label["text"] == "Workout summary not saved")
+    );
+    assert_eq!(rides.len(), 1);
+    assert_eq!(rides[0].kinds().last(), Some(&crate::Kind::Finish));
+    assert_eq!(today::read(&mut media).unwrap(), Some(FTP_RAMP));
+    assert_eq!(
+        history::load(&mut media, b'i', 1),
+        Err(today::LoadError::Decode(codec::DecodeError::Version))
+    );
 }
 
 #[test]
@@ -121,7 +172,7 @@ fn a_ramp_saved_to_internal_flash_keeps_its_own_workout_key() {
     assert_eq!(kept.summary, player.summary());
     assert_eq!(kept.test, FTP_RAMP.test);
     assert!(history::load(&mut media, b'b', 1).unwrap().is_none());
-    assert_eq!(today::read(&mut media).unwrap(), Some(FTP_RAMP));
+    assert_eq!(today::read(&mut media).unwrap(), None);
     assert!(
         media
             .written

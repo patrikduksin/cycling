@@ -17,7 +17,8 @@ pub layer InternalSlots: Slots needs { Internal } {
 }
 
 priv layer WithInternal: Storage needs { Storage, Internal } {
-    fn save_workout(record: vana.workout.Record) fails { vana.workout.HistoryError } { Storage.save_workout(record)? }
+    fn save_workout(record: vana.workout.Record, today: Option<vana.card.FileVersion>)
+        fails { vana.workout.HistoryError } { Storage.save_workout(record, today)? }
     fn capacity(j: Journal) -> u32 {
         if on_nor(j) { Internal.capacity() } else { Storage.capacity(j) }
     }

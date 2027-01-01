@@ -17,7 +17,7 @@ priv fn keep_workout(app: App) -> Option<WorkoutSave> needs { Storage } {
     let area: u8 = if app.on_card() { 'b' } else if app.on_internal() { 'i' } else { return .None }
     let (id, utc) = app.journal.writer.identity()
     let record = app.training.snapshot(area, id, utc)?
-    Storage.save_workout(record) catch { error => return .Some(.Failed(error)) }
+    Storage.save_workout(record, app.today) catch { error => return .Some(.Failed(error)) }
     .Some(.Saved(id))
 }
 

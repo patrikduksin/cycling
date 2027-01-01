@@ -124,7 +124,7 @@ test "FILES requires opt-in and never exposes format or STORE writes" {
         }
         s.reset()
         assert s.command(1, "VOLUME TRANSFER", true).status == "ACCEPTED"
-        for op in [21u16, 30, 33, 65535] {
+        for op in [21u16, 32, 33, 65535] {
             let _ = call(mut s, op, op.to_u32(), 0, 0, b"", .{ status: 1 })
         }
     }

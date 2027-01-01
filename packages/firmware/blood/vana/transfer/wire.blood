@@ -85,11 +85,16 @@ priv fn serve(mut s: Session) needs { vana.card.Blocks, vana.card.Write } {
         files(mut s.operation, s.writable, op, index, count, used - HEADER, mut s.frame.bytes[HEADER..]) catch {
             error => file_error(error)
         }
+    } else if count == 0 && (op == STORE_LIST || (op == STORE_STATUS && index == 0 && used == HEADER)) {
+        let result = begin_store(mut s.store, op, index, s.frame.bytes[HEADER..used])
+        let .Some(reply) = result else { return }
+        reply
     } else if used != HEADER || index != 0 || count != 0 {
         Answer { status: 1 }
     } else {
         match op {
             HELLO => hello(mut s.frame.bytes[HEADER..]),
+            VOLUMES => volumes(mut s.frame.bytes[HEADER..]),
             END => Answer { ending: true },
             _ => Answer { status: 1 },
         }

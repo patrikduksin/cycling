@@ -1,0 +1,188 @@
+namespace vana.transfer
+
+@derive(Copy, Eq)
+priv enum StoreFault {
+    Ready, Empty, Torn, Tie, Foreign, Bounds, Damaged, BadBody, BadSlot, Outside, Partial, Path, Read, Full,
+}
+
+priv fn seal_store(mut b: [u8]) {
+    let crc = std.hash.crc32(b[..508])
+    std.bytes.store_u32_le_slice(mut b, 508, crc)
+}
+
+// A Rust v3 STORE with four 512-sector chunks, two files and a partial tail.
+priv layer StoreDisk(fault: StoreFault): vana.card.Blocks, Reads {
+    let reads: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    fn data() -> u32 { reads.get() }
+    fn sectors() -> u32 { 2300 }
+    fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
+        std.slice.fill(mut out, 0)
+        if sector < 100 {
+            fixtures.sector(sector, mut out)
+            if sector > 1 { return }
+            out[18] = 3
+            std.bytes.store_u64_le_slice(mut out, 32, 2299)
+            let _ = std.slice.copy_bytes(mut out[96..104], b"UNKNOWN!")
+            out[112] = 100
+            out[120] = 1
+            let _ = std.slice.copy_bytes(mut out[128..133], b"STORE")
+            out[144] = 110
+            std.bytes.store_u64_le_slice(mut out, 152, 2176)
+            seal_store(mut out)
+            return
+        }
+        let base: u32 = if sector >= 174 { 174 } else { 110 }
+        assert sector >= base && sector <= base + 16
+        if sector == base {
+            if fault == .Empty { return }
+            let _ = std.slice.copy_bytes(mut out, b"CYCLING-STORE")
+            out[16] = if fault == .Foreign && base == 110 { 4 } else { 3 }
+            out[18] = 15
+            out[20] = 1
+            out[24] = base.to_u8()
+            out[32] = if base == 110 && fault != .Tie { 8 } else { 9 }
+            out[40] = 10
+            out[48] = if fault == .Bounds { 5 } else { 4 }
+            out[53] = 2
+            for i in 0..15 {
+                let crc: u32 = if fault == .Full { 0x1c4b5141 } else if i > 0 { 0xb2aa7578 }
+                    else if fault == .Path { 0xc84b8c9b } else { 0x8267d307 }
+                std.bytes.store_u32_le_slice(mut out, 64 + i * 4, crc)
+            }
+            let links: u32 = match fault {
+                .BadSlot => 0x3e28c3cf, .Outside => 0xfc3431f9, .Partial => 0x8af0f0c5, _ => 0xc5ba1e0b,
+            }
+            std.bytes.store_u32_le_slice(mut out, 124, links)
+            seal_store(mut out)
+            if fault == .Damaged || (fault == .Torn && base == 174) { out[508] ^= 1 }
+            return
+        }
+        reads.set(reads.get() + 1)
+        if sector == base + 16 {
+            out[0] = if fault == .BadSlot { 121 } else { 1 }
+            out[4] = 8
+            out[8] = 129
+            if fault != .Partial { out[11] = 128 }
+            out[10] = 1
+            if fault == .Outside { out[16] = 1 }
+        } else if fault == .Full {
+            for i in 0..8 {
+                out[i * 64] = 't'
+                out[i * 64 + 1] = '/'
+                out[i * 64 + 2] = 48 + i.to_u8()
+                out[i * 64 + 40] = 1 + i.to_u8()
+            }
+        } else if sector == base + 1 {
+            let _ = std.slice.copy_bytes(mut out, b"traces/a")
+            if fault == .Path { out[7] = '/' }
+            out[40] = 3
+            let _ = std.slice.copy_bytes(mut out[448..451], b"fit")
+            out[488] = 7
+        } else if sector == 189 {
+            if fault == .BadBody { out[0] = 1 }
+            if fault == .Read { fail .Io }
+        }
+    }
+}
+
+priv fn store_reply(mut s: Session, op: u16, id: u32, skip: u64 = 0, path: [u8] = b"") -> Vec<u8>
+    needs { vana.card.Blocks, vana.card.Write } {
+    feed(mut s, request(op, skip, 0, path, id))
+    for i in 0..7 {
+        if !s.processing() { break }
+        assert s.pending().len() == 0
+        pump(mut s, i + 2)
+    }
+    let b = s.pending().to_vec()
+    assert b.len() >= 36 && std.bytes.load_u16_le(b, 6) == op && std.bytes.load_u32_le(b, 8) == id
+    assert std.bytes.load_u32_le(b, 28) == std.hash.crc32(b[36..])
+    assert std.bytes.load_u32_le(b, 32) == std.hash.crc32(b[..32])
+    s.sent(b.len())
+    b
+}
+
+test "volume inspection keeps unknown names, planned size and unallocated tail" {
+    provide { StoreDisk(.Ready), NoWrites } {
+        let s = open()
+        let b = call(mut s, 3, 1, 0, 0, b"", .{ count: 3 })
+        assert b.len() == 112 && b[0] == 1 && std.bytes.load_u64_le(b, 8) == 2300
+        assert std.bytes.load_u64_le(b, 16) == 1 && std.bytes.load_u64_le(b, 24) == 2299
+        assert std.bytes.load_u64_le(b, 32) == 14 && b[40..45] == b"RIDES" && b[64..72] == b"UNKNOWN!"
+        assert b[88..93] == b"STORE" && std.bytes.load_u64_le(b, 96) == 110 && std.bytes.load_u64_le(b, 104) == 2176
+        let status = store_reply(mut s, 30, 2)
+        assert status.len() == 76 && std.bytes.load_u64_le(status, 12) == 9 && std.bytes.load_u32_le(status, 20) == 2
+        assert std.enc.hex_str(status[36..]) == "0900000000000000ae000000000000000200000078000000040000000100000000020000e6010000"
+        let list = store_reply(mut s, 31, 3)
+        assert list.len() == 132 && list[36..44] == b"traces/a" && list[84..87] == b"fit"
+        assert std.bytes.load_u32_le(list, 76) == 3 && std.bytes.load_u32_le(list, 80) == 2
+        assert std.bytes.load_u32_le(list, 124) == 7 && std.bytes.load_u32_le(list, 128) == 1
+        let filtered = store_reply(mut s, 31, 4, 0, b"traces/")
+        assert filtered[36..] == list[36..84]
+        assert store_reply(mut s, 31, 5, 1, b"traces/").len() == 36
+        let _ = call(mut s, 31, 6, 0, 0, b"a//", .{ status: 1 })
+    }
+}
+
+test "STORE scans every sector even when a page is full and resumes by matching entries" {
+    provide { StoreDisk(.Full), NoWrites } {
+        let s = open(true)
+        let first = store_reply(mut s, 31, 1)
+        assert first.len() == 36 + 85 * 48 && Reads.data() == 16 && first[20] == 85
+        let last = store_reply(mut s, 31, 2, 85)
+        assert last.len() == 36 + 35 * 48 && last[20] == 35 && last[36..39] == b"t/5"
+    }
+}
+
+test "STORE selects A on ties and falls back only on header damage" {
+    for fault in [StoreFault.Tie, .Torn] {
+        provide { StoreDisk(fault), NoWrites } {
+            let s = open()
+            let status = store_reply(mut s, 30, 1)
+            assert status.len() == 76 && status[44] == 110
+            assert status[36] == (if fault == .Tie { 9 } else { 8 })
+        }
+    }
+    provide { Disk, NoWrites } {
+        let s = open()
+        let _ = call(mut s, 30, 1, 0, 0, b"", .{ status: 10 })
+    }
+    for fault in [StoreFault.Empty, .Foreign, .Bounds, .Damaged, .BadBody, .BadSlot, .Outside, .Partial, .Path, .Read] {
+        provide { StoreDisk(fault), NoWrites } {
+            let s = open(true)
+            let expected: u16 = match fault { .Empty => 10, .Foreign | .Bounds => 9, .Read => 2, _ => 12 }
+            for op in [30u16, 31] {
+                let reply = store_reply(mut s, op, op.to_u32())
+                assert reply.len() == 36 && std.bytes.load_u16_le(reply, 4) == expected
+            }
+        }
+    }
+}
+
+priv layer TableDisk(layout: u8): vana.card.Blocks {
+    fn sectors() -> u32 { 100 }
+    fn read(sector: u32, mut out: [u8]) fails { vana.card.Error } {
+        std.slice.fill(mut out, 0)
+        if layout == 3 && sector == 3 { fixtures.sector(3, mut out) }
+        if sector > 1 || layout == 0 || layout == 3 { return }
+        fixtures.sector(sector, mut out)
+        if sector == 1 {
+            if layout == 2 { out[16] = 3 }
+            if layout == 4 { out[24] = 2 }
+            out[32] = 99
+            seal_store(mut out)
+        }
+    }
+}
+
+test "inspection reports blank, foreign and lost tables and prefers A only on a tie" {
+    let s = provide { Disk } { open() }
+    for layout in [0u8, 1, 2, 3, 4] {
+        provide { TableDisk(layout), NoWrites } {
+            let count: u32 = if layout == 1 || layout == 4 { 1 } else { 0 }
+            let b = call(mut s, 3, layout.to_u32() + 1, 0, 0, b"", .{ count })
+            assert b[0] == (if layout == 4 { 1 } else { layout })
+            if count == 0 { assert b.len() == 40 && std.slice.all(b[16..], { c => c == 0 }) }
+            else { assert b[24] == (if layout == 4 { 99 } else { 100 }) }
+        }
+    }
+}

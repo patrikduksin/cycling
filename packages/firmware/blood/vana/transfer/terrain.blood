@@ -129,6 +129,21 @@ priv fn terrain(mut active: Operation, writable: bool, op: u16, index: u64, coun
 
 /// Both Rust scans cover up to 128 KiB. Yield to input between batches.
 pub fn Session.pump(mut s: Session, now_ms: u64) needs { vana.card.Blocks } {
+    if s.store.is_some() {
+        let .Some(request) = std.mem.replace(mut s.store, .None) else { return }
+        let reply = store_batch(mut request, mut s.frame.bytes[HEADER..]) catch {
+            error => .Some(card_error(error))
+        }
+        let .Some(answer) = reply else {
+            s.store = .Some(move request)
+            return
+        }
+        let op = request.op
+        s.last_ms = now_ms
+        let id = s.last_id
+        respond(mut s, op, id, answer)
+        return
+    }
     let (op, result): (u16, Option<Answer>) = match s.operation {
         .Reading(pack, pending) => {
             let scan = pending

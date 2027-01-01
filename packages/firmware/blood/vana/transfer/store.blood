@@ -1,0 +1,92 @@
+namespace vana.transfer
+
+priv const VOLUMES: u16 = 3
+priv const STORE_STATUS: u16 = 30
+priv const STORE_LIST: u16 = 31
+priv const STORE_ENTRY: u64 = 48
+
+priv fn volumes(mut out: [u8]) -> Answer needs { vana.card.Blocks } {
+    let layout = vana.card.layout() catch { e => return card_error(e) }
+    std.slice.fill(mut out[..40], 0)
+    std.bytes.store_u64_le_slice(mut out, 8, vana.card.Blocks.sectors().to_u64())
+    let reply = Answer { length: 40 }
+    match layout {
+        .Blank => {},
+        .Foreign => out[0] = 2,
+        .Lost => out[0] = 3,
+        .Volumes(table) => {
+            out[0] = 1
+            std.bytes.store_u64_le_slice(mut out, 16, table.generation)
+            std.bytes.store_u64_le_slice(mut out, 24, table.planned)
+            std.bytes.store_u64_le_slice(mut out, 32, table.unallocated)
+            for v in table.entries[..table.count] {
+                let at = reply.length
+                let _ = std.slice.copy_bytes(mut out[at..at + 8], v.name)
+                std.bytes.store_u64_le_slice(mut out, at + 8, v.start.to_u64())
+                std.bytes.store_u64_le_slice(mut out, at + 16, v.sectors.to_u64())
+                reply.length += 24
+                reply.count += 1
+            }
+        },
+    }
+    reply
+}
+
+priv struct StoreRequest {
+    priv scan: vana.card.StoreScan,
+    priv op: u16,
+    priv prefix: [u8; 40] = [0; 40],
+    priv length: u64,
+    priv skip: u64,
+    priv count: u32 = 0,
+    priv used: u32 = 0,
+}
+
+priv fn begin_store(mut pending: Option<StoreRequest>, op: u16, skip: u64, prefix: [u8])
+    -> Option<Answer> needs { vana.card.Blocks } {
+    if !vana.card.store_directory(prefix) { return .Some(.{ status: 1 }) }
+    let mounted = vana.card.store_scan() catch { e => return .Some(card_error(e)) }
+    let .Some(scan) = mounted else { return .Some(.{ status: 10 }) }
+    let r = StoreRequest { scan: move scan, op, length: prefix.len(), skip }
+    let _ = std.slice.copy_bytes(mut r.prefix, prefix)
+    pending = .Some(move r)
+    .None
+}
+
+priv fn store_batch(mut r: StoreRequest, mut out: [u8]) -> Option<Answer>
+    needs { vana.card.Blocks } fails { vana.card.Error } {
+    let entries: [vana.card.StoreEntry; 8] = [vana.card.StoreEntry {}; 8]
+    for _ in 0..BATCH.to_u64() {
+        let n = r.scan.step(mut entries)?
+        for e in entries[..n] {
+            if r.op == STORE_STATUS {
+                r.count += 1
+                r.used += e.chunks
+                continue
+            }
+            if e.name[..r.length] != r.prefix[..r.length] { continue }
+            if r.skip > 0 { r.skip -= 1; continue }
+            let at = r.count.to_u64() * STORE_ENTRY
+            if at + STORE_ENTRY > out.len() { continue }
+            let _ = std.slice.copy_bytes(mut out[at..at + 40], e.name)
+            std.bytes.store_u32_le_slice(mut out, at + 40, e.id)
+            std.bytes.store_u32_le_slice(mut out, at + 44, e.chunks)
+            r.count += 1
+        }
+        if r.scan.done() { break }
+    }
+    if !r.scan.done() { return .None }
+    let s = r.scan
+    if r.op == STORE_LIST {
+        return .Some(.{ next: s.generation, count: r.count, length: r.count.to_u64() * STORE_ENTRY })
+    }
+    std.bytes.store_u64_le_slice(mut out, 0, s.generation)
+    std.bytes.store_u64_le_slice(mut out, 8, s.id)
+    std.bytes.store_u32_le_slice(mut out, 16, r.count)
+    std.bytes.store_u32_le_slice(mut out, 20, vana.card.STORE_CAPACITY)
+    std.bytes.store_u32_le_slice(mut out, 24, s.chunks)
+    std.bytes.store_u32_le_slice(mut out, 28, s.chunks - r.used)
+    std.bytes.store_u32_le_slice(mut out, 32, s.chunk_sectors)
+    std.bytes.store_u32_le_slice(mut out, 36, vana.card.STORE_PAYLOAD)
+    .Some(.{ next: s.generation, count: r.count, length: 40 })
+}

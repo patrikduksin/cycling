@@ -104,12 +104,14 @@ priv fn turn_page(mut app: App, phase: vana.ride.Phase, direction: Direction) {
 
 pub fn App.load_course(mut app: App, bytes: [u8]) -> bool {
     if !app.course.load(bytes) { return false }
+    app.retry_course = .None
     app.page = .Main
     true
 }
 
 pub fn App.load_workout(mut app: App, bytes: [u8]) fails { vana.workout.DecodeError } {
     app.training.load_bytes(bytes)?
+    app.retry_workout = .None
     app.today = .None
     app.choice = .None
     app.page = .Workout
@@ -117,6 +119,7 @@ pub fn App.load_workout(mut app: App, bytes: [u8]) fails { vana.workout.DecodeEr
 
 priv fn clear_workout(mut app: App) {
     app.training.clear()
+    app.retry_workout = .None
     app.today = .None
     app.choice = .None
 }

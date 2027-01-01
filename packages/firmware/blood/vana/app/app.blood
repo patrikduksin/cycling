@@ -92,6 +92,8 @@ pub struct App {
     priv locked: bool = false,
     priv course: vana.course.Course,
     priv training: vana.workout.Workout,
+    priv retry_course: Option<u64> = .None,
+    priv retry_workout: Option<u64> = .None,
     priv today: Option<vana.card.FileVersion> = .None,
     priv stats: std.Box<RideMetrics>,
     priv history: Option<WorkoutSave> = .None,
@@ -312,6 +314,7 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
             app.sensors.reset_calibration()
         },
         .Course(enabled) => {
+            app.retry_course = .None
             app.course = if enabled { vana.course.Course.demo() } else { vana.course.Course.new() }
             if app.summary().phase == .Home { app.page = .Main }
         },

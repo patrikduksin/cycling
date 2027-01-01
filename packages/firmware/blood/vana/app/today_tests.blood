@@ -60,7 +60,7 @@ test "a saved plan counts down on ride time and a tap can only extend the same r
     }
 }
 
-test "only riding Today consumes the offer and explicit loads still open previews" {
+test "only riding Today consumes the offer and a USB reload restores both start choices" {
     provide { Ram(32), Storage.Ram, TodayCard } {
         let app = today_app()
         let _ = app.pass(0, .Button(.Move))?
@@ -74,10 +74,52 @@ test "only riding Today consumes the offer and explicit loads still open preview
             assert app.summary().phase == .Home && app.page() == .Main
             assert app.screen(.Ready).today.is_some() == (ride == 0)
         }
-        app.load_kept(.Workout)?
-        assert app.page() == .Workout && app.screen(.Ready).today.is_none()
+        assert app.kept_command(.Workout).status == "OK"
+        assert app.page() == .Main && app.screen(.Ready).today.is_some()
+        assert app.choice == .Some(.Today)
         let _ = app.pass(2000, .Button(.Act))?
         assert app.training().status == .Running
+    }
+}
+
+test "failed card reads retry after five seconds and defer through a ride" {
+    let app = App.empty()
+    provide { Offline } {
+        let report = app.preload()
+        assert report.workout == .Some(.Card(.Io)) && report.course == .Some(.Card(.Io))
+    }
+    provide { Ram(32), Storage.Ram, TodayCard } {
+        app.look_ahead(4999)
+        assert app.screen(.Ready).today.is_none()
+        let _ = app.pass(4999, .Button(.Act))?
+        app.look_ahead(5000)
+        assert !app.training.loaded()
+        for key in [vana.ride.Action.Act, .Move, .Act, .Act] {
+            let _ = app.pass(5100, .Button(key))?
+        }
+        assert app.summary().phase == .Home
+        app.look_ahead(5200)
+        app.look_ahead(5210)
+        assert app.choice == .Some(.Today)
+        let _ = app.pass(5400, .Workout(.None))?
+        app.look_ahead(15000)
+        assert !app.training.loaded()
+    }
+}
+
+test "each failed read backs off from its own attempt even without another input" {
+    let app = App.empty()
+    provide { Offline } {
+        let _ = app.preload()
+        app.look_ahead(5000)
+        app.look_ahead(5001)
+    }
+    provide { TodayCard } {
+        app.look_ahead(9999)
+        app.look_ahead(10000)
+        assert !app.training.loaded()
+        app.look_ahead(10001)
+        assert app.training.loaded()
     }
 }
 

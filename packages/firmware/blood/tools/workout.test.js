@@ -3,6 +3,13 @@ import { snapshots, test } from './simulator.js'
 
 const labels = row => row.labels.map(hit => hit.text)
 
+test('a USB workout reload returns Home with Today selected and Just Ride available', () => {
+  const [offer, ride] = snapshots('0 WORKOUT LOAD\n0 SHOW\n1 MOVE\n2 ACT\n2 SHOW\n', '--ride', '--card', '@training')
+  expect(offer).toMatchObject({ phase: 'home', page: 'main', workout_steps: 3 })
+  expect(labels(offer)).toContain('TEST SET')
+  expect(ride).toMatchObject({ phase: 'recording', page: 'main', workout_steps: 0 })
+})
+
 test('workout step transitions and completion show temporary cues and auto-return from Workout only', () => {
   const rows = snapshots(`0 WORKOUT VO2
 0 ACT

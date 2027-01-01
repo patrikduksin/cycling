@@ -193,9 +193,10 @@ steps (`Scan`). The simulator reports the same fields under `turns`.
 Use `NAVIGATION` for current guidance (`navigation` in the simulator).
 The map shows the upcoming turn or the way back to a missed junction.
 GPS expiry hides directional cues until a fresh fix arrives.
-`WORKOUT LOAD` opens `workouts/today.vw` (VW v2). The host requests this
-reload after changing today's file. Check `today` separately. Failed loads
-keep the preview. For RAM previews use `VANA COURSE DEMO` or `VANA WORKOUT VO2`.
+`WORKOUT LOAD` reloads `workouts/today.vw` (VW v2) after a host upload.
+Home offers Today and Just Ride with Today selected. A failed manual load
+keeps the previous plan. Home retries card I/O errors after five seconds,
+one file per pass. Use `VANA COURSE DEMO` or `VANA WORKOUT VO2` for RAM previews.
 
 Finishing a planned ride saves its workout history and removes the loaded
 version of Today in one FILES directory update. Just Ride, interrupted rides

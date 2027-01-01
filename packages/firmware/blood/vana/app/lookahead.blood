@@ -100,6 +100,7 @@ pub fn App.release_terrain(mut app: App) {
 /// The recorder and USB transfers take priority. The outer loop calls this
 /// at most once between input polls and never from the display renderer.
 pub fn App.look_ahead(mut app: App, now: u64) needs { vana.card.Blocks } {
+    if retry_plan(mut app, now) { return }
     if app.terrain.recheck is .Some(at) && now >= at {
         check_pack(mut app.terrain, now)
         app.terrain.changes += 1

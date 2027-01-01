@@ -10,7 +10,7 @@ priv struct Trial {
 }
 
 @derive(Copy, Eq)
-priv enum Mutation { None, LoseField, Retry, BlockRotation, DropWifi }
+priv enum Mutation { None, LoseField, Retry, BlockRotation, DropWifi, DropBond }
 
 @derive(Copy)
 priv struct Protocol { mutation: Mutation = .None }
@@ -31,6 +31,7 @@ impl verify.Model<Trial, Cut> for Protocol {
         let last: u32 = if trial.source.is_some() { 4 } else { 3 }
         out.push(.{ at: last, fault: .Clean })
         out.push(.{ at: last - 1, fault: .Prefix(40) })
+        out.push(.{ at: last - 1, fault: .Prefix(200) })
         for n in [1u64, 3] { out.push(.{ at: last, fault: .Prefix(n) }) }
         for i in 1..=last.to_u64() {
             let at = i.to_u32()
@@ -73,7 +74,11 @@ priv fn survives(source: Option<u32>, cut: Cut, mutation: Mutation) -> bool
     peers.remember(peers.count().to_u8(), EXTRA)
     let assert .Some(net) = vana.wifi.Network.new(b"indoor", b"test-only", false)
     let wifi = if cut.fault is .Prefix(_) { WifiEdit.Set(net.clone()) } else { WifiEdit.Keep }
-    let result = j.save(change, .Some(peers), wifi)
+    let assert .Some(phone) = Bond.decode(phone_bytes())
+    let bond = if cut.fault == .Prefix(200) {
+        if old.bond_present { BondEdit.Clear } else { BondEdit.Set(phone.clone()) }
+    } else { BondEdit.Keep }
+    let result = j.save(change, .Some(peers), wifi, bond)
     Probe.interrupt(0, .Clean)
     if Probe.writes() != cut.at { return false }
     if cut.fault == .Clean {
@@ -88,7 +93,7 @@ priv fn survives(source: Option<u32>, cut: Cut, mutation: Mutation) -> bool
         if result != .Uncertain { return false }
         if mutation == .Retry { j = Journal.new() }
         let _ = j.open()
-        if j.save(change, .Some(peers), wifi) != .Uncertain || Probe.writes() != cut.at { return false }
+        if j.save(change, .Some(peers), wifi, bond) != .Uncertain || Probe.writes() != cut.at { return false }
     }
 
     let last: u32 = if source.is_some() { 4 } else { 3 }
@@ -114,9 +119,14 @@ priv fn survives(source: Option<u32>, cut: Cut, mutation: Mutation) -> bool
 
     if cut.fault is .Prefix(_) {
         let retry = if mutation == .DropWifi { WifiEdit.Keep } else { wifi }
-        if next.save(change, .Some(peers), retry) != .Saved { return false }
+        let retry_bond = if mutation == .DropBond { BondEdit.Keep } else { bond }
+        if next.save(change, .Some(peers), retry, retry_bond) != .Saved { return false }
         let saved = load()
         if saved.wifi != .Some(net) || saved.saved != peers || saved.day == old.day { return false }
+        if cut.fault == .Prefix(200) {
+            if saved.bond_present == old.bond_present { return false }
+            if saved.bond_present && saved.bond != .Some(phone) { return false }
+        }
     }
     if next.save(.{ brightness: .Some(60) }) != .Saved || load().brightness != 60 { return false }
     if mutation == .BlockRotation && source.is_none() && cut.fault == .Torn && cut.at == last - 1 {
@@ -128,11 +138,11 @@ priv fn survives(source: Option<u32>, cut: Cut, mutation: Mutation) -> bool
 test "every save interruption on blank or alternating NOR recovers only old or durable data" {
     let graph = verify.spec<Protocol, Trial, Cut>(Protocol {}).try_explore(.{ deadlock: false })
     graph.verdict.assert_proved()
-    assert graph.space.is_exhausted() && graph.space.states_len() == 76
+    assert graph.space.is_exhausted() && graph.space.states_len() == 79
 }
 
 test "the save model catches lost fields, uncertain retry and blocked rotation" {
-    for mutation in [Mutation.LoseField, .Retry, .BlockRotation, .DropWifi] {
+    for mutation in [Mutation.LoseField, .Retry, .BlockRotation, .DropWifi, .DropBond] {
         let model = Protocol { mutation }
         let graph = verify.spec<Protocol, Trial, Cut>(model).try_explore(.{ deadlock: false })
         let assert .Violated { witness: .Trace { steps, .. }, .. } = graph.verdict
@@ -140,6 +150,7 @@ test "the save model catches lost fields, uncertain retry and blocked rotation" 
         assert (steps[0].fault == .Clean) == (mutation == .LoseField)
         if mutation == .BlockRotation { assert steps[0] == Cut { at: 2, fault: .Torn } }
         if mutation == .DropWifi { assert steps[0] == Cut { at: 2, fault: .Prefix(40) } }
+        if mutation == .DropBond { assert steps[0] == Cut { at: 2, fault: .Prefix(200) } }
     }
 }
 

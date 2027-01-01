@@ -1,0 +1,176 @@
+namespace vana.preferences
+
+// Matches the frozen synthetic layout in c606/src/drivers/bonding.rs.
+priv fn phone_bytes() -> [u8; 41] {
+    let bytes: [u8; 41] = [0; 41]
+    bytes[0] = 1
+    let _ = std.slice.copy_bytes(mut bytes[1..7], [1, 2, 3, 4, 5, 0xc6])
+    bytes[7] = 1
+    for i in 0..32 { bytes[8 + i] = i.to_u8() }
+    bytes[40] = 2
+    bytes
+}
+
+test "only canonical authenticated phone records round trip" {
+    assert std.mem.size_of<Bond>() == 41
+    let bytes = phone_bytes()
+    let dst: [u8; 42] = [0; 42]
+    let assert .Some(bond) = Bond.decode(bytes)
+    assert !bond.encode(mut dst) && !bond.encode(mut dst[..40]) && zero(dst)
+    assert Bond.decode(dst).is_none() && Bond.decode(bytes[..40]).is_none()
+    assert bond.clone().encode(mut dst[..41]) && std.bytes.eq(bytes, dst[..41])
+    for at in [0u64, 7, 40] {
+        let invalid = bytes
+        invalid[at] = 3
+        assert Bond.decode(invalid).is_none()
+    }
+    for level in [0u8, 1] {
+        let invalid = bytes
+        invalid[40] = level
+        assert Bond.decode(invalid).is_none()
+    }
+    bytes[0] = 0
+    bytes[7] = 0
+    assert Bond.decode(bytes).is_none()
+    std.slice.fill(mut bytes[8..24], 0)
+    let assert .Some(public) = Bond.decode(bytes)
+    assert public.encode(mut dst[..41]) && std.bytes.eq(bytes, dst[..41])
+    bytes[7] = 1
+    assert Bond.decode(bytes).is_none()
+    bytes[7] = 0
+    std.slice.fill(mut bytes[24..40], 0)
+    assert Bond.decode(bytes).is_none()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn save_phone(mut j: Journal, edit: BondEdit) -> Save needs { Reader, Writer } {
+    j.save(.{}, .None, .Keep, edit)
+}
+
+test "an occupied phone slot needs an explicit clear even when unusable" {
+    let bytes = phone_bytes()
+    let assert .Some(phone) = Bond.decode(bytes)
+    for usable in [false, true] {
+        provide { Nor } {
+            let p = populated()
+            if usable { let _ = std.slice.copy_bytes(mut p[160..201], bytes) }
+            Probe.seed(0, 7, p)
+            let j = Journal.new()
+            let old = j.open()
+            assert old.status == .Current && old.bond_present && old.bond.is_some() == usable
+            let other = bytes
+            other[1] += 1
+            let assert .Some(next) = Bond.decode(other)
+            assert j.save(.{}, .None, .Clear, .Set(next.clone())) == .Refused
+            let expected = if usable { Save.Unchanged } else { Save.Refused }
+            assert save_phone(mut j, .Set(phone.clone())) == expected && Probe.writes() == 0
+            assert save_phone(mut j, .Clear) == .Saved
+            let cleared = load()
+            assert !cleared.bond_present && cleared.bond.is_none()
+            let page: [u8; 512] = [0; 512]
+            Reader.read(4096, mut page)?
+            std.slice.fill(mut p[159..201], 0)
+            assert std.bytes.eq(page[24..322], p)
+            assert save_phone(mut j, .Clear) == .Unchanged
+            assert save_phone(mut j, .Set(next.clone())) == .Saved
+            Reader.read(0, mut page)?
+            p[159] = 1
+            let _ = std.slice.copy_bytes(mut p[160..201], other)
+            assert std.bytes.eq(page[24..322], p) && load().bond == .Some(next)
+        }
+    }
+}
+
+test "foreign records and unverified phone prefixes refuse edits without writing" {
+    let assert .Some(phone) = Bond.decode(phone_bytes())
+    for at in [7u64, 159, 160, 202] {
+        provide { Nor } {
+            let p = payload(DEFAULTS)
+            p[at] = 3
+            Probe.seed(0, 1, p)
+            let j = Journal.new()
+            let _ = j.open()
+            assert save_phone(mut j, .Set(phone.clone())) == .Refused
+            assert save_phone(mut j, .Clear) == .Refused && Probe.writes() == 0
+        }
+    }
+    for damage in [0u32, 16, 190, 225, 4095] {
+        provide { Nor } {
+            Probe.seed(0, 7, payload(DEFAULTS))
+            let j = Journal.new()
+            let old = j.open()
+            Probe.interrupt(3, .Prefix(200))
+            assert save_phone(mut j, .Set(phone.clone())) == .Uncertain
+            if damage != 0 { Probe.damage(4096 + damage, 1) }
+            let retry = Journal.new()
+            assert retry.open() == old
+            let other = phone_bytes()
+            other[39] += 1
+            let assert .Some(next) = Bond.decode(other)
+            assert save_phone(mut retry, .Set(next)) == .Refused
+            assert save_phone(mut retry, .Clear) == .Refused
+            assert retry.save(.{ day: .Some(true) }) == .Refused
+            if damage != 0 { assert save_phone(mut retry, .Set(phone.clone())) == .Refused }
+            assert Probe.writes() == 3 && load() == old
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum PhoneSave { First, Pair, Forget }
+
+priv fn cut_phone(save: PhoneSave, commit: bool, n: u64) needs { Reader, Writer, Probe } {
+    let first = save == .First
+    let forget = save == .Forget
+    let assert .Some(phone) = Bond.decode(phone_bytes())
+    let assert .Some(net) = vana.wifi.Network.new(b"indoor", b"test-only", false)
+    if !first {
+        let p = populated()
+        if forget { assert phone.encode(mut p[160..201]) }
+        else { std.slice.fill(mut p[159..201], 0) }
+        Probe.seed(0, 7, p)
+        Probe.seed(4096, 6, payload(DEFAULTS))
+    }
+    let j = Journal.new()
+    let old = j.open()
+    let expected = old.clone()
+    expected.status = .Current
+    expected.bond_present = !forget
+    expected.bond = if forget { .None } else { .Some(phone.clone()) }
+    expected.wifi = .Some(net.clone())
+    let edit = if forget { BondEdit.Clear } else { BondEdit.Set(phone.clone()) }
+    let body: u32 = if first { 2 } else { 3 }
+    let at = if commit { body + 1 } else { body }
+    Probe.interrupt(at, .Prefix(n))
+    assert j.save(.{}, .None, .Set(net.clone()), edit) == .Uncertain
+    assert save_phone(mut j, edit) == .Uncertain && Probe.writes() == at
+    let next = Journal.new()
+    let recovered = next.open()
+    let published = commit && n == 4
+    // Keep the journal's refusal for an unrecognizable shell or app version.
+    let unknown = !commit && ((n > 12 && n < 39) || (n > 225 && n < 322))
+    let header = !commit && n > 0 && n <= 12
+    if published { assert recovered == expected }
+    else if !first || n == 0 && !commit { assert recovered == old }
+    else if unknown { assert recovered.status == .Foreign }
+    else { assert recovered.status == .Interrupted && !recovered.bond_present }
+    let retry = next.save(.{}, .None, .Set(net.clone()), edit)
+    if unknown || (!first && header) {
+        assert retry == .Refused && Probe.writes() == at
+        return
+    }
+    assert retry == (if published { Save.Unchanged } else { Save.Saved }) && load() == expected
+    let rotate = next.save(.{ brightness: .Some(60) })
+    if header { assert rotate == .Refused }
+    else {
+        expected.brightness = 60
+        assert rotate == .Saved && load() == expected
+    }
+}
+
+test "each cut through a phone and Wi-Fi save recovers only old or committed settings" {
+    for save in [PhoneSave.First, .Pair, .Forget] {
+        for n in 0..=324 { provide { Nor } { cut_phone(save, false, n) } }
+        for n in 0..=4 { provide { Nor } { cut_phone(save, true, n) } }
+    }
+}

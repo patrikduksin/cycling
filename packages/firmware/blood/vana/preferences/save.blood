@@ -214,21 +214,22 @@ priv fn shell_prefix(partial: [u8], source: [u8]) -> bool {
     erased(partial[113 + m..201])
 }
 
-// A cut inside changed credentials can leave even a UTF-8 character incomplete.
-// Check the retry against the programmed bytes and the original sequence's seal.
-priv fn wifi_retry(partial: [u8], payload: [u8]) -> bool {
+// A cut can leave partial Wi-Fi or bond bytes. Require the exact programmed
+// prefix and the seal of the full retry payload at the original sequence.
+priv fn credential_retry(partial: [u8], payload: [u8]) -> bool {
     let n = std.bytes.common_prefix_len(partial[24..322], payload)
-    n > 15 && n < 113 && erased(partial[24 + n..322])
+    ((n > 15 && n < 113) || (n > 159 && n <= 201)) && erased(partial[24 + n..322])
         && checksum(partial, payload) == std.bytes.load_u32_le(partial, 16)
 }
 
 /// Some replaces the entire ANT roster, including peers of unknown types.
-/// `wifi` applies a request-scoped Wi-Fi write or clear without holding credentials in `Changes`.
+/// Credentials stay outside `Changes`. Clear an occupied bond before setting a different one.
 pub fn Journal.save(
     mut j: Journal,
     changes: Changes,
     peers: Option<vana.companion.Saved> = .None,
     wifi: WifiEdit = .Keep,
+    bond: BondEdit = .Keep,
 ) -> Save needs { Reader, Writer } {
     if j.state is .Uncertain { return .Uncertain }
     let .Open(a, b) = j.state else { return .Refused }
@@ -250,8 +251,9 @@ pub fn Journal.save(
         && !shell_prefix(partial[24..322], payload)
     if peers is .Some(saved) && !replace_peers(mut payload, saved) { return .Invalid }
     if !replace_wifi(mut payload, wifi) { return .Invalid }
+    if !replace_bond(mut payload, bond) { return .Refused }
     if !patch(mut payload, changes) { return .Invalid }
-    if retry && !wifi_retry(partial, payload) { return .Refused }
+    if retry && !credential_retry(partial, payload) { return .Refused }
     // Even an identical payload must supersede a newer, marginal commit.
     if p.keep is .Committed(seq, _, _) && p.sequence == seq.wrapping_add(1)
         && payload[..] == original[24..322] { return .Unchanged }

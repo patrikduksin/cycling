@@ -179,6 +179,34 @@ fn blood_save(input: Option<&Memory>, trace: &str) -> Memory {
 
 #[test]
 #[ignore = "packages/firmware/blood/check --reference"]
+fn authenticated_phone_survives_independent_settings_edits() {
+    // The synthetic record from c606's frozen bond layout, with and without an IRK.
+    for has_irk in [false, true] {
+        let mut bytes = [0; Bond::BYTES];
+        bytes[0] = 1;
+        bytes[1..7].copy_from_slice(&[1, 2, 3, 4, 5, 0xc6]);
+        bytes[7] = u8::from(has_irk);
+        for (byte, value) in bytes[8..40].iter_mut().zip(0u8..) {
+            *byte = value;
+        }
+        if !has_irk {
+            bytes[8..24].fill(0);
+        }
+        bytes[40] = 2;
+        let (mut before, mut after) = rider_settings();
+        before.bond = Some(Bond(bytes));
+        after.bond = before.bond;
+        let mut rust = Memory::default();
+        Store::new(&mut rust).save(before).unwrap();
+        let mut blood = blood_save(Some(&rust), EDIT);
+        Store::new(&mut rust).save(after).unwrap();
+        check_saved(&mut blood, after, 2);
+        assert!(blood.sectors == rust.sectors, "phone settings differ");
+    }
+}
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
 fn rider_edits_round_trip_with_rust_roster_and_shell() {
     let (before, _) = rider_settings();
     let (mut record, _) = decode_preferences(before.app.bytes());

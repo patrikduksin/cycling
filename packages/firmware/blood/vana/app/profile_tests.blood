@@ -20,3 +20,55 @@ test "a replay can use the same training zones and wheel circumference as the bo
         "ZONE", "ZONE UTC", "ZONE UTC+15", "ZONE UTC-13", "ZONE UTC1.5", "ZONE UTC+-1", "ZONE CHILE X",
     ] { assert event(bad).is_none() }
 }
+
+test "profile edits preserve the other fields and reject invalid and extra input" {
+    let app = App.empty()
+    let assert .Some(rider) = vana.ride.Rider.decode([72u8, 41, 2])
+    app.configure(.{ status: .Current, rider, ftp_watts: 280, lthr_bpm: 170 })
+    for edit in ["FTP 280", "LTHR 170", "280 170", "WEIGHT 72", "AGE 41", "SEX F"] {
+        let assert .Some(input) = app.parse_event("PROFILE $edit")
+        let _ = app.input(0, input)
+        assert !app.edited()
+    }
+    for bad in [
+        "AGE", "WEIGHT 29", "WEIGHT 201", "WEIGHT 326", "AGE 9", "AGE 100", "AGE 266",
+        "WEIGHT -", "AGE -1", "SEX 1", "SEX m", "SEX F M", "AGE 30 AGE 30", "WEIGHT 70 70",
+        "FTP 49", "FTP 601", "LTHR 79", "LTHR 221", "FTP 65736", "LTHR 170 165", "OTHER 20",
+    ] { assert app.parse_event("PROFILE $bad").is_none() }
+    assert app.profile_report(.Current, .None) == "ftp=280 lthr=170 weight=72 age=41 sex=f stored=current persistence=saved"
+    for edit in ["FTP 50", "LTHR 220", "WEIGHT 200", "AGE 10", "SEX M"] {
+        let assert .Some(input) = app.parse_event("PROFILE $edit")
+        let _ = app.input(0, input)
+    }
+    assert app.profile_report(.Current, .None) == "ftp=50 lthr=220 weight=200 age=10 sex=m stored=current persistence=pending"
+    assert !app.live_settings().contains("weight") && !app.option_report().contains("sex")
+    for edit in ["WEIGHT 0", "AGE 0", "SEX -"] {
+        let assert .Some(input) = app.parse_event("PROFILE $edit")
+        let _ = app.input(0, input)
+    }
+    assert app.rider() == vana.ride.Rider.new()
+    assert app.profile_report(.Current, .Some(.Uncertain)).ends_with("persistence=failed")
+    app.configure(.{ status: .ForeignApp })
+    assert app.profile_report(.ForeignApp, .None).ends_with("stored=foreign persistence=locked")
+}
+
+test "rider changes revalue committed heart readings and power without another sample" {
+    provide { Ram(32), Storage.Ram } {
+        let app = App.empty()
+        let _ = pass_ok(mut app, 0, .Button(.Act))
+        for i in 1u64..=5 { let _ = pass_ok(mut app, i * 1000, .Heart(140)) }
+        assert app.kcal().is_none()
+        for edit in ["WEIGHT 70", "AGE 30", "SEX M"] {
+            let assert .Some(input) = app.parse_event("PROFILE $edit")
+            let _ = pass_ok(mut app, 5000, input)
+        }
+        assert app.kcal() == .Some(1)
+        assert app.watts_per_kg_tenths(app.metrics().power_3s_watts).is_none()
+        let _ = pass_ok(mut app, 6000, .Power(215))
+        assert app.watts_per_kg_tenths(app.ride_metrics().avg_power) == .Some(31)
+        let assert .Some(clear) = app.parse_event("PROFILE WEIGHT 0")
+        let _ = pass_ok(mut app, 6000, clear)
+        assert app.watts_per_kg_tenths(app.metrics().power_3s_watts).is_none()
+        assert app.kcal() == .Some(0)
+    }
+}

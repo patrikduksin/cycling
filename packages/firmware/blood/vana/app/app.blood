@@ -1,6 +1,6 @@
 namespace vana.app
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq)
 pub enum Event {
     Button(vana.ride.Action),
     Contact(Contact),
@@ -11,6 +11,7 @@ pub enum Event {
     Dim(u16),
     Zone(vana.clock.Zone),
     Profile(vana.workout.Profile),
+    Rider(vana.ride.Rider),
     WheelSize(u16),
     WheelManual(bool),
     Course(bool),
@@ -61,6 +62,7 @@ pub struct App {
     priv clock: Option<Anchor> = .None,
     priv network_time: NetworkTime = .{},
     priv zone: vana.clock.Zone = .Chile,
+    priv rider: vana.ride.Rider = vana.ride.Rider.new(),
     priv automatic: bool = false,
     priv auto_lap: vana.ride.AutoLap = .Every(5),
     priv sounds: bool = true,
@@ -255,9 +257,13 @@ priv fn App.dispatch(mut app: App, now: u64, event: Event) -> Gesture {
             app.zone = zone
             app.edits.zone = .Some(zone)
         },
-        .Profile(profile) => if app.training.set_profile(profile) {
+        .Profile(profile) => if app.training.profile() != profile && app.training.set_profile(profile) {
             app.edits.ftp_watts = .Some(profile.ftp_watts)
             app.edits.lthr_bpm = .Some(profile.lthr_bpm)
+        },
+        .Rider(rider) => if app.rider != rider {
+            app.rider = rider
+            app.edits.rider = .Some(rider)
         },
         .WheelSize(mm) => if mm == 0 || vana.preferences.wheel_size(mm.to_u64()) {
             app.wheel = if mm == 0 { .{} } else { .{ mm, manual: true } }

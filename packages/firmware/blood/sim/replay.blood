@@ -45,6 +45,8 @@ priv struct Snapshot {
     phone: Option<vana.ui.PhoneView>,
     options: vana.app.Options,
     settings_source: vana.preferences.Status,
+    @std.Json(omit_empty)
+    profile: Option<str>,
     save: Option<vana.preferences.Save>,
     wifi: vana.wifi.Connection,
     network_time: vana.app.TimeStatus,
@@ -75,6 +77,9 @@ priv struct Snapshot {
     heart_bpm: Option<u16>,
     power_w: Option<u16>,
     power_3s_w: Option<u16>,
+    watts_per_kg_tenths: Option<u32>,
+    avg_watts_per_kg_tenths: Option<u32>,
+    kcal: Option<u32>,
     gradient_tenths: Option<i16>,
     altitude_dm: Option<i32>,
     ascent_dm: u32,
@@ -98,7 +103,7 @@ priv struct Snapshot {
     labels: Vec<Label>,
 }
 
-priv fn show(mut app: vana.app.App, m: Machine, now: u64, quiet: bool) -> Capture
+priv fn show(mut app: vana.app.App, m: Machine, now: u64, quiet: bool, profile: bool = false) -> Capture
     needs { std.sys.Stdio, vana.app.Display, vana.ui.Text, Probe }
     fails { std.sys.IoError, image.Error, vana.app.PanelError } {
     app.render(.Volatile)?
@@ -113,9 +118,13 @@ priv fn show(mut app: vana.app.App, m: Machine, now: u64, quiet: bool) -> Captur
     let course = app.route()
     let workout = app.training()
     let metrics = app.metrics()
+    let totals = app.ride_metrics()
     let bars = app.power_bars()
     let row = std.json.encode(Snapshot {
-        metrics: app.ride_metrics(), power_bars: bars.values().to_vec(),
+        profile: if profile { .Some(app.profile_report(m.source, m.saved)) } else { .None },
+        kcal: app.kcal(), watts_per_kg_tenths: app.watts_per_kg_tenths(metrics.power_3s_watts),
+        avg_watts_per_kg_tenths: app.watts_per_kg_tenths(totals.avg_power),
+        metrics: totals, power_bars: bars.values().to_vec(),
         odometer_mm: app.odometer_mm(),
         at_ms: now, phase: vana.app.phase_name(ride.phase), active_ms: ride.active_ms, paused_ms: ride.paused_ms,
         page: vana.app.page_name(app.page()), backlight: app.brightness(),
@@ -228,7 +237,7 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
     let cut = false
     let number: u64 = 0
     let previous: u64 = 0
-    let pending: Vec<u64> = []
+    let pending: Vec<(u64, bool)> = []
     for raw in std.text.lines(text) {
         number += 1
         let line = std.text.trim(raw)
@@ -242,15 +251,15 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
         }
         let command = std.text.trim(parts.after)
         previous = at
-        if command == "SHOW" {
-            pending.push(at)
+        if command == "SHOW" || command == "PROFILE" {
+            pending.push((at, command == "PROFILE"))
             continue
         }
 
         let through = if command == "BOOT" || at == now { now } else { at - 1 }
-        for requested in pending {
+        for (requested, profile) in pending {
             ticks(mut app, mut m, mut now, std.num.min(requested, through), injected)?
-            let _ = show(mut app, m, now, quiet)?
+            let _ = show(mut app, m, now, quiet, profile)?
         }
         pending.clear()
         ticks(mut app, mut m, mut now, through, injected)?
@@ -356,9 +365,9 @@ priv fn run_trace(mut app: vana.app.App, text: str, quiet: bool, configured: boo
         settle(mut m, mut app, now)
     }
     let last: Option<Capture> = .None
-    for requested in pending {
+    for (requested, profile) in pending {
         ticks(mut app, mut m, mut now, requested, injected)?
-        last = .Some(show(mut app, m, now, quiet)?)
+        last = .Some(show(mut app, m, now, quiet, profile)?)
     }
     if injected && (!Media.fired() || !Nor.fired()) { fail Bad { reason: "unused write fault at end of trace" } }
     if m.fail_gnss { fail Bad { reason: "unused GNSS fault at end of trace" } }

@@ -1,6 +1,7 @@
 namespace vana.app
 
 pub fn App.parse_event(app: App, command: str) -> Option<Event> {
+    if command.starts_with("PROFILE ") { return profile_event(app, command) }
     if !command.starts_with("OPTION ") { return event(command) }
     let pair = std.text.split_once(command[7..], " ") ?? return .None
     let value = pair.after

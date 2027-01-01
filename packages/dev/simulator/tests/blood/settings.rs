@@ -136,14 +136,24 @@ fn replay(dir: &Path, input: Option<&Memory>, trace: &str) -> io::Result<Vec<u8>
         .arg("--save-settings")
         .arg(&path)
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .spawn()?;
     let sent = child.stdin.take().unwrap().write_all(trace.as_bytes());
-    let status = child.wait()?;
-    if !status.success() {
-        return Err(io::Error::other(format!("BLOOD_SIM exited with {status}")));
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "BLOOD_SIM exited with {}",
+            output.status
+        )));
     }
     sent?;
+    let rows = String::from_utf8_lossy(&output.stdout);
+    for private in ["Test network", "fixture-only", "Test strap"] {
+        assert!(
+            !rows.contains(private),
+            "simulator exposed private settings"
+        );
+    }
     fs::read(path)
 }
 
@@ -165,6 +175,39 @@ fn blood_save(input: Option<&Memory>, trace: &str) -> Memory {
         .as_flattened_mut()
         .copy_from_slice(&bytes.unwrap());
     flash
+}
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
+fn rider_edits_round_trip_with_rust_roster_and_shell() {
+    let (before, _) = rider_settings();
+    let (mut record, _) = decode_preferences(before.app.bytes());
+    let mut rust = Memory::default();
+    Store::new(&mut rust).save(before).unwrap();
+    let mut blood = rust.clone();
+    for (sequence, edits, rider) in [
+        (2, "0 PROFILE AGE 35", [72, 35, 2]),
+        (3, "0 PROFILE WEIGHT 80\n0 PROFILE SEX M", [80, 35, 1]),
+        (
+            4,
+            "0 PROFILE SEX -\n0 PROFILE AGE 0\n0 PROFILE WEIGHT 0",
+            [0; 3],
+        ),
+    ] {
+        let trace = format!("0 PROFILE\n{edits}\n1 SETTINGS SAVE\n2 BOOT\n3 PROFILE\n");
+        blood = blood_save(Some(&blood), &trace);
+        record.options.rider = Rider::decode(rider).unwrap();
+        let expected = Settings {
+            app: app(&record),
+            ..before
+        };
+        Store::new(&mut rust).save(expected).unwrap();
+        check_saved(&mut blood, expected, sequence);
+        assert!(
+            blood.sectors == rust.sectors,
+            "rider save {sequence} differs"
+        );
+    }
 }
 
 #[test]

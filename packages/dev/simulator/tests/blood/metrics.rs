@@ -5,8 +5,9 @@ use std::io::Write as _;
 use std::process::{Command, Stdio};
 use vana_domain::ride::{
     log::Sample,
-    metrics::Odometer,
+    metrics::{Odometer, Power3s},
     power_trace::PowerTrace,
+    rider::Rider,
     totals::Totals,
     zones::{TrainingProfile, ZoneTime},
 };
@@ -17,6 +18,7 @@ struct Reference {
     zones: ZoneTime,
     power: PowerTrace,
     profile: TrainingProfile,
+    rider: Rider,
 }
 
 impl Reference {
@@ -36,6 +38,8 @@ impl Reference {
         };
         json!({
             "at_ms": at, "phase": phase, "power_bars": bars,
+            "kcal": t.kcal_for(self.rider),
+            "avg_watts_per_kg_tenths": t.avg_power().and_then(|w| self.rider.watts_per_kg_tenths(w.into())),
             "metrics": {
                 "moving_ms": t.moving_ms(),
                 "avg_speed_mm_s": t.avg_speed_mm_s(),
@@ -54,6 +58,54 @@ impl Reference {
             }
         })
     }
+}
+
+#[test]
+#[ignore = "packages/firmware/blood/check --reference"]
+fn rider_edits_revalue_heart_only_and_mixed_power() {
+    let mut trace = String::from("0 AUTO OFF\n0 ACT\n");
+    let mut ride = Reference::default();
+    let mut rows = Vec::new();
+    for second in 1..=10 {
+        writeln!(trace, "{} HR 140", second * 1000).unwrap();
+        ride.add(
+            1000,
+            0,
+            Sample {
+                heart_bpm: Some(140),
+                ..Sample::new()
+            },
+        );
+    }
+    trace.push_str("10000 PROFILE WEIGHT 70\n10000 PROFILE AGE 30\n10000 SHOW\n");
+    ride.rider = Rider::decode([70, 30, 0]).unwrap();
+    rows.push(ride.row(10000, "recording"));
+    trace.push_str("10010 PROFILE SEX M\n10010 SHOW\n");
+    ride.rider = Rider::decode([70, 30, 1]).unwrap();
+    rows.push(ride.row(10010, "recording"));
+
+    let mut window = Power3s::new();
+    for (at, watts) in [(11000, 0), (12000, 215), (13000, 500), (14000, 300)] {
+        writeln!(trace, "{at} POWER {watts}\n{at} SHOW").unwrap();
+        let sample = Sample {
+            power_watts: Some(watts),
+            heart_bpm: (at < 13000).then_some(140),
+            ..Sample::new()
+        };
+        ride.add(1000, 0, sample);
+        let live = window.update(at, Some(watts)).unwrap();
+        let mut row = ride.row(at, "recording");
+        row["watts_per_kg_tenths"] = json!(ride.rider.watts_per_kg_tenths(live.into()));
+        rows.push(row);
+    }
+    trace.push_str("14010 PROFILE SEX F\n14010 SHOW\n14020 PROFILE WEIGHT 0\n14020 SHOW\n");
+    ride.rider = Rider::decode([70, 30, 2]).unwrap();
+    rows.push(ride.row(14010, "recording"));
+    ride.rider = Rider::decode([0, 30, 2]).unwrap();
+    let mut cleared = ride.row(14020, "recording");
+    cleared["watts_per_kg_tenths"] = Value::Null;
+    rows.push(cleared);
+    check(&trace, &rows);
 }
 
 fn check(trace: &str, expected: &[Value]) {

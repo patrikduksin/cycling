@@ -196,12 +196,17 @@ priv fn setting(mut device: Device, now: u64, text: str) -> vana.console.Reply
     match text {
         "SETTINGS" => .{ data: "storage=${medium(device.app)} capacity=${device.app.capacity()} source=${device.settings_from} ${device.app.live_settings()} dim_level=${device.app.dim_brightness()} effective=${device.backlight} sounds=${device.app.sounds()} edited=${device.app.edited()} writable=${device.app.intent() == .Clear && Board.flash_writable() == 1} last=${device.last_save}" },
         "SETTINGS SAVE" => save_settings(mut device),
+        "PROFILE" => .{ data: device.app.profile_report(device.settings_from, device.last_save) },
         "OPTION" => .{ data: device.app.option_report() },
         "POWER STATUS" | "POWER SLEEP" | "POWER WAKE" => power_command(mut device, now, text),
         _ if std.text.starts_with(text, "BRIGHTNESS ") || std.text.starts_with(text, "IDLE ")
-            || std.text.starts_with(text, "OPTION ") => {
+            || text.starts_with("PROFILE ") || text.starts_with("OPTION ") => {
             let .Some(event) = device.app.parse_event(text) else { return .{ status: "INVALID", data: "setting" } }
             drive(mut device, now, event)
+            if text.starts_with("PROFILE ") {
+                device.next_frame = 0
+                return .{ data: device.app.profile_report(device.settings_from, device.last_save) }
+            }
             if text.starts_with("OPTION ") { return .{ data: device.app.option_report() } }
             .{ data: "${device.app.live_settings()} dim_level=${device.app.dim_brightness()} sounds=${device.app.sounds()}" }
         },
@@ -211,6 +216,28 @@ priv fn setting(mut device: Device, now: u64, text: str) -> vana.console.Reply
         },
         _ => vana.console.unsupported(),
     }
+}
+
+@inline(never)
+priv fn vana_command(mut device: Device, now: u64, payload: str) -> vana.console.Reply
+    needs { Board, vana.app.Storage, vana.preferences.Reader, vana.preferences.Writer } {
+    if device.phone.active() { return .{ status: "BUSY", data: "phone active" } }
+    if payload == "PROFILE" { return setting(mut device, now, payload) }
+    if (try std.text.strip_prefix(payload, "NMEA ")) is .Ok(sentence) {
+        if !device.app.inject_nmea(now, sentence) { return .{ status: "INVALID", data: "bad NMEA sentence" } }
+        drive(mut device, now, .Tick)
+        return .{ data: ride_info(device.app) }
+    }
+    if device.ble.active() && payload.starts_with("BLE ") { return .{ status: "BUSY", data: "live sensor" } }
+    if payload == "POWER SLEEP" || payload == "POWER WAKE" { return power_command(mut device, now, payload) }
+    let input = if payload.starts_with("PROFILE ") { device.app.parse_event(payload) } else { vana.app.event(payload) }
+    let .Some(event) = input else {
+        return .{ status: "INVALID", data: "unknown event" }
+    }
+    drive(mut device, now, event)
+    device.next_frame = 0
+    let status = if device.app.error().is_some() { "ERROR" } else { "OK" }
+    .{ status, data: ride_info(device.app) }
 }
 
 priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
@@ -251,9 +278,9 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
             }
             reply
         },
-        "SETTINGS" | "SETTINGS SAVE" | "OPTION" | "POWER STATUS" | "POWER SLEEP" | "POWER WAKE" => setting(mut device, now, text),
+        "SETTINGS" | "SETTINGS SAVE" | "OPTION" | "PROFILE" | "POWER STATUS" | "POWER SLEEP" | "POWER WAKE" => setting(mut device, now, text),
         _ if text.starts_with("BRIGHTNESS ") || text.starts_with("IDLE ")
-            || text.starts_with("SOUND ") || text.starts_with("OPTION ") => setting(mut device, now, text),
+            || text.starts_with("SOUND ") || text.starts_with("OPTION ") || text.starts_with("PROFILE ") => setting(mut device, now, text),
         "ACTIVITY" => {
             let _ = device.app.input(now, .Wake)
             device.next_frame = 0
@@ -265,24 +292,7 @@ priv fn command(mut device: Device, now: u64, text: str) -> vana.console.Reply
         _ if device.app.phone_view().is_some() && (text.starts_with("HARNESS ") || text.starts_with("VANA ")) =>
             .{ status: "BUSY", data: "local pairing" },
         _ if std.text.starts_with(text, "HARNESS ") => device.harness.command(now, text),
-        _ if std.text.starts_with(text, "VANA ") => {
-            if device.phone.active() { return .{ status: "BUSY", data: "phone active" } }
-            let payload = std.text.strip_prefix(text, "VANA ") ?? ""
-            if (try std.text.strip_prefix(payload, "NMEA ")) is .Ok(sentence) {
-                if !device.app.inject_nmea(now, sentence) { return .{ status: "INVALID", data: "bad NMEA sentence" } }
-                drive(mut device, now, .Tick)
-                return .{ data: ride_info(device.app) }
-            }
-            if device.ble.active() && payload.starts_with("BLE ") { return .{ status: "BUSY", data: "live sensor" } }
-            if payload == "POWER SLEEP" || payload == "POWER WAKE" { return power_command(mut device, now, payload) }
-            let .Some(event) = vana.app.event(payload) else {
-                return .{ status: "INVALID", data: "unknown event" }
-            }
-            drive(mut device, now, event)
-            device.next_frame = 0
-            let status = if device.app.error().is_some() { "ERROR" } else { "OK" }
-            .{ status, data: ride_info(device.app) }
-        },
+        _ if text.starts_with("VANA ") => vana_command(mut device, now, text[5..]),
         _ => vana.console.unsupported()
     }
 }

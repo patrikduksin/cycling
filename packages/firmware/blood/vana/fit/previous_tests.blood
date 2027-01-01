@@ -1,0 +1,184 @@
+namespace vana.fit
+
+priv service Reads { fn count() -> u32 }
+
+priv layer Sparse: Source, Reads {
+    let reads: std.cell.Cell<u32> = std.cell.Cell.new(0u32)
+    fn count() -> u32 { reads.get() }
+    fn read(index: u32) -> vana.record.Entry fails { Error } {
+        reads.set(reads.get() + 1)
+        match index {
+            0 | 3 | 5 | 6 | 9 | 11 | 13 | 14 => fail .Torn,
+            1 => .{ kind: .Start, ride_id: 2, sequence: 0, active_ms: 0 },
+            2 => .{ kind: .Full, ride_id: 2, sequence: 1, active_ms: 0 },
+            4 => event(.Start, 0, 0),
+            7 => {
+                let batch = event(.Samples, 1, 2000)
+                batch.count = 2
+                batch.samples[0] = sample(1)
+                batch.samples[1] = sample(2)
+                batch
+            },
+            8 => event(.Pause, 2, 2500),
+            10 => event(.Resume, 3, 2500),
+            12 => event(.Recovered, 4, 3000),
+            _ => fail .Read,
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn previous(mut p: Previous, budget: u32) -> Option<Activity> needs { Source } fails { Error } {
+    p.step(budget)?
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Walk { Reading(Previous, u32), Done, Wrong }
+
+@derive(Copy)
+priv struct WalkModel { include_start: bool = false }
+
+impl verify.Model<Walk, u32> for WalkModel {
+    fn init(_m: Self, mut out: Vec<Walk>) { out.push(.Reading(Previous.new(15), 15)) }
+
+    fn actions(_m: Self, state: Walk, mut out: Vec<u32>) {
+        if state is .Reading(_, _) {
+            for budget in [0u32, 1, 2, 3, 4, std.u32.MAX] { out.push(budget) }
+        }
+    }
+
+    fn step(m: Self, state: Walk, budget: u32) -> Option<Walk> {
+        let .Reading(p, remaining) = state else { return .None }
+        let (result, reads) = provide { Sparse } { (try previous(mut p, budget), Reads.count()) }
+        if reads > budget || reads > remaining || (budget > 0 && reads == 0) { return .Some(.Wrong) }
+        let left = remaining - reads
+        let first = if remaining > 4 { 4u32 } else if remaining > 1 { 1u32 } else { 0u32 }
+        match result {
+            .Ok(.None) if left > first => .Some(.Reading(p, left)),
+            .Ok(.Some(a)) if left == first && first != 0 => {
+                let expected: Activity = if first == 4 {
+                    .{ first, ride: 3, count: 9 }
+                } else { .{ first, ride: 2, count: 2 } }
+                if a != expected { return .Some(.Wrong) }
+                let end = if m.include_start { a.first_slot() + 1 } else { a.first_slot() }
+                .Some(.Reading(Previous.new(end), left))
+            },
+            .Err(.Empty) if left == 0 && first == 0 => .Some(.Done),
+            _ => .Some(.Wrong),
+        }
+    }
+
+    fn check(_m: Self, state: Walk, mut broken: Vec<verify.FailureId>) {
+        if state == .Wrong {
+            broken.push(verify.FailureId.invariant("previous", .Custom("wrong ride or read budget")))
+        }
+    }
+}
+
+test "each physical slot costs one read across consecutive internal rides and torn writes" {
+    let graph = verify.spec<WalkModel, Walk, u32>(WalkModel {}).try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 16
+    let broken = verify.spec<WalkModel, Walk, u32>(WalkModel { include_start: true }).try_explore(.{})
+    let assert .Violated { witness: .Trace { steps, .. }, .. } = broken.verdict
+    assert steps.len() == 2
+}
+
+test "a dense ride agrees with latest and neither completion nor an empty cutoff reads again" {
+    provide { Sparse } {
+        let p = Previous.new(3)
+        assert p.step(2)? == .Some(Activity.latest(3)?)
+        let before = Reads.count()
+        assert (try p.step(1)) == .Err(.Changed)
+        let empty = Previous.new(0)
+        assert (try empty.step(1)) == .Err(.Empty)
+        assert Reads.count() == before
+    }
+}
+
+priv layer FaultAt(slot: u32, fault: Error): Source needs { Source } {
+    fn read(index: u32) -> vana.record.Entry fails { Error } {
+        if slot == index { fail fault }
+        Source.read(index)?
+    }
+}
+
+test "only torn writes are skippable and a missing record never borrows from the previous ride" {
+    provide { Sparse } {
+        for end in [5u32, 7, 8, 10, 12] {
+            let p = Previous.new(end)
+            assert (try p.step(15)) == .Err(.BadEntry)
+            assert (try p.step(15)) == .Err(.Changed)
+        }
+        for i in 4..15 {
+            for fault in [Error.Read, .BadEntry] {
+                provide { FaultAt(i.to_u32(), fault) } {
+                    let p = Previous.new(15)
+                    assert (try p.step(15)) == .Err(fault)
+                }
+            }
+        }
+        for i in [4u32, 7, 8, 10, 12] {
+            provide { FaultAt(i, .Torn) } {
+                let p = Previous.new(15)
+                assert (try p.step(15)) == .Err(.BadEntry)
+            }
+        }
+    }
+}
+
+priv layer Damaged(slot: u32, replacement: vana.record.Entry): Source needs { Source } {
+    fn read(index: u32) -> vana.record.Entry fails { Error } {
+        if index == slot { return replacement.clone() }
+        Source.read(index)?
+    }
+}
+
+test "backward clock and pause checks agree with the forward scanner across holes" {
+    let batch = event(.Samples, 3, 3000)
+    batch.count = 2
+    batch.samples[0].active_ms = 2500
+    batch.samples[1].active_ms = 3000
+    for kind in [vana.record.Kind.Pause, .Resume] {
+        for at in [1999u64, 2000, 2500, 2501, 3000] {
+            let first = event(kind, 2, at)
+            for second in [event(.Pause, 3, 3000), event(.Resume, 3, 2500), batch.clone()] {
+                provide { Sparse, Damaged(8, first), Damaged(10, second) } {
+                    let scan = vana.record.Scanner.new()
+                    let accepted = true
+                    for i in [4u32, 7, 8, 10, 12] {
+                        if !scan.accept_entry(Source.read(i)?) { accepted = false; break }
+                    }
+                    let p = Previous.new(15)
+                    if accepted {
+                        assert p.step(15)? == .Some(Activity.latest(15)?)
+                    } else {
+                        assert (try p.step(15)) == .Err(.BadEntry)
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "reject forged boundaries, ownership changes and malformed sample batches" {
+    provide { Sparse } {
+        let neighbor = event(.Resume, 3, 2500)
+        neighbor.ride_id = 2
+        let batch = Source.read(7)?
+        batch.samples[0].active_ms = 3000
+        let invalid = event(.Samples, 1, 2000)
+        invalid.count = 5
+        for (slot, entry) in [
+            (4u32, event(.Start, 0, 1)), (4, event(.Resume, 0, 0)),
+            (7, batch), (7, invalid), (8, event(.Finish, 2, 2500)),
+            (10, neighbor), (10, event(.Start, 3, 0)), (10, event(.Resume, 3, 2600)),
+            (12, event(.Finish, 0, 3000)), (12, event(.Finish, 11, 3000)),
+        ] {
+            provide { Damaged(slot, entry) } {
+                let p = Previous.new(15)
+                assert (try p.step(15)) == .Err(.BadEntry)
+            }
+        }
+    }
+}

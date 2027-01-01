@@ -1,0 +1,65 @@
+namespace vana.course
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum TurnSource { Scan, Stored, Prefix }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct TurnProgress {
+    pub source: TurnSource,
+    pub count: u32,
+    pub complete: bool,
+}
+
+priv struct Directions {
+    priv key: Option<u32> = .None,
+    priv source: TurnSource = .Scan,
+    priv scan: TurnScan = .{},
+    priv turns: Turns = .{},
+}
+
+@inline(never)
+priv fn new_directions() -> std.Box<Directions> {
+    std.Box.new(Directions { turns: .{ list: Vec.with_capacity<Turn>(TURNS_MAX) } })
+}
+
+@inline(never)
+priv fn reset_turns(mut d: Directions, key: u32) {
+    d.key = .Some(key)
+    d.source = .Scan
+    d.scan = .{}
+    d.turns.list.clear()
+    d.turns.full = false
+}
+
+pub fn Course.turns(course: Course) -> Option<TurnProgress> {
+    if !course.loaded() { return .None }
+    let d = course.directions.view()
+    .Some(.{ source: d.source, count: d.turns.list.len().to_u32(), complete: d.scan.done })
+}
+
+/// The VCRS checksum binds this optional file to the loaded route. A full
+/// store only describes a prefix, so scan again past its last recorded span.
+@inline(never)
+@budget(max_heap_allocs: 0)
+pub fn Course.use_turns(mut course: Course, bytes: [u8]) -> bool {
+    let d = course.directions.view_of_mut()
+    let .Some(key) = d[0].key else { return false }
+    if !read_turns(mut d[0].turns, key, bytes) { return false }
+    let n = d[0].turns.list.len()
+    let last = if n > 0 { d[0].turns.list[n - 1].end_mm } else { 0 }
+    let more = d[0].turns.full
+    d[0].source = if more { .Prefix } else { .Stored }
+    d[0].scan = .{ from_mm: last, done: !more }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn find_turns(mut course: Course, budget: u32) {
+    let d = course.directions.view_of_mut()
+    scan_more(mut d[0], course.line, budget)
+}
+
+priv fn scan_more(mut d: Directions, line: [Vertex], budget: u32) {
+    if d.scan.done || d.scan.waiting { return }
+    let _ = scan_turns(mut d.scan, line, mut d.turns, budget)
+}

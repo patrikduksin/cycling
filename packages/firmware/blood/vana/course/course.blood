@@ -25,14 +25,22 @@ pub struct Course {
     priv origin: vana.sensors.Position = .{ lat_e7: 0, lon_e7: 0 },
     priv east_per_e7: f32 = 0.0,
     priv line: Vec<Vertex> = [],
+    priv directions: std.Box<Directions>,
     priv place: Place = .On,
     priv last_ms: u64 = 0,
     priv here: Option<Point> = .None,
     priv matched: Vertex = .{},
 }
 
-pub fn Course.new() -> Course { Course {} }
+pub fn Course.new() -> Course { Course { directions: new_directions() } }
 pub fn Course.loaded(course: Course) -> bool { course.line.len() > 1 }
+
+pub fn Course.clear(mut course: Course) {
+    course.restart()
+    course.line.clear()
+    let d = course.directions.view_of_mut()
+    d[0].key = .None
+}
 
 @derive(Copy, Eq)
 pub enum Tracking { Waiting, Following(u64), OffCourse, Arrived(u64) }
@@ -122,21 +130,28 @@ pub fn metadata(bytes: [u8]) -> Metadata fails { DecodeError } {
 /// with a partial, unsupported, corrupt or zero-length one.
 pub fn Course.load(mut course: Course, bytes: [u8]) -> bool {
     let .Some(count) = validate_header(bytes) else { return false }
-    let next = start(position(bytes, 0))
+    let origin = position(bytes, 0)
+    if !valid_position(origin) { return false }
+    let scale = east_scale(origin)
     let kept: u64 = 1
     let prev = Vertex {}
-    for i in 0..count {
+    for i in 1..count {
         let p = position(bytes, i)
         if !valid_position(p) { return false }
-        if extend(next, prev, p) is .Some(v) {
+        if extend(prev, metres(origin, p, scale)) is .Some(v) {
             prev = v
             kept += 1
         }
     }
     if kept < 2 { return false }
-    next.line.reserve(kept)
-    for i in 1..count { append(mut next, position(bytes, i)) }
-    course = move next
+    course.restart()
+    course.origin = origin
+    course.east_per_e7 = scale
+    course.line.clear()
+    course.line.reserve(kept)
+    for i in 1..count { append(mut course, position(bytes, i)) }
+    let d = course.directions.view_of_mut()
+    reset_turns(mut d[0], std.bytes.load_u32_le(bytes, bytes.len() - 4))
     true
 }
 
@@ -163,11 +178,10 @@ priv fn east_scale(origin: vana.sensors.Position) -> f32 {
 }
 
 priv fn start(origin: vana.sensors.Position) -> Course {
-    Course { origin, east_per_e7: east_scale(origin) }
+    Course { origin, east_per_e7: east_scale(origin), directions: new_directions() }
 }
 
-priv fn extend(course: Course, prev: Vertex, pos: vana.sensors.Position) -> Option<Vertex> {
-    let at = project(course, pos)
+priv fn extend(prev: Vertex, at: Point) -> Option<Vertex> {
     let along = prev.along + distance(at, prev.at)
     if along == prev.along { return .None }
     .Some(.{ at, along })
@@ -176,7 +190,7 @@ priv fn extend(course: Course, prev: Vertex, pos: vana.sensors.Position) -> Opti
 priv fn append(mut course: Course, pos: vana.sensors.Position) {
     if course.line.is_empty() { course.line.push(Vertex {}) }
     let prev = course.line[course.line.len() - 1]
-    if extend(course, prev, pos) is .Some(v) { course.line.push(v) }
+    if extend(prev, project(course, pos)) is .Some(v) { course.line.push(v) }
 }
 
 priv fn project(course: Course, pos: vana.sensors.Position) -> Point {
@@ -249,6 +263,7 @@ priv fn advance(place: Place, now: u64, gap: bool, off: f32, remaining: f32, aga
 }
 
 pub fn Course.step(mut course: Course, now_ms: u64, pos: Option<vana.sensors.Position>) {
+    if course.loaded() { find_turns(mut course, 1000) }
     if !course.loaded() || course.place is .Arrived(_) { return }
     let .Some(fix) = pos else {
         course.here = .None

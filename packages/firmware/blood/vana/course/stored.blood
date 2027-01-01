@@ -68,6 +68,11 @@ priv fn decode_record(bytes: [u8], at: u64) -> Option<Turn> {
 /// Decode and validate a complete VTRN v2 sidecar matching `key` (the VCRS v2 CRC32).
 /// Malformed, mismatched or non-monotonic inputs return `None` without allocating.
 pub fn Turns.decode(key: u32, bytes: [u8]) -> Option<Turns> {
+    let turns = Turns {}
+    if read_turns(mut turns, key, bytes) { .Some(move turns) } else { .None }
+}
+
+priv fn validated_count(key: u32, bytes: [u8]) -> Option<u64> {
     if bytes.len() < VTRN_HEADER + 4 || bytes.len() > TURNS_FILE_MAX.to_u64() { return .None }
     if !std.bytes.eq(bytes[..4], b"VTRN")
         || bytes[4] != VTRN_VERSION
@@ -93,12 +98,19 @@ pub fn Turns.decode(key: u32, bytes: [u8]) -> Option<Turns> {
         last_start = turn.start_mm
         last_end = turn.end_mm
     }
-    let list = Vec.with_capacity<Turn>(count)
+    .Some(count)
+}
+
+priv fn read_turns(mut turns: Turns, key: u32, bytes: [u8]) -> bool {
+    let count = validated_count(key, bytes) ?? return false
+    turns.list.clear()
+    turns.list.reserve(count)
     for i in 0u64..count {
-        let .Some(turn) = decode_record(bytes, VTRN_HEADER + i * VTRN_RECORD) else { return .None }
-        list.push(turn)
+        let assert .Some(turn) = decode_record(bytes, VTRN_HEADER + i * VTRN_RECORD)
+        turns.list.push(turn)
     }
-    .Some(Turns { list, full: (bytes[7] & VTRN_FULL) != 0 })
+    turns.full = (bytes[7] & VTRN_FULL) != 0
+    true
 }
 
 /// Encode `turns` in VTRN v2 format for the course identified by `key`.

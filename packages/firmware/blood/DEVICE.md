@@ -147,6 +147,10 @@ write. Lost framing, a bad CRC, overlapping requests or a five-second partial
 frame timeout revoke writes for the session. Idle sessions expire after 30 seconds.
 
 At Home, `COURSE LOAD` opens `course.dat` (VCRS v2, up to 2,048 points).
+`COURSE STATUS` reports the number of turns and whether the scan is complete.
+A matching VTRN v2 `course-turns.dat` supplies all turns (`Stored`) or the
+first part (`Prefix`). Without it the bike inspects the route in bounded
+steps (`Scan`). The simulator reports the same fields under `turns`.
 `WORKOUT LOAD` opens `workouts/today.vw` (VW v2). The host requests this
 reload after changing today's file. Check `today` separately. Failed loads
 keep the preview. For RAM previews use `VANA COURSE DEMO` or `VANA WORKOUT VO2`.

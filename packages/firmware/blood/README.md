@@ -178,7 +178,9 @@ running instant before a power cut. `BOOT` skips the intervening downtime.
 [phone.js](tools/phone.js) adds `--phone` and lists activities. Give it a
 trace file. After replay, stdin and stdout carry the [framed HTTP session](../../companion/data/src/link.rs)
 over an assumed paired link. Use [phone.trace](scenarios/phone.trace)
-separately to exercise the pairing UI.
+to exercise the pairing UI. After `AIR PHONE OPEN`, `AIR PHONE RX <hex>`
+delivers one packet of up to 256 bytes. See [pairing.test.js](tools/pairing.test.js)
+for split uploads and link loss.
 
 ```sh
 bun tools/phone.js "$out/sim" scenarios/ride.trace
@@ -192,8 +194,8 @@ BLOOD_SIM="$out/sim" bun test tools/plans.test.js
 To test plan changes, start `"$out/sim" --card @training --phone --save-card "$out/after.img"`
 or pass the same arguments without `--phone` to `withPhone` in
 [plans.test.js](tools/plans.test.js). Use GET or DELETE on `/api/course` and
-`/api/workouts`. PUT and POST take GPX (up to 4 MiB) and binary VW v2 (up to
-475 bytes), respectively. The simulator reads the GPX as fragments arrive.
+`/api/workouts`. PUT and POST accept GPX (up to 4 MiB) for a course and binary
+VW v2 (up to 475 bytes) for a workout. The simulator reads the GPX as fragments arrive.
 Only a complete request can replace a file. Replay `--ride --card "$out/after.img"`
 to check the next boot. `--save-card` writes a private copy even when the last
 request ends early. The source image stays unchanged.

@@ -34,7 +34,7 @@ priv fn offer(mut app: App, file: Kept) -> Option<LoadError> needs { vana.card.B
 // previous plan after a deletion or a failed readback.
 priv fn refresh_plan(mut app: App, file: vana.phone.PlanFile) needs { vana.card.Blocks } {
     let kept: Kept = match file {
-        .Course => { app.course = vana.course.Course.new(); .Course },
+        .Course => { app.course.clear(); .Course },
         .Workout => { app.training.clear(); app.choice = .None; .Workout },
     }
     app.page = .Main
@@ -51,7 +51,12 @@ pub fn App.load_kept(mut app: App, file: Kept) needs { vana.card.Blocks } fails 
     let entry = vana.card.read_kept(name, limit) catch { error => fail .Card(error) }
     let .Some(bytes) = entry else { fail .Missing }
     match file {
-        .Course => if !app.load_course(bytes) { fail .Course },
+        .Course => {
+            if !app.load_course(bytes) { fail .Course }
+            if (try vana.card.read_kept("course-turns.dat", vana.course.TURNS_FILE_MAX)) is .Ok(.Some(data)) {
+                let _ = app.course.use_turns(data)
+            }
+        },
         .Workout => app.load_workout(bytes) catch { error => fail .Workout(error) },
     }
 }

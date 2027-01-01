@@ -42,6 +42,7 @@ pub fn App.load_workout(mut app: App, bytes: [u8]) fails { vana.workout.DecodeEr
 }
 
 pub fn App.route(app: App) -> vana.course.View { app.course.view() }
+pub fn App.turns(app: App) -> Option<vana.course.TurnProgress> { app.course.turns() }
 pub fn App.training(app: App) -> vana.workout.View {
     if skips_today(app) { return .{} }
     app.training.view()

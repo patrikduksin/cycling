@@ -235,7 +235,8 @@ fn files_card() -> firmware_services::testing::Media {
 #[ignore = "packages/firmware/blood/check --reference"]
 fn kept_files() {
     use vana_domain::kept;
-    use vana_domain::ride::course::{Builder, Course, Point};
+    use vana_domain::ride::course::turns::{Kind, Side, Turn};
+    use vana_domain::ride::course::{Builder, Course, Point, key};
     use vana_domain::workout::model::{Intensity, Length, Step, Target, Workout};
     use vana_domain::workout::{codec, today};
 
@@ -244,11 +245,18 @@ fn kept_files() {
     let mut builder = Builder::new();
     builder.start(&mut course, &mut ());
     for i in 0..256 {
-        builder.push(&mut course, Point::new(i * 900, 0).unwrap(), &mut ());
+        let p = Point::new(i.min(128) * 900, (i - 128).max(0) * 900).unwrap();
+        builder.push(&mut course, p, &mut ());
     }
     builder.finish(&mut course, &mut ());
     assert_eq!(course.points().len(), 256);
     kept::course::save(&mut media, &course).unwrap();
+    let mut corner = Turn::default();
+    corner.start_mm = 1_279_000;
+    corner.end_mm = 1_283_000;
+    corner.kind = Some(Kind::Turn(Side::Right));
+    corner.cornered = true;
+    kept::course::save_turns(&mut media, key(&course), &[corner], false).unwrap();
     let workout = Workout::new(
         "TEST SET",
         &[
@@ -306,6 +314,9 @@ fn kept_files() {
     assert_eq!(boot[3]["course_total_m"], frames[0]["course_total_m"]);
     assert_eq!(frames.len(), 2);
     assert_eq!(frames[0]["page"], "course");
+    let turns = serde_json::json!({"source":"Stored","count":1,"complete":true});
+    assert_eq!(frames[0]["turns"], turns);
+    assert_eq!(boot[0]["turns"], turns);
     let distance = frames[0]["course_total_m"].as_u64().unwrap();
     assert!(distance.abs_diff(u64::from(course.length_m())) <= 1);
     assert_eq!(frames[1]["page"], "workout");

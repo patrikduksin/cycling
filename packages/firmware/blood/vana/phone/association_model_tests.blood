@@ -61,6 +61,7 @@ impl verify.Model<Trial, AssociationAction> for AssociationModel {
     fn check(m: Self, t: Trial, mut broken: Vec<verify.FailureId>) {
         provide { Journal, Link(100), Adapter(.Idle, ""), NoPlans } {
             let bytes: [u8; 41] = [0; 41]
+            bytes[1] = 42
             bytes[24] = 1
             bytes[40] = 2
             let assert .Some(bond) = vana.preferences.Bond.decode(bytes)

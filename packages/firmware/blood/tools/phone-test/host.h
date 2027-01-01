@@ -172,6 +172,7 @@ static int ble_gatts_notify_custom(int handle, int attr, struct os_mbuf *m)
 
 enum { BLE_ADDR_PUBLIC = 0, BLE_ADDR_RANDOM = 1, BLE_SM_PAIR_KEY_DIST_ENC = 1, BLE_SM_PAIR_KEY_DIST_ID = 2 };
 typedef struct { uint8_t val[6], type; } ble_addr_t;
+#define BLE_ADDR_ANY (&(const ble_addr_t){0})
 static int ble_addr_cmp(const ble_addr_t *a, const ble_addr_t *b) { return memcmp(a, b, sizeof(*a)); }
 struct ble_store_key_sec { ble_addr_t peer_addr; };
 struct ble_store_value_sec {
@@ -247,6 +248,7 @@ static int ble_store_util_bonded_peers(ble_addr_t *addr, int *n, int cap)
 
 static int ble_gap_unpair(const ble_addr_t *addr)
 {
+    if (!ble_addr_cmp(addr, BLE_ADDR_ANY)) return BLE_HS_EINVAL;
     assert(!acl && !advertising && !ble_addr_cmp(addr, &ram.peer_addr));
     restored = false;
     stored_keys = false;

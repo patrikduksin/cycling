@@ -739,7 +739,26 @@ static void reconnect(bool irk)
     assert(board_phone_bond(keys, RECORD) == 0);
     encrypted();
     assert(board_phone_bond(keys, RECORD) == 1 && board_phone_passkey() == -1);
-    assert(!accept_channel(512));
+    encrypted();
+    assert(board_phone_bond(keys, RECORD) == 1);
+    open_channel(512);
+    encrypted();
+    assert(poll_app() == 0);
+    security.sec_state.key_size = 15;
+    encrypted();
+    assert(poll_app() == -1);
+}
+
+static void reject_wildcard(void)
+{
+    uint8_t keys[RECORD];
+    enroll(keys, false);
+    ram.peer_addr = security.peer_id_addr = *BLE_ADDR_ANY;
+    assert(board_phone_bond(keys, RECORD) < 0);
+    close_session();
+    memset(keys, 0, 7);
+    assert(open_saved(RECONNECT, keys, RECORD) == -1 && !advertising);
+    assert(!open_saved(ENROLL, NULL, 0));
 }
 
 static void reject_record(void)
@@ -840,6 +859,7 @@ int main(void)
     RUN(reconnect(false));
     RUN(reconnect(true));
     RUN(reject_record());
+    RUN(reject_wildcard());
     RUN(reject_return(true));
     RUN(reject_return(false));
     RUN(connect_after_stop());

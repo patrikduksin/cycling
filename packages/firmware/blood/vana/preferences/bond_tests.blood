@@ -33,6 +33,9 @@ test "only canonical authenticated phone records round trip" {
     bytes[7] = 0
     assert Bond.decode(bytes).is_none()
     std.slice.fill(mut bytes[8..24], 0)
+    let wildcard = bytes
+    std.slice.fill(mut wildcard[1..7], 0)
+    assert Bond.decode(wildcard).is_none()
     let assert .Some(public) = Bond.decode(bytes)
     assert public.encode(mut dst[..41]) && std.bytes.eq(bytes, dst[..41])
     bytes[7] = 1

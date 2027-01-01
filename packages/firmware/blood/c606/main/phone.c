@@ -65,7 +65,7 @@ static bool reset_store(void)
         int n = 0;
         if (ble_store_util_bonded_peers(&addr, &n, 1)) return false;
         // An IRK can also be present in the controller resolving list.
-        if (n && ble_gap_unpair(&addr)) return false;
+        if (n && ble_addr_cmp(&addr, BLE_ADDR_ANY) && ble_gap_unpair(&addr)) return false;
     }
     return ble_store_clear() == 0;
 }
@@ -141,16 +141,18 @@ static bool verified(uint16_t handle)
 
 int32_t board_phone_bond(uint8_t *record, size_t capacity)
 {
+    int p = phase;
+    if (p >= LOST) return -1;
+    if (policy == TEMPORARY || p < VERIFIED) return 0;
     uint16_t handle = connection;
-    if (phase >= LOST) return -1;
-    if (policy == TEMPORARY || phase < VERIFIED) return 0;
     if (!verified(handle)) return -1;
     if (policy == RECONNECT) return 1;
     struct ble_gap_conn_desc desc;
     if (!record || capacity != RECORD || ble_gap_conn_find(handle, &desc)) return -1;
     struct ble_store_key_sec key = {.peer_addr = desc.peer_id_addr};
     struct ble_store_value_sec value;
-    if (key.peer_addr.type > BLE_ADDR_RANDOM || ble_store_read_peer_sec(&key, &value) ||
+    if (key.peer_addr.type > BLE_ADDR_RANDOM || !ble_addr_cmp(&key.peer_addr, BLE_ADDR_ANY) ||
+        ble_store_read_peer_sec(&key, &value) ||
         !value.sc || !value.authenticated || !value.ltk_present || value.key_size != 16 ||
         ble_addr_cmp(&value.peer_addr, &desc.peer_id_addr) || !verified(handle)) return -1;
     record[0] = value.peer_addr.type;
@@ -257,8 +259,9 @@ static int gap(struct ble_gap_event *event, void *arg)
         advance(KEY_CHECKED, PENDING);
         break;
     case BLE_GAP_EVENT_ENC_CHANGE:
+        // BlueZ refreshes encryption when opening an authenticated CoC after reconnect.
         if (event->enc_change.status || !secure(event->enc_change.conn_handle) ||
-            !advance(policy == RECONNECT ? PAIRABLE : CONFIRMED, VERIFIED)) phone_reset();
+            (phase < VERIFIED && !advance(policy == RECONNECT ? PAIRABLE : CONFIRMED, VERIFIED))) phone_reset();
         break;
     case BLE_GAP_EVENT_SUBSCRIBE:
         if (event->subscribe.attr_handle == revision_handle) {
@@ -477,7 +480,7 @@ int32_t board_phone_start(uint32_t value, uint64_t pair_by, uint64_t close_at, u
                           uint32_t mode, const uint8_t *bond, size_t length)
 {
     if (mode > RECONNECT || length != (mode == RECONNECT ? RECORD : 0) || (length && !bond)) return -1;
-    if (length && (!bond || bond[0] > BLE_ADDR_RANDOM || bond[7] > 1)) return -1;
+    if (length && (bond[0] > BLE_ADDR_RANDOM || bond[7] > 1 || !memcmp(bond, (uint8_t[7]){0}, 7))) return -1;
     if (!peer || capacity < 6 || pair_by <= now_ms() || close_at < pair_by) return -1;
     int p = phase;
     if (p == DRAINING || p == WAIT_LINK) {

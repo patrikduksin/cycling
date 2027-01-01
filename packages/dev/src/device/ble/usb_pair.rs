@@ -289,12 +289,29 @@ async fn compare(
         {
             *remove = None;
         }
-        return Err("BlueZ pairing failed".into());
+        return Err(pairing_failure(error.kind, confirmed));
     }
     if !confirmed {
         return Err("BlueZ paired without Numeric Comparison".into());
     }
     Ok(())
+}
+
+// BlueZ messages and some ErrorKind variants include the device address.
+fn pairing_failure(kind: ErrorKind, confirmed: bool) -> String {
+    let stage = if confirmed { "after" } else { "before" };
+    let reason = match kind {
+        ErrorKind::AuthenticationCanceled => "authentication canceled",
+        ErrorKind::AuthenticationFailed => "authentication failed",
+        ErrorKind::AuthenticationRejected => "authentication rejected",
+        ErrorKind::AuthenticationTimeout => "authentication timed out",
+        ErrorKind::ConnectionAttemptFailed => "connection failed",
+        ErrorKind::AlreadyExists => "already paired",
+        ErrorKind::InProgress => "pairing already in progress",
+        ErrorKind::NotReady => "adapter not ready",
+        _ => "no further detail",
+    };
+    format!("BlueZ pairing failed {stage} Numeric Comparison ({reason})")
 }
 
 #[cfg(test)]
@@ -559,6 +576,18 @@ mod tests {
                 "only remove a pairing we created"
             );
         }
+    }
+
+    #[test]
+    fn pairing_errors_report_the_stage_without_peer_data() {
+        assert_eq!(
+            pairing_failure(ErrorKind::AuthenticationRejected, true),
+            "BlueZ pairing failed after Numeric Comparison (authentication rejected)"
+        );
+        assert_eq!(
+            pairing_failure(ErrorKind::InvalidAddress("private".into()), false),
+            "BlueZ pairing failed before Numeric Comparison (no further detail)"
+        );
     }
 
     #[tokio::test]

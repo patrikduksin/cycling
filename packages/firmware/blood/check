@@ -56,7 +56,8 @@ if $stress; then
 fi
 cd ../../..
 if $reference; then
-    nix develop -c cargo nextest run --locked --no-default-features -p shell-simulator --test blood --run-ignored ignored-only
+    nix develop -c cargo nextest run --locked --no-default-features -p shell-simulator -p xtask \
+        --test blood --lib --run-ignored ignored-only -E 'binary(blood) | test(/^volumes::blood::/)'
 fi
 if $stress; then
     target=${CARGO_TARGET_DIR:-target}

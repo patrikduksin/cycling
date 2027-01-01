@@ -1,0 +1,50 @@
+namespace sim
+
+// Append a blank TERRAIN volume to the RIDES and FILES fixture.
+priv fn transfer_card() -> Vec<u8> {
+    let image = training_card()
+    let start = image.len() / 512
+    let size = PACK_DATA + 512
+    image.resize_u8((start + size) * 512, 0)
+    for i in 0..2 {
+        let table = image.slice_mut(i * 512, (i + 1) * 512)
+        std.bytes.store_u16_le_slice(mut table, 18, 3)
+        std.bytes.store_u64_le_slice(mut table, 32, start + size)
+        let _ = std.slice.copy_bytes(mut table[128..135], b"TERRAIN")
+        std.bytes.store_u64_le_slice(mut table, 144, start)
+        std.bytes.store_u64_le_slice(mut table, 152, size)
+        let crc = std.hash.crc32(table[..508])
+        std.bytes.store_u32_le_slice(mut table, 508, crc)
+    }
+    image
+}
+
+// The Rust client sends one request at a time. END closes the session but
+// keeps the synthetic card for the next HELLO.
+priv fn transfer_test() needs { std.sys.Stdio } fails { Bad, std.sys.IoError } {
+    provide { CardImage } {
+        let card = transfer_card()
+        Image.swap(mut card)
+        let session = vana.transfer.Session.new()
+        let input = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut input)? > 0 {
+            if !session.active() {
+                let reply = session.command(0, "VOLUME TRANSFER", true)
+                if !session.active() { fail Bad { reason: "transfer refused: ${reply.data}" } }
+            }
+            for byte in input.view_of() { session.push(0, byte) }
+            input.clear()
+            // A scan progresses by at least one sector per pump. A partial
+            // request still needs more input, so never wait here for a reply.
+            for _ in 0..vana.card.PACK_MAX_VERIFY_SECTORS.to_u64() {
+                if !session.pending().is_empty() { break }
+                session.pump(0)
+            }
+            if !session.pending().is_empty() {
+                std.sys.Stdio.write_out(session.pending())?
+                session.sent(session.pending().len())
+            }
+        }
+        if session.active() { fail Bad { reason: "transfer ended before END" } }
+    }
+}

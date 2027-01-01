@@ -73,6 +73,11 @@ priv fn options() -> Options needs { std.sys.Env } fails { Bad } {
 
 priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
     fails { Bad, std.sys.IoError, std.Malformed, image.Error, vana.fit.Error, vana.app.PanelError, vana.app.MediaError } {
+    if std.sys.Env.arg(0) == .Some("--transfer-test") {
+        if std.sys.Env.arg(1).is_some() { fail Bad { reason: "--transfer-test takes no arguments" } }
+        transfer_test()?
+        return
+    }
     let opts = options()?
     if opts.trace == "-" && opts.phone {
         fail Bad { reason: "--phone reads requests from stdin, give it a trace file" }

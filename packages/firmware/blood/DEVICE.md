@@ -118,7 +118,12 @@ BACK for confirmation and ACT to finish. Export at Home or Done.
 journal or the scanned internal journal on a ride build. A RAM fallback
 with records takes precedence until reboot. Use `rides/` for eMMC.
 
-## Maintain FILES
+## Inspect volumes and maintain FILES
+
+`cargo dev files ls` reports the layout, both ride journals and storage use.
+Use `cargo dev files ls terrain` for the installed pack or
+`cargo dev files ls traces/` for the paged STORE directory. Blood reads
+STORE metadata only.
 
 Use [named paths](../../dev/src/device/tree.rs) at Home or Done with phone sync
 closed. Transfers need a readable RIDES catalog and suppress buttons and touch.
@@ -183,6 +188,10 @@ trail works without a pack. Lookahead pauses during volume and phone transfers.
 Start Wi-Fi and BLE operations one at a time while awake. A connected
 strap can coexist with a station that has an address. Stop both for phone
 sync. ANT+ runs through the companion UART.
+
+`OPTION SOUNDS OFF` mutes ride chimes and the radar all-clear. During recording,
+approaching vehicles still trigger proximity tones. Once queued, an alarm
+takes priority over ordinary chimes.
 
 | Commands | What to check |
 | --- | --- |

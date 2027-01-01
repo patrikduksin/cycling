@@ -113,6 +113,17 @@ test('paired radar distinguishes an empty road from lost and faulty reports', as
   expect(rows.slice(-3).map(r => r.radar.status)).toEqual(['Error', 'Ready', 'Unavailable'])
 })
 
+test('muting chimes keeps proximity warnings and silences the all-clear', async () => {
+  const trace = await Bun.file('scenarios/radar.trace').text()
+  const muted = fromStdin('0 OPTION SOUNDS OFF\n' + trace, '--ride')
+  expect(muted.exitCode).toBe(0)
+  const rows = muted.stdout.toString().trim().split('\n').map(line => JSON.parse(line))
+  expect(rows.slice(1, 5).map(r => r.sound.pattern)).toEqual([22, 21, 0, 10])
+  const i = rows.findIndex(r => r.alert === 'RadarClear')
+  expect(i).toBeGreaterThan(0)
+  expect(rows[i].sound.submitted_ms).toBe(rows[i - 1].sound.submitted_ms)
+})
+
 test('rider alerts use saved bands, fresh samples, hold time and priority', async () => {
   const rows = await replay('alerts')
   expect(rows[0].options.alerts).toMatchObject({ heart_high_bpm: 155, power_high_w: 300, fuel_every_min: 20 })

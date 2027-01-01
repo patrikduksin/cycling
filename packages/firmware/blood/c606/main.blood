@@ -117,7 +117,7 @@ priv fn run_device(capture: bool, slots: u32, buttons: vana.companion.SwitchMap)
         let can_pair = !Board.sensors() && packets > 0 && model.is_some()
         let device = Device {
             app: vana.app.App.empty(buttons, intent),
-            cues: vana.app.Cues.new(settings.sounds),
+            cues: vana.app.Cues.new(),
             settings: move journal,
             ble: vana.ble.Client.new(settings.ble),
             phone: vana.app.PhoneSync.new(),

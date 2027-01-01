@@ -66,16 +66,13 @@ priv fn Moment.change(after: Moment, before: Moment) -> Option<Cue> {
 }
 
 pub struct Cues {
-    priv enabled: bool,
     priv before: Moment = Moment {},
     priv guide: Guide = Guide {},
     priv traffic: vana.radar.Warning = vana.radar.Warning.new(),
     priv playing: Option<(Cue, u64)> = .None,
 }
 
-pub fn Cues.new(enabled: bool = true) -> Cues { Cues { enabled } }
-
-pub fn Cues.set_enabled(mut cues: Cues, enabled: bool) { cues.enabled = enabled }
+pub fn Cues.new() -> Cues { Cues {} }
 
 /// Observe committed changes before polling the link, even while muted.
 pub fn Cues.observe(mut cues: Cues, app: App, mut sound: vana.sound.Player, now_ms: u64) {
@@ -86,22 +83,30 @@ pub fn Cues.observe(mut cues: Cues, app: App, mut sound: vana.sound.Player, now_
         alert: app.alert(),
     }
     let change = after.change(cues.before)
-    if ride.phase == .Home || ride.phase == .Done {
+    if ride.phase != .Recording {
         cues.traffic = vana.radar.Warning.new()
     } else if cues.traffic.update(app.radar(), now_ms) is .Some(beep) {
         change = .Some(.Radar(beep))
     }
     cues.before = after
     cues.guide.update(app.course, ride.phase, now_ms)
+    schedule(mut cues, change, mut sound, now_ms, app.standby() == .Awake, app.sounds())
+}
+
+priv fn schedule(mut cues: Cues, change: Option<Cue>, mut sound: vana.sound.Player, now_ms: u64,
+                 awake: bool, sounds: bool) {
     if !sound.playing() { cues.playing = .None }
-    if !cues.enabled {
-        cues.guide.dismiss()
+    if !awake || !sounds { cues.guide.dismiss() }
+    // Only a new proximity alarm can replace an alarm waiting for the UART.
+    let alarm = change is .Some(.Radar(_))
+    if awake && !alarm && cues.playing is .Some((.Radar(_), _)) { return }
+    if !awake || (!sounds && !alarm) {
         if cues.playing.is_some() { sound.clear() }
         cues.playing = .None
         return
     }
     if change is .Some(cue) {
-        if cues.playing is .Some((cut, _)) { cues.guide.retry(cut) }
+        if sounds && cues.playing is .Some((cut, _)) { cues.guide.retry(cut) }
         cue.play(mut sound, now_ms)
         cues.playing = .Some((cue, now_ms))
         return

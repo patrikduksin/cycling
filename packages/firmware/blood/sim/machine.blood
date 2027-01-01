@@ -29,7 +29,7 @@ priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
     }
     let m = Machine {
         link: vana.companion.Link.new(now, settings.saved),
-        cues: vana.app.Cues.new(app.sounds()),
+        cues: vana.app.Cues.new(),
         settings: move journal, source: settings.status,
         wifi: vana.wifi.Client.new(std.mem.replace(mut settings.wifi, .None)),
         ble: vana.ble.Client.new(settings.ble),
@@ -44,7 +44,6 @@ priv fn boot(mut app: vana.app.App, now: u64, configured: bool) -> Machine
 }
 
 priv fn pump(mut m: Machine, mut app: vana.app.App, now: u64) -> bool {
-    m.cues.set_enabled(app.sounds() && app.standby() == .Awake)
     m.cues.observe(app, mut m.link.sound, now)
     let sent = m.link.poll(now, app.standby() == .Awake).is_some()
     if sent { m.link.submitted(now, true) }

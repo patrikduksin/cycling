@@ -1,7 +1,7 @@
 namespace vana.app
 
 @derive(Copy, Eq, Hash)
-priv enum CueInput { Act, Back, Tick, Toggle }
+priv enum CueInput { Act, Back, Tick, Toggle, Alarm }
 
 @derive(Copy, Eq, Hash)
 priv struct CueHistory {
@@ -21,6 +21,7 @@ impl verify.Model<CueHistory, CueInput> for CueModel {
         out.push(.Back)
         out.push(.Tick)
         out.push(.Toggle)
+        out.push(.Alarm)
     }
 
     fn step(_m: Self, h: CueHistory, input: CueInput) -> Option<CueHistory> {
@@ -51,17 +52,19 @@ priv fn plays_marks(h: CueHistory, skip_muted: bool) -> bool needs { Storage } f
         let event: Event = match h.steps[i] {
             .Act => .Button(.Act),
             .Back => .Button(.Back),
-            .Tick => .Tick,
+            .Tick | .Alarm => .Tick,
             .Toggle => {
                 enabled = !enabled
-                cues.set_enabled(enabled)
-                .Tick
+                .Sounds(enabled)
             },
         }
         let mark = app.pass(now, event)?
-        if !enabled {
+        let held = !notes.is_empty() && notes[0] == 22
+        if h.steps[i] == .Alarm {
+            notes = [22]
+        } else if !enabled && !held {
             notes.clear()
-        } else if mark is .Some(change) {
+        } else if !held && mark is .Some(change) {
             match change {
                 .Start => notes = [0, 10],
                 .Pause => notes = [10, 0],
@@ -72,6 +75,9 @@ priv fn plays_marks(h: CueHistory, skip_muted: bool) -> bool needs { Storage } f
             }
         }
         if enabled || !skip_muted { cues.observe(app, mut player, now) }
+        if h.steps[i] == .Alarm {
+            schedule(mut cues, .Some(.Radar(.Appeared)), mut player, now, true, enabled)
+        }
         let command = player.poll(now)
         if notes.is_empty() || now < free_at {
             if command.is_some() { return false }
@@ -79,17 +85,17 @@ priv fn plays_marks(h: CueHistory, skip_muted: bool) -> bool needs { Storage } f
             let .Some(.Play(note)) = command else { return false }
             if note.id != notes[0] { return false }
             notes = notes.slice(1, notes.len())
-            free_at = now + 500
+            free_at = now + (if note.id == 22 { 700 } else { 500 })
             player.submitted(.Play(note), now, true)
         }
     }
     true
 }
 
-test "ride cues replace remaining notes under the guard and consume muted transitions" {
+test "a pending traffic alarm survives muting and other ride cues under the buzzer guard" {
     let graph = verify.spec<CueModel, CueHistory, CueInput>(CueModel {}).try_explore(.{})
     graph.verdict.assert_proved()
-    assert graph.space.is_exhausted() && graph.space.states_len() == 1365
+    assert graph.space.is_exhausted() && graph.space.states_len() == 3906
     let broken = verify.spec<CueModel, CueHistory, CueInput>(CueModel { skip_muted: true }).try_explore(.{})
     verify.breaks("skipped observation while muted", broken.verdict,
         op: .Some("cues"), kind: .Some(.Custom("unexpected ride note"))).assert_caught()

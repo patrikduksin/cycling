@@ -2,7 +2,7 @@ namespace sim
 
 priv struct Rider {
     app: vana.app.App = vana.app.App.empty(vana.companion.C606_SWITCHES, .Clear),
-    cues: vana.app.Cues = vana.app.Cues.new(true),
+    cues: vana.app.Cues = vana.app.Cues.new(),
     sound: vana.sound.Player = vana.sound.Player.new(),
 }
 
@@ -48,9 +48,10 @@ test "ride cues follow committed transitions, not buttons, confirmation screens 
 
 test "a muted start and a failed pause stay silent, muting cancels only remaining notes" {
     provide { vana.app.Ram(32), Interruptions, vana.app.Storage.Ram } {
-        let r = Rider { cues: vana.app.Cues.new(false) }
+        let r = Rider {}
+        let _ = r.app.input(0, .Sounds(false))
         assert r.pass(0, .Button(.Act))?.is_none()
-        r.cues.set_enabled(true)
+        let _ = r.app.input(500, .Sounds(true))
         assert r.pass(500)?.is_none()
         Media.fault(.Body)
         assert (try r.pass(1000, .Button(.Act))).is_err()
@@ -59,11 +60,11 @@ test "a muted start and a failed pause stay silent, muting cancels only remainin
     provide { vana.app.Ram(32), vana.app.Storage.Ram } {
         let r = Rider {}
         assert r.pass(0, .Button(.Act))? == .Some(0)
-        r.cues.set_enabled(false)
+        let _ = r.app.input(500, .Sounds(false))
         assert r.pass(500)?.is_none()
         assert r.sound.play(22, 501)
         assert r.hear(501) == .Some(22)
-        r.cues.set_enabled(true)
+        let _ = r.app.input(1201, .Sounds(true))
         assert r.pass(1201)?.is_none()
     }
 }
@@ -129,11 +130,12 @@ priv const FINISH: str = "0000.216,N,00000.162,E"
 priv const OFF_ROUTE: str = "0000.054,N,00000.036,W"
 
 priv fn muted_course_start() -> Rider needs { vana.app.Storage } fails { vana.app.MediaError } {
-    let r = Rider { cues: vana.app.Cues.new(false) }
+    let r = Rider {}
+    let _ = r.app.input(0, .Sounds(false))
     let _ = r.pass(0, .Course(true))?
     r.fix(0, DOGLEG)
     assert r.pass(0, .Button(.Act))?.is_none()
-    r.cues.set_enabled(true)
+    let _ = r.app.input(0, .Sounds(true))
     r
 }
 

@@ -7,11 +7,11 @@
 // app_main only. Poll until advertising (0, six address bytes MSB first),
 // starting or draining the previous link (1), refused (-1), or blocked until reboot (-2).
 // Stop on every exit. Only a new start can advertise again.
+// Mode 0 is temporary, 1 enrolls and 2 reconnects. Only mode 2 takes a bond.
 int32_t board_phone_start(uint32_t revision, uint64_t pair_by, uint64_t close_at, uint8_t *peer, size_t capacity,
                           uint32_t mode, const uint8_t *bond, size_t length);
-// Mode 0 is temporary, 1 enrolls and 2 reconnects. A 40-byte record holds
-// address type and 6 bytes, IRK presence and 16 bytes, and the 16-byte LTK.
-// A secure link returns 1 for a match or 2 for a new record. 0 pending, -1 failed.
+// A 40-byte bond holds the address type and 6 bytes, IRK flag and 16 bytes, and the 16-byte LTK.
+// Returns 1 on reconnect, 2 after writing a new bond, 0 while pending or temporary, -1 on failure.
 int32_t board_phone_bond(uint8_t *record, size_t length);
 int32_t board_phone_passkey(void); // -1 or a pending comparison (0..999999).
 int32_t board_phone_confirm(uint32_t number); // 0 accepted, mismatch ends the link.

@@ -151,7 +151,6 @@ test "library never publishes half a list after media loss or a damaged slot" {
     }
 }
 
-// A sparse test fixture for a card whose old prefix must never be scanned.
 priv layer LargeCard: vana.fit.Source needs { vana.fit.Source } {
     fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
         if index < 1000000000 { fail .Read }

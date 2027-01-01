@@ -207,12 +207,11 @@ priv fn step_index(mut index: Index, budget: u32) -> Option<str>
             .Emit(medium) => {
                 let row = if medium == .Internal { index.internal_head.take() } else { index.card_head.take() }
                 let .Some(item) = row else { fail .BadEntry }
-                // Encode each row as it wins the merge. Publish only after
-                // both scans complete, since the phone drops unlisted IDs.
                 if index.body.len() > LIST_START.len() { index.body.push(",") }
                 index.body.push(std.json.encode(listed(item, medium, index.unsaved)))
             },
             .Done => {
+                // The phone clears retries and confirmations for rides missing from a complete list.
                 index.body.push("]}")
                 return .Some(std.mem.take(mut index.body))
             },

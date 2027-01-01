@@ -351,8 +351,9 @@ priv fn Sync.remind(mut s: Sync, now: u64) needs { Peripheral } {
     }
 }
 
-/// A match authorizes SMP. Before dispatching any application bytes, require
-/// a verified SDK record and a durable write, or the saved peer's return.
+/// A match authorizes SMP. Before dispatch, enrollment must save the verified
+/// bond durably and reconnect must prove the saved identity. Temporary sessions
+/// require no stored bond.
 pub fn Sync.establish(mut s: Sync, now: u64, save: vana.preferences.Bond -> bool) needs { Peripheral } {
     s.expire(now)
     if s.stage != .Proving { return }

@@ -21,8 +21,7 @@ pub layer Bulk(card: Option<vana.card.Catalog>): vana.fit.Source needs { vana.ca
     }
 }
 
-/// Keep device and host reads disjoint. Phone sessions address card slots
-/// first and the inspected range of internal flash immediately after them.
+/// Card slots occupy [0, start). The inspected internal flash slots follow.
 pub layer WithInternalRides(start: u32, internal: u32): vana.fit.Source needs { vana.fit.Source, Internal } {
     fn read(index: u32) -> vana.record.Entry fails { vana.fit.Error } {
         if index < start { return vana.fit.Source.read(index)? }

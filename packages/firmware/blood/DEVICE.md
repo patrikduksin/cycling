@@ -165,6 +165,13 @@ GPS expiry hides directional cues until a fresh fix arrives.
 reload after changing today's file. Check `today` separately. Failed loads
 keep the preview. For RAM previews use `VANA COURSE DEMO` or `VANA WORKOUT VO2`.
 
+Finishing a planned ride saves its workout history and removes the loaded
+version of Today in one FILES directory update. Just Ride, interrupted rides
+and a new upload to the same path leave Today intact. If the device loses
+the final write acknowledgement, remount to check which update took effect.
+Read the saved summary with `WORKOUT HISTORY BULK <id>` or
+`WORKOUT HISTORY INTERNAL <id>` according to the ride journal.
+
 ## Replace the terrain pack
 
 The same write guards apply to TERRAIN. Check an existing pack with
